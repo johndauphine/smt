@@ -99,7 +99,10 @@ snapshots, manifests, and renderer versions.
   `main` or `master`. Reuse the appropriate current task branch, or create a
   descriptive `codex/` branch before editing. Do not switch away from unrelated
   work or overwrite it.
-- Commit completed, reviewed work on that branch after relevant verification.
+- Commit documentation-only changes directly on local `main`. Keep code and
+  tests, along with documentation that accompanies them, on the implementation
+  topic branch. Review and verify both kinds of changes before committing.
+- Commit completed, reviewed work on the appropriate branch after verification.
   This is the user's standing authorization for local commits unless the user
   explicitly asks to leave work uncommitted. Keep commits scoped and report the
   branch, commit, validation, and any remaining gates.

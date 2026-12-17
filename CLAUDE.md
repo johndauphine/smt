@@ -13,11 +13,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Branch and commit workflow
 
-Follow the repository's [agent guide](AGENTS.md). Always use a dedicated topic
-branch (`codex/` by default), never commit implementation directly to `main` or
-`master`, and commit completed work after relevant verification unless the user
-asks to leave it uncommitted. This standing local-commit preference does not
-authorize pushing, merging, publishing, or releasing.
+Follow the repository's [agent guide](AGENTS.md). Commit reviewed changes that
+only affect documentation directly on local `main`. Use a dedicated topic
+branch (`codex/` by default) for code, tests and documentation that accompanies
+implementation. Commit completed work after relevant verification unless the
+user asks to leave it uncommitted. This standing local-commit preference does
+not authorize pushing, merging, publishing, or releasing.
 Merging also requires a successful review of the current candidate, resolution
 of all blocking findings, and passing required checks. Re-review substantive
 changes made after approval; permission to merge does not bypass the review gate.
