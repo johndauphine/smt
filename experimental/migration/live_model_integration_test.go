@@ -82,7 +82,7 @@ func TestConfirmedOpenAIModel(t *testing.T) {
 	}
 }
 
-func (a *liveAcceptance) run(t *testing.T, req Request, opts NativeScratchOptions, source CatalogReader, factory *NativeScratch, pair ScratchPair) {
+func (a *liveAcceptance) run(t *testing.T, req Request, opts NativeScratchOptions, source CatalogReader, factory *NativeScratch, pair ScratchPair) []CaseResult {
 	t.Helper()
 	client := func() *HTTPModel {
 		m, err := NewHTTPModel(HTTPModelOptions{Kind: OpenAIResponses, Route: a.route, Consent: a.consent,
@@ -150,7 +150,5 @@ func (a *liveAcceptance) run(t *testing.T, req Request, opts NativeScratchOption
 	if _, err := VerifiedSQL(replayed.Bundle); err != nil {
 		t.Fatal(err)
 	}
-	if len(req.Controls) > 0 && req.Controls[0].ID == "smt_mixed_cascade" {
-		assertCommerceControls(t, rr.Replay.Cases)
-	}
+	return rr.Replay.Cases
 }

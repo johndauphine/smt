@@ -120,6 +120,7 @@ var mssqlCatalogQueries = catalogQueries{
 	JOIN sys.security_policies p ON p.object_id=sp.object_id
 	UNION ALL SELECT c.name,'column_features_require_adapter' FROM t JOIN sys.columns c ON c.object_id=t.object_id
 	WHERE c.user_type_id<>c.system_type_id OR c.is_hidden=1 OR c.is_sparse=1 OR c.encryption_type IS NOT NULL
+	OR c.is_masked=1 OR c.is_filestream=1
 	UNION ALL SELECT i.name,'identity_replication_requires_adapter' FROM t JOIN sys.identity_columns i ON i.object_id=t.object_id
 	WHERE i.is_not_for_replication=1
 	UNION ALL SELECT f.name,'constraint_replication_requires_adapter' FROM t JOIN sys.foreign_keys f ON f.parent_object_id=t.object_id
@@ -167,7 +168,7 @@ var mysqlCatalogQueries = catalogQueries{
 	ON BINARY tr.EVENT_OBJECT_SCHEMA=BINARY s.schema_name AND BINARY tr.EVENT_OBJECT_TABLE=BINARY s.table_name
 	UNION ALL SELECT c.COLUMN_NAME,'column_features_require_adapter' FROM scope s JOIN information_schema.COLUMNS c
 	ON BINARY c.TABLE_SCHEMA=BINARY s.schema_name AND BINARY c.TABLE_NAME=BINARY s.table_name
-	WHERE c.EXTRA LIKE '%on update%' OR c.EXTRA LIKE '%DEFAULT_GENERATED%'
+	WHERE c.EXTRA LIKE '%on update%' OR c.EXTRA LIKE '%DEFAULT_GENERATED%' OR c.EXTRA LIKE '%INVISIBLE%'
 	UNION ALL SELECT i.INDEX_NAME,'index_features_require_adapter' FROM scope s JOIN information_schema.STATISTICS i
 	ON BINARY i.TABLE_SCHEMA=BINARY s.schema_name AND BINARY i.TABLE_NAME=BINARY s.table_name
 	WHERE i.SUB_PART IS NOT NULL OR i.INDEX_TYPE<>'BTREE' OR i.EXPRESSION IS NOT NULL OR i.IS_VISIBLE<>'YES'

@@ -157,6 +157,27 @@ func (r *metadataRows) Next(dest []sqlDriver.Value) error {
 	return nil
 }
 
+func TestNativeMixedColumnFeatureGuards(t *testing.T) {
+	// These features share the type and collation of plain columns. Only
+	// the feature query can distinguish them before source reproduction.
+	for _, tc := range []struct {
+		engine  string
+		queries catalogQueries
+		guards  []string
+	}{
+		{"mssql", mssqlCatalogQueries, []string{"c.is_masked=1", "c.is_filestream=1"}},
+		{"mysql", mysqlCatalogQueries, []string{"c.EXTRA LIKE '%INVISIBLE%'"}},
+	} {
+		_, columns, ok := strings.Cut(tc.queries.blockers, "'column_features_require_adapter'")
+		columns, _, _ = strings.Cut(columns, "UNION ALL")
+		for _, guard := range tc.guards {
+			if !ok || !strings.Contains(columns, guard) {
+				t.Errorf("%s column feature check missing %q", tc.engine, guard)
+			}
+		}
+	}
+}
+
 func TestNativeMetadataConformance(t *testing.T) {
 	for _, tt := range []struct {
 		engine  string

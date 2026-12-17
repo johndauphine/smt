@@ -121,7 +121,10 @@ func runScratchMatrix(t *testing.T, live *liveAcceptance, mixed bool) {
 			inventory := entry.Options.Inventory
 			source := protectedFixtureCatalog{src, inventory.Protected[0], inventory.ProtectedAddresses[0]}
 			if live != nil {
-				live.run(t, req, entry.Options, source, factory, pair)
+				cases := live.run(t, req, entry.Options, source, factory, pair)
+				if mixed {
+					assertCommerceControls(t, cases)
+				}
 				return
 			}
 			record.PrivilegeDenied = true

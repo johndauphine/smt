@@ -219,11 +219,15 @@ const commerceProbes = `{"cases":[
 
 func assertCommerceControls(t *testing.T, cases []CaseResult) {
 	t.Helper()
-	seen := 0
+	seen := make(map[string]bool)
 	for _, c := range cases {
 		if !c.Control {
 			continue
 		}
+		if seen[c.ID] {
+			t.Fatalf("duplicate mixed control %q", c.ID)
+		}
+		seen[c.ID] = true
 		switch c.ID {
 		case "smt_mixed_check":
 			if c.Verdict != MatchedRejection || len(c.Target) != 3 || c.Target[2].Reason == nil || c.Target[2].Reason.Category != RejectCheck || c.Target[2].Reason.Object != "ck_item_quantity" {
@@ -268,9 +272,8 @@ func assertCommerceControls(t *testing.T, cases []CaseResult) {
 		default:
 			t.Fatal("unexpected control")
 		}
-		seen++
 	}
-	if seen != 2 {
+	if len(seen) != 2 {
 		t.Fatal("missing mixed controls")
 	}
 }

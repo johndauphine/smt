@@ -53,7 +53,11 @@ six fractional digits. Use dates in years 1000 through 9999 for the shared
 range. The fixture exercises leap day, six fractional digits, Unicode,
 arbitrary binary bytes, nulls and composite key cascades. All parent IDs
 are explicit. Large text and binary columns must stay out of cross-engine
-keys and indexes. Values are bound and limited to 4,096 bytes per encoded
+keys and indexes. Native catalog inspection blocks masked and FILESTREAM
+columns on SQL Server and invisible columns on MySQL. These features cannot
+be reproduced by the plain scratch declarations.
+
+Values are bound and limited to 4,096 bytes per encoded
 value, including hexadecimal digits for binary data. A pass covers the
 tested values and operations. It says nothing about maximum native capacities
 or general collation equivalence.
