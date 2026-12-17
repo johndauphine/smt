@@ -1,5 +1,14 @@
 # Repository Agent Guide
 
+## Implementation handoff on this branch
+
+When asked to follow this branch's instructions, start with the
+[AI-first migration handoff](docs/ai-schema-verification-plan.md).
+It contains the owner's decisions, the first task, the implementation sequence
+and acceptance checks. No prior conversation is needed. For implementation,
+branch from this plan and begin with the scripted milestone. The document
+alone does not change the executable DDL policy below.
+
 ## Project orientation
 
 SMT is a schema migration tool. It introspects a source database, renders
