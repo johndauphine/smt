@@ -169,10 +169,14 @@ and privileges, cancellation and cleanup quarantine.
 The opt-in `smt_scratch_integration` suite takes a private, explicitly named
 synthetic JSON manifest through `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It
 refuses non-loopback addresses and never loads legacy profiles or secrets.
-Each entry carries `Name`, `Options` using `NativeScratchOptions` with synthetic
-credentials, `JournalDir`, `Identity`, `Script` and optional
-`TargetOverrides`. The suite uses pre-provisioned disposable labs and recorded
-SQL. It consumes no model credits and provisions no databases.
+Each entry carries `Options` using `NativeScratchOptions` with synthetic
+credentials and a `JournalDir`. Supply exactly one entry for all nine ordered
+directions, including the three same-engine controls. The suite emits
+versioned `qualification evidence` records in verbose test output. Missing lab
+pairs or MySQL identity attestations fail manifest preflight. Each cell uses the same independent test author reply and exercises the
+candidate parser, source-native copies, default and cascade defects,
+correction, privilege separation, and model-free replay. It consumes no model
+credits and provisions no databases.
 
 Each slot uses a dedicated database and pre-created namespace owned by the
 administrator, a read-only `lab_slot` marker in the separate administrator
@@ -185,11 +189,36 @@ marker, server/database/namespace identities, actual principal names, TLS
 route, and disallowed resources. Administrator provisioning and removal are
 outside the integration suite.
 
-The numeric subset supports bounded integer and decimal declarations, simple
-numeric defaults and checks, named keys, local foreign keys, and ordinary
-indexes. Cross-table foreign-key cycles, MySQL auto-increment without a
-verified original seed, arbitrary expressions, routines, and triggers are
-outside this acceptance scope. Native MySQL rehearsal is withheld entirely
-until cleanup can prove table ownership after replacement. Interrupted or
-unconfirmed cleanup retains the private lease journal entry across processes.
+The matrix exercises bounded integers and exact decimals, numeric defaults,
+primary and unique constraints, composite foreign keys, and referential
+actions. MySQL directions run the same common cases with explicit parent IDs.
+Generated identity gets its own probe in the four PostgreSQL and SQL Server
+directions.
+
+For MySQL, provision an exclusive scratch database, one builder principal,
+one writer principal, and a slot-specific read-only definer view named
+`smtguard.identity<namespace>`. Pin its actual `INFORMATION_SCHEMA.VIEWS`
+definer and SHA-256 of its `VIEW_DEFINITION` in `MySQLIdentity`. The view
+projects `table_name`, decimal `table_id`, and `is_sentinel`. It exposes only
+ordinary local InnoDB tables in that slot and a single sentinel row using
+the ID of an immutable administrator-owned InnoDB table, an empty name, and
+a true sentinel flag. Pin that decimal value as `SentinelID`. The view must
+report `SQL SECURITY DEFINER` and be read-only. Keep the view, sentinel, and
+definer outside the scratch roles' control. Give both roles only `SELECT`
+and `SHOW VIEW` on that specific view, plus the read-only slot marker grant.
+Give the builder `SELECT, CREATE, DROP, REFERENCES, LOCK TABLES` on the scratch
+database and the writer `SELECT, INSERT, UPDATE, DELETE` there. Keep global
+`PROCESS` on the separately administered definer. No peer principal or
+administrator session may write or rebuild tables while SMT owns the slot.
+
+The builder uses one bounded write-lock statement for the lease tables. The
+writer independently rechecks all identities and the plain InnoDB shape under
+those locks. The builder drops only those locked tables in child-first order.
+An unavailable, changed, partitioned, or ambiguous identity blocks removal.
+Keep standalone indexes and rebuilding DDL outside this MySQL scratch subset.
+See [InnoDB table metadata](https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-tables-table.html),
+[MySQL view security](https://dev.mysql.com/doc/refman/8.4/en/create-view.html),
+and [MySQL table locks](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html).
+
+Interrupted or unconfirmed cleanup retains the private lease journal entry across processes.
 An administrator must review the exact quarantined slot before it is reused.

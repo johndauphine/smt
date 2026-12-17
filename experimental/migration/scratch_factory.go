@@ -55,8 +55,8 @@ func (f *nativeScratch) Validate(ctx context.Context, req ValidationRequest) (bo
 	}
 	// Validation has no database or credential operations. Open reparses
 	// the bytes and independently verifies the execution prerequisites.
-	_, err := parseScratchDDL(req)
-	return err == nil, nil
+	program, err := parseScratchDDL(req)
+	return err == nil && (req.Names.Profile.Engine != "mysql" || allowedMySQLProgram(program)), nil
 }
 
 func (f *nativeScratch) attest(ctx context.Context) (ScratchPair, error) {
@@ -191,6 +191,14 @@ func (f *nativeScratch) lease(ctx context.Context, slot *scratchSlot) (*nativeSc
 		s.uncertain = true
 		return nil, fmt.Errorf("scratch namespace is occupied or inspection failed")
 	}
+	if trust.Resource.Engine == "mysql" {
+		for _, conn := range []*pinnedScratch{s.builder, s.writer} {
+			ids, err := readMySQLIdentities(leaseCtx, conn.Conn, trust)
+			if err != nil || len(ids) != 0 {
+				return nil, fmt.Errorf("empty MySQL identity projection could not be attested")
+			}
+		}
+	}
 	if f.journal != nil {
 		key := jsonDigest(trust.Resource)
 		reservation, err := f.journal.Reserve(leaseCtx, key, slot.leaseID)
@@ -260,6 +268,9 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 	if err != nil {
 		return nil, Build{}, err
 	}
+	if req.Engine == "mysql" && !allowedMySQLProgram(parsed) {
+		return nil, Build{}, fmt.Errorf("MySQL scratch requires plain tables with stable identities")
+	}
 	s, err := f.lease(ctx, slot)
 	if err != nil {
 		return nil, Build{}, err
@@ -316,8 +327,17 @@ func (s *nativeScratchSession) executeDDL(ctx context.Context, statement string)
 }
 
 func (s *nativeScratchSession) tableIdentity(ctx context.Context, table string) (string, error) {
+	step, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
+	defer cancel()
+	trust := s.slot.trust
 	var q string
-	switch s.slot.trust.Resource.Engine {
+	switch trust.Resource.Engine {
+	case "mysql":
+		ids, err := readMySQLIdentities(step, s.builder.Conn, trust)
+		if err != nil || ids[table] == "" || !verifyMySQLPlainTable(step, s.builder.Conn, trust, table) {
+			return "", fmt.Errorf("lease-created InnoDB table could not be identified")
+		}
+		return ids[table], nil
 	case "postgres":
 		q = `SELECT c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r' AND pg_catalog.pg_get_userbyid(c.relowner)=CURRENT_USER`
@@ -326,8 +346,6 @@ func (s *nativeScratchSession) tableIdentity(ctx context.Context, table string) 
 	default:
 		return "", fmt.Errorf("replacement-proof cleanup is unavailable for this engine")
 	}
-	step, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
-	defer cancel()
 	var answer string
 	if err := s.builder.QueryRowContext(step, q, s.slot.trust.Namespace, table).Scan(&answer); err != nil || answer == "" {
 		return "", fmt.Errorf("lease-created table could not be identified in scratch catalog")
@@ -356,7 +374,8 @@ func (s *nativeScratchSession) Close(ctx context.Context) error {
 		s.slot.quarantined = s.slot.quarantined || s.uncertain
 		s.slot.inUse = false
 	}()
-	if s.writer != nil && s.writer.close() != nil {
+	mysql := s.slot.trust.Resource.Engine == "mysql"
+	if !mysql && s.writer != nil && s.writer.close() != nil {
 		s.uncertain = true
 	}
 	if s.builder != nil {
@@ -370,6 +389,9 @@ func (s *nativeScratchSession) Close(ctx context.Context) error {
 		if s.builder.close() != nil {
 			s.uncertain = true
 		}
+	}
+	if mysql && s.writer != nil && s.writer.close() != nil {
+		s.uncertain = true
 	}
 	if s.reservation != nil {
 		if err := s.reservation.Complete(cleanup, !s.uncertain); err != nil {
@@ -388,23 +410,26 @@ func (s *nativeScratchSession) releaseObjects(ctx context.Context) {
 		s.uncertain = true
 		return
 	}
-	// Drop only objects whose post-CREATE identity was captured by this
-	// lease. A different or unknown identity is quarantined, never dropped.
-	for i := len(s.program.order) - 1; i >= 0; i-- {
-		table := s.program.order[i]
-		expected, ok := s.created[table]
-		if !ok {
-			continue
-		}
-		actual, err := s.tableIdentity(ctx, table)
-		if err != nil || actual != expected || !s.holdsLock(ctx) {
+	mysql := trust.Resource.Engine == "mysql"
+	if mysql && len(s.created) > 0 {
+		if s.uncertain || verifyScratchPrivileges(ctx, s.builder.Conn, trust, true) != nil {
 			s.uncertain = true
-			continue
+			return
 		}
-		ddl := "DROP TABLE " + dialectFor(trust.Resource.Engine).QualifyTable(trust.Namespace, table)
-		if _, err := s.builder.ExecContext(ctx, ddl); err != nil {
+		unlockTables, err := s.lockMySQLTables(ctx)
+		if err != nil {
 			s.uncertain = true
+			return
 		}
+		defer unlockTables()
+		if !s.verifyMySQLLockedTables(ctx) {
+			s.uncertain = true
+			return
+		}
+		s.dropLeaseTables(ctx, true)
+		unlockTables()
+	} else {
+		s.dropLeaseTables(ctx, false)
 	}
 	inventory, err := scratchInventory(ctx, s.builder.Conn, trust)
 	if err != nil || len(inventory) != 0 {
@@ -413,5 +438,31 @@ func (s *nativeScratchSession) releaseObjects(ctx context.Context) {
 	var unlocked bool
 	if err := s.builder.QueryRowContext(ctx, scratchDialectSQL(trust).unlock, s.lockKey()).Scan(&unlocked); err != nil || !unlocked {
 		s.uncertain = true
+	}
+}
+
+func (s *nativeScratchSession) dropLeaseTables(ctx context.Context, mysqlLocked bool) {
+	trust := s.slot.trust
+	// Drop only objects whose post-CREATE identity was captured by this
+	// lease. A different or unknown identity is quarantined, never dropped.
+	for i := len(s.program.order) - 1; i >= 0; i-- {
+		table := s.program.order[i]
+		expected, ok := s.created[table]
+		if !ok {
+			continue
+		}
+		verified := s.holdsLock(ctx)
+		if verified && !mysqlLocked {
+			actual, err := s.tableIdentity(ctx, table)
+			verified = err == nil && actual == expected
+		}
+		if !verified {
+			s.uncertain = true
+			continue
+		}
+		ddl := "DROP TABLE " + dialectFor(trust.Resource.Engine).QualifyTable(trust.Namespace, table)
+		if _, err := s.builder.ExecContext(ctx, ddl); err != nil {
+			s.uncertain = true
+		}
 	}
 }

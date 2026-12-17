@@ -43,6 +43,7 @@ type scratchSlotTrust struct {
 	Namespace, NamespaceID, MarkerSHA256, Version string
 	BuilderPrincipal, WriterPrincipal             string
 	Builder, Writer                               scratchLogin
+	MySQLIdentity                                 MySQLIdentityTrust
 }
 
 type nativeScratchConfig struct {
@@ -82,7 +83,7 @@ func validateScratchConfig(config nativeScratchConfig) error {
 			!digestHex(slot.MarkerSHA256) || !digestHex(slot.Route.SPKISHA256) || slot.Route.ServerName == "" || len(slot.Route.RootPEM) == 0 {
 			return fmt.Errorf("incomplete or invalid administrator scratch trust")
 		}
-		if r.Engine == "mysql" && (r.Database != slot.Namespace || r.Database == "smtguard") ||
+		if r.Engine == "mysql" && (r.Database != slot.Namespace || r.Database == "smtguard" || !slot.MySQLIdentity.valid()) ||
 			r.Engine == "postgres" && (slot.Namespace == "pg_catalog" || slot.Namespace == "information_schema" || slot.Namespace == "public" || slot.Namespace == "smt_guard") ||
 			r.Engine == "mssql" && (slot.Namespace == "dbo" || slot.Namespace == "sys" || slot.Namespace == "guest" || slot.Namespace == "smt_guard") {
 			return fmt.Errorf("unsupported or reserved scratch namespace")

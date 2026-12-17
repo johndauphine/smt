@@ -28,6 +28,8 @@ type fakeScratchDB struct {
 	explicitOK                                             bool
 	forcedInventory                                        []string
 	differentWriterSettings                                bool
+	metadataLocked, failMetadataLock, replaceWhenLocked    bool
+	denyIdentity, partitioned                              bool
 	cancelOnWrite                                          context.CancelFunc
 }
 
@@ -52,6 +54,7 @@ func scratchFixture(t *testing.T, source, target string, identity bool) (*native
 			slot.BuilderPrincipal = slot.Builder.User + "@fixture"
 			slot.WriterPrincipal = slot.Writer.User + "@fixture"
 			slot.NamespaceID, slot.Resource.DatabaseID = slot.Namespace, slot.Resource.Database
+			slot.MySQLIdentity = MySQLIdentityTrust{"admin@localhost", sha("fixture definition"), "99"}
 		}
 		c := syntheticRoutes(slot.Resource.Engine, slot.Namespace, identity)
 		return &fakeScratchDB{t: t, trust: slot, catalog: c, created: make(map[string]string), rows: make(map[string][][]driver.Value)}
@@ -103,6 +106,21 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 	}
 	if c.builder && d.lock {
 		switch {
+		case strings.HasPrefix(query, "LOCK TABLES "):
+			if d.failMetadataLock {
+				return nil, errors.New("metadata lock timeout")
+			}
+			if query != "LOCK TABLES `"+d.trust.Namespace+"`.`route` WRITE, `"+d.trust.Namespace+"`.`stop` WRITE" {
+				d.t.Fatal("unexpected set, order or scope of metadata locks")
+			}
+			d.metadataLocked = true
+			if d.replaceWhenLocked {
+				d.created["route"] = "112"
+			}
+			return driver.RowsAffected(0), nil
+		case query == "UNLOCK TABLES":
+			d.metadataLocked = false
+			return driver.RowsAffected(0), nil
 		case strings.HasPrefix(query, "CREATE TABLE "):
 			for _, table := range d.catalog.Tables {
 				name := dialectFor(d.trust.Resource.Engine).QuoteIdentifier(table.Name)
@@ -119,6 +137,9 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 				}
 			}
 		case strings.HasPrefix(query, "DROP TABLE "):
+			if d.trust.Resource.Engine == "mysql" && !d.metadataLocked {
+				d.t.Fatal("MySQL table removal ran before metadata lock")
+			}
 			if d.failDrop {
 				return nil, errors.New("uncertain drop")
 			}
@@ -218,13 +239,14 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 	case "SHOW GRANTS FOR CURRENT_USER":
 		privs := "SELECT, INSERT, UPDATE, DELETE"
 		if c.builder {
-			privs = "SELECT, CREATE, ALTER, DROP, INDEX, REFERENCES"
+			privs = "SELECT, CREATE, DROP, REFERENCES, LOCK TABLES"
 		}
 		if d.broadGrants {
 			privs = "ALL PRIVILEGES"
 		}
 		return metadataResult(1, []driver.Value{"GRANT USAGE ON *.* TO `fixture`@`localhost`"},
 			[]driver.Value{"GRANT SELECT ON `smtguard`.`lab_slot` TO `fixture`@`localhost`"},
+			[]driver.Value{"GRANT SELECT, SHOW VIEW ON " + mysqlIdentityView(slot.Namespace) + " TO `fixture`@`localhost`"},
 			[]driver.Value{"GRANT " + privs + " ON `" + slot.Resource.Database + "`.* TO `fixture`@`localhost`"}), nil
 	case q.lock:
 		if d.lock {
@@ -246,6 +268,29 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 		return metadataResult(1, rows...), nil
 	case "SHOW WARNINGS LIMIT 33":
 		return metadataResult(3), nil
+	}
+	if engine == "mysql" {
+		switch {
+		case strings.Contains(query, "FROM information_schema.VIEWS"):
+			if d.denyIdentity {
+				return nil, errors.New("identity view unavailable")
+			}
+			return metadataResult(4, []driver.Value{slot.MySQLIdentity.Definer, "DEFINER", "NO", "fixture definition"}), nil
+		case strings.HasSuffix(query, mysqlIdentityView(slot.Namespace)):
+			if d.metadataLocked && c.builder {
+				d.t.Fatal("cleanup projection attempted from the locked builder session")
+			}
+			rows := [][]driver.Value{{"", "99", true}}
+			for table, id := range d.created {
+				rows = append(rows, []driver.Value{table, id, false})
+			}
+			return metadataResult(3, rows...), nil
+		case strings.Contains(query, "FROM information_schema.PARTITIONS"):
+			if d.partitioned {
+				return metadataResult(2, []driver.Value{int64(2), int64(0)}), nil
+			}
+			return metadataResult(2, []driver.Value{int64(1), int64(1)}), nil
+		}
 	}
 	if strings.Contains(query, "pg_catalog.pg_locks") || strings.Contains(query, "APPLOCK_MODE") || strings.Contains(query, "IS_USED_LOCK") {
 		return metadataResult(1, []driver.Value{d.lock}), nil
@@ -481,7 +526,7 @@ func TestNativeScratchTransportAndMySQLGrantBounds(t *testing.T) {
 	allowed := []string{"GRANT USAGE ON *.* TO `fixture`@`localhost`",
 		"GRANT SELECT ON `smtguard`.`lab_slot` TO `fixture`@`localhost`",
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON `scratchwest`.* TO `fixture`@`localhost`"}
-	if !allowedMySQLGrants(allowed, "scratchwest", false) {
+	if !allowedMySQLGrants(allowed, "scratchwest", false, false) {
 		t.Fatal("restricted MySQL grant rejected")
 	}
 	for _, extra := range []string{
@@ -490,7 +535,7 @@ func TestNativeScratchTransportAndMySQLGrantBounds(t *testing.T) {
 		"GRANT SELECT ON `smtguard`.`lab_slot` TO `fixture`@`localhost` WITH GRANT OPTION",
 		"GRANT `dba`@`localhost` TO `fixture`@`localhost`",
 	} {
-		if allowedMySQLGrants(append(slices.Clone(allowed), extra), "scratchwest", false) {
+		if allowedMySQLGrants(append(slices.Clone(allowed), extra), "scratchwest", false, false) {
 			t.Fatalf("excess DML privileges accepted: %s", extra)
 		}
 	}
@@ -563,5 +608,51 @@ func TestScratchPreservesFractionalLiteralDifference(t *testing.T) {
 		c.Target[1].Tables[1].Rows[0]["stopno"].Text != "3" ||
 		len(source.created) > 0 || len(target.created) > 0 {
 		t.Fatalf("native observations or cleanup lost: %+v", c)
+	}
+}
+
+func TestMySQLScratchCleanupLocksAndAttestation(t *testing.T) {
+	for _, scenario := range []string{"success", "replacement", "deny_before_ddl", "deny_at_cleanup", "partitioned", "lock_timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			factory, _, target, config := scratchFixture(t, "postgres", "mysql", false)
+			if scenario == "deny_before_ddl" {
+				target.denyIdentity = true
+			}
+			catalog := syntheticRoutes("mysql", "scratchwest", false)
+			names, err := FreezeNames(catalog, EngineProfile{Engine: "mysql", Version: config.Target.Version}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script, err := renderSourceCopy(catalog, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, build, err := factory.Open(t.Context(), ScratchRequest{Side: TargetSide, Engine: "mysql", Script: script, SourceCatalog: catalog, Names: names})
+			if scenario == "deny_before_ddl" {
+				if err == nil || len(target.ddl) != 0 {
+					t.Fatal("denied projection permitted DDL")
+				}
+				return
+			}
+			if err != nil || build.Fidelity != FidelityPass {
+				t.Fatalf("scratch build failed: %+v / %v", build, err)
+			}
+			target.replaceWhenLocked = scenario == "replacement"
+			target.denyIdentity = scenario == "deny_at_cleanup"
+			target.partitioned = scenario == "partitioned"
+			target.failMetadataLock = scenario == "lock_timeout"
+			err = session.Close(t.Context())
+			if target.metadataLocked {
+				t.Fatal("metadata lock leaked")
+			}
+			if scenario == "success" {
+				if err != nil || len(target.created) != 0 || len(target.ddl) != 4 ||
+					!strings.Contains(target.ddl[2], ".`stop`") || !strings.Contains(target.ddl[3], ".`route`") {
+					t.Fatalf("cleanup did not remove the locked child before its parent: %v / %v", target.ddl, err)
+				}
+			} else if err == nil || len(target.created) != 2 || len(target.ddl) != 2 || !factory.target.quarantined {
+				t.Fatalf("uncertain cleanup touched a table or failed to quarantine: %v / %v", target.ddl, err)
+			}
+		})
 	}
 }

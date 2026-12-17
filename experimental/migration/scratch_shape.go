@@ -168,7 +168,7 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 			case ForeignObject:
 				object += "FOREIGN KEY " + columns(name, obj.Columns, nil) + " REFERENCES " +
 					quote("table", obj.RefTable, obj.RefTable) + " " + columns(obj.RefTable, obj.RefColumns, nil)
-				object += " ON UPDATE " + obj.OnUpdate + " ON DELETE " + obj.OnDelete
+				object += " ON DELETE " + obj.OnDelete + " ON UPDATE " + obj.OnUpdate
 			case CheckObject:
 				check, err := parseCatalogCheck(c.Engine, table, obj.Definition)
 				if err != nil {

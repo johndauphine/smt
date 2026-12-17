@@ -21,6 +21,7 @@ type LabTrust struct {
 	Namespace, NamespaceID, MarkerSHA256, Version string
 	BuilderPrincipal, WriterPrincipal             string
 	BuilderUser, WriterUser                       string
+	MySQLIdentity                                 MySQLIdentityTrust `json:",omitempty,omitzero"`
 }
 
 type LabInventory struct {
@@ -41,7 +42,7 @@ type NativeScratchOptions struct {
 func (t LabTrust) slot(secrets LabPasswords) scratchSlotTrust {
 	return scratchSlotTrust{Resource: t.Resource, Route: t.Route, Namespace: t.Namespace, NamespaceID: t.NamespaceID,
 		MarkerSHA256: t.MarkerSHA256, Version: t.Version, BuilderPrincipal: t.BuilderPrincipal, WriterPrincipal: t.WriterPrincipal,
-		Builder: scratchLogin{t.BuilderUser, secrets.Builder}, Writer: scratchLogin{t.WriterUser, secrets.Writer}}
+		Builder: scratchLogin{t.BuilderUser, secrets.Builder}, Writer: scratchLogin{t.WriterUser, secrets.Writer}, MySQLIdentity: t.MySQLIdentity}
 }
 
 func (i LabInventory) config(source, target LabPasswords) nativeScratchConfig {
@@ -60,8 +61,8 @@ func (i LabInventory) Check() error {
 		}
 	}
 	for _, slot := range []LabTrust{i.Source, i.Target} {
-		if slot.Resource.Engine == "mysql" {
-			return fmt.Errorf("native MySQL rehearsal is unavailable until replacement-proof cleanup can be attested")
+		if slot.Resource.Engine == "mysql" && !slot.MySQLIdentity.valid() {
+			return fmt.Errorf("%s", mySQLScratchCapabilityGap)
 		}
 		for _, r := range i.Protected {
 			if strings.EqualFold(slot.Resource.Server, r.Server) {

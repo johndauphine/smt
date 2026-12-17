@@ -6,10 +6,9 @@ settings, and schema package continue to have their established behavior.
 The TUI keeps deterministic generation.
 
 Support is experimental. The guarded native adapter covers a bounded numeric
-subset on PostgreSQL and SQL Server. No ordered pair has passed live
-qualification. MySQL can participate in compatible static numeric drafts.
-Native rehearsal with MySQL in either role is unavailable until cleanup can
-prove table ownership after replacement.
+subset. No ordered pair has passed live qualification. MySQL rehearsal
+requires an independently attested, slot-only InnoDB identity view and
+metadata locks for cleanup.
 
 ## Select a mode
 
@@ -71,7 +70,7 @@ reported values.
 | Manifest | `Version` with value `1`, `Metadata`, `Labs`, `SourceAlias`, `TargetAlias`, `JournalDirectory`, `SourceCredentials`, `TargetCredentials` |
 | `Metadata` | `Resource`, `Route`, `Namespace`, `NamespaceID`, `Principal`, `User`, `Version` |
 | `Labs` | `Version` with value `1`, `Source`, `Target`, `Protected` as resource identities, `ProtectedAddresses` as IP addresses with ports |
-| Each lab | `Resource`, `Route`, `Namespace`, `NamespaceID`, `MarkerSHA256`, `Version`, `BuilderPrincipal`, `WriterPrincipal`, `BuilderUser`, `WriterUser` |
+| Each lab | `Resource`, `Route`, `Namespace`, `NamespaceID`, `MarkerSHA256`, `Version`, `BuilderPrincipal`, `WriterPrincipal`, `BuilderUser`, `WriterUser`, plus `MySQLIdentity` for MySQL |
 | Resource identity | `Engine`, `Server`, `DatabaseID`, `Database` |
 | Verified route | `Address` as a pinned IP and port, `ServerName` as the certificate name, `SPKISHA256` as hex, `RootPEM` as base64-encoded CA PEM bytes |
 | Each credential object | `Builder` and `Writer`, both whole references such as `${env:SMT_LAB_BUILDER_PASSWORD}` or `${file:/private/lab-writer-password}` |
