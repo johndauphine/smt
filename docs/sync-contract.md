@@ -18,10 +18,9 @@ gating — with these deltas from the target-mode contract:
 
 ## Supported Changes
 
-These existing operations describe the default legacy profile. The unreleased
-`--fidelity checked|strict` path is deliberately narrower: SQL Server to
-PostgreSQL new tables and existing tables unchanged within the assessed
-comparison scope only. It compares
+These existing operations describe the default legacy profile. For SQL Server
+to PostgreSQL, `--fidelity checked|strict` supports new tables and existing
+tables that are unchanged within the assessed comparison scope. It compares
 generated restrictions by exact expected name, recognized predicate, and live
 validation status. An existing table with managed source CHECK predicates or any
 managed filtered index on the source or target cannot currently be verified.

@@ -1,27 +1,31 @@
-# SMT v1.4.0 Release Checklist
+# SMT v1.5.0 Release Checklist
 
 ## Current Release Status
 
-SMT v1.4.0 was published as a stable GitHub Release on 2026-07-26. The
-annotated tag, release assets, checksums, required CI, and acceptance evidence
-have all been verified.
+The [v1.5.0 release page](https://github.com/johndauphine/smt/releases/tag/v1.5.0)
+lists the publication date, binaries and checksums. The
+[annotated tag](https://github.com/johndauphine/smt/tree/v1.5.0) identifies
+the source revision. See the [changelog](../CHANGELOG.md#150---2026-12-17)
+for upgrade notes and the [previous release](https://github.com/johndauphine/smt/releases/tag/v1.4.0)
+for v1.4.0 artifacts.
 
-| Item | Status |
-|------|--------|
-| Release | [Stable GitHub Release `v1.4.0`](https://github.com/johndauphine/smt/releases/tag/v1.4.0), published 2026-07-26 |
-| Tag | Annotated tag `v1.4.0` points to `3f1e459189e0c90fee0c5d7a42069798064d2994` |
-| CI | Unit Tests, Race Tests, Lint, Build CLI, and CRM Fixture Matrix passed on the exact release commit |
-| Release blockers | No open issues or pull requests remained at release verification |
-| Assets | Published `smt-linux-amd64`, `smt-darwin-arm64`, `smt-windows-amd64.exe`, and `checksums.txt` |
-| Checksums | Generated locally, verified before upload, and reverified from the published `checksums.txt` |
-| Acceptance artifacts | `so2010_verification.json`, `crm_acceptance_matrix.json`, and `live_ai_smoke.json` were generated under `.acceptance-artifacts/` and passed |
-
-## v1.4 Scope
+## v1.5 Scope
 
 The stable CLI surface is `init`, `create`, `sync`, `drift`, `snapshot`,
 `snapshot list`, `health-check`, `profile`, `init-secrets`, and `history`.
-Preview remains the default for create and sync; applying DDL is explicit. See
+Preview remains the default for deterministic create and sync. Applying DDL is explicit. See
 [`docs/cli.md`](cli.md) for the command and flag contract.
+
+The [fidelity profiles](cli.md#opt-in-fidelity-profiles) and
+[`schema.NewFidelityRenderer`](public-fidelity-api.md) add opt-in checks for
+SQL Server to PostgreSQL. Renderer version 21 preserves the legacy output.
+Regenerate saved plans before applying them after an upgrade.
+
+The [experimental AI workflow](experimental-ai-migration.md) provides
+drafts, scratch rehearsal, offline reporting and model-free replay. It
+refuses deployment. The CLI and Go API support the scope documented in the
+[feature matrix](experimental-ai-feature-matrix.md). The separate full CRM
+fixture exercises additional types under a test-only policy.
 
 The public [`schema`](public-ddl-api.md) package covers deterministic creation
 of schemas/databases, tables, columns, indexes, standalone primary keys,
@@ -102,16 +106,20 @@ kept outside the binary and are not overwritten by installation.
 
 ## Release Commands
 
-Run hermetic local gates:
+Use Go 1.25.7 outside any ambient workspace for the release gates.
 
 ```bash
+export GOWORK=off GOTOOLCHAIN=go1.25.7
 go test ./... -count=1
 go test -race ./... -count=1
+go vet ./...
 golangci-lint run
 go build -trimpath -o /tmp/smt-ci-build ./cmd/smt
 ```
 
-Run live release gates:
+Provision disposable test databases and configure the synthetic AI smoke
+test as described in [live acceptance](live-acceptance.md). Check for all
+nine CRM directions and confirm that none of the selected tests skipped.
 
 ```bash
 make test-so2010
@@ -119,38 +127,40 @@ make test-crm-acceptance
 make test-live-ai
 ```
 
-Build artifacts and checksums:
+Build artifacts and checksums from a clean checkout of the release commit.
 
 ```bash
-VERSION=v1.4.0 make release-checksums
+VERSION=v1.5.0 make release-checksums
+(cd dist && shasum -a 256 -c checksums.txt)
 ```
 
-Archive:
+Keep local copies of the following files. Only the binaries and checksum
+file belong on the public release.
 
 - `dist/*`
 - `.acceptance-artifacts/so2010/so2010_verification.json`
 - `.acceptance-artifacts/crm/crm_acceptance_matrix.json`
 - `.acceptance-artifacts/ai/live_ai_smoke.json`
 
-## GitHub Release Notes
+## Publication
 
-Use the `CHANGELOG.md` `1.4.0` section as the release body. It records the
-public schema-evolution API and the deterministic CLI/rendering changes shipped
-since v1.0.0 without reconstructing notes manually.
+Confirm that review is complete and there are no unresolved release blockers.
+Require Unit Tests, Race Tests, Lint, Build CLI and CRM Fixture Matrix to
+pass on the release commit. Create the annotated `v1.5.0` tag on that
+revision. Use the `CHANGELOG.md` section for 1.5.0 as the release body.
+Verify the version string and check the SHA-256 digests again after
+downloading the assets from GitHub.
 
-## Unreleased experimental migration gate
+## Experimental migration gate
 
-The experimental AI create workflow has hermetic coverage and a separate
-tagged native harness. Stable v1.4 release evidence above applies to the
-released deterministic and optional-review paths. The nine ordered
-experimental native directions passed a separately authorized synthetic
-qualification run for the numeric subset and engine
-versions in the [feature matrix](experimental-ai-feature-matrix.md).
+Compile the tagged native harness and run the
+[offline verification steps](experimental-ai-migration.md#recovery-and-local-verification).
+Verify the documented trust examples, offline report, caller-owned Go example
+and byte-for-byte export. Keep native lab results and credentials out of Git.
 
-For the experimental candidate, run the hermetic suite, race detector,
-vet, lint and `make release-artifacts` with Go 1.25.7 outside any ambient Go
-workspace. Compile `smt_scratch_integration` with `go test -c`. Verify the
-documented trust examples, offline report, caller-owned Go example, and
-byte-for-byte export. Keep native lab results and credentials out of Git.
+```bash
+go test -tags smt_scratch_integration -c -o /tmp/smt-scratch.test ./experimental/migration
+```
+
 See [live acceptance](live-acceptance.md#experimental-ai-scratch-acceptance)
 and the [feature matrix](experimental-ai-feature-matrix.md).

@@ -65,7 +65,7 @@ fields are part of the v1 reader contract for downstream tooling:
 1.x releases may add new manifest fields. Downstream readers should ignore
 unknown fields and treat missing optional arrays as empty.
 
-The unreleased fidelity extension adds optional `fidelity_profile`,
+The v1.5 fidelity extension adds optional `fidelity_profile`,
 `fidelity_semantics_version`, `fidelity_findings`, and `fidelity_requirements`
 fields. Legacy manifests omit them. Opt-in source and plan fingerprints include
 the profile and semantics version so caches cannot reuse a legacy artifact for
