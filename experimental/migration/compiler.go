@@ -280,7 +280,11 @@ func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
 		if !ok {
 			return nil, fmt.Errorf("missing table name binding")
 		}
-		table = dialect.QualifyTable(bindings.Profile.Namespace, table)
+		if bindings.Profile.Namespace != "" {
+			table = dialect.QualifyTable(bindings.Profile.Namespace, table)
+		} else {
+			table = dialect.QuoteIdentifier(table)
+		}
 		var step CompiledStep
 		field := func(column string) (string, error) {
 			name, ok := bindings.lookup("column", a.Table, column)

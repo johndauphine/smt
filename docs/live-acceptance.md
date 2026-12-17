@@ -158,3 +158,40 @@ Artifact:
 ```text
 .acceptance-artifacts/ai/live_ai_smoke.json
 ```
+
+## Experimental AI scratch acceptance
+
+The native scratch connector stays disabled pending separate execution review.
+The hermetic scratch tests use scripted SQL connections and require neither a
+database nor a model. They cover the parser, native error attribution, exact
+candidate statement bytes and typed parameters, identity reset, denied slots
+and privileges, cancellation and cleanup quarantine.
+
+After the execution gate is approved and enabled, the opt-in
+`smt_scratch_integration` build tag enables the synthetic scratch acceptance
+suite. It takes an explicitly named private JSON manifest through
+`SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It refuses non-loopback addresses and
+never loads legacy profiles or secrets. The suite accepts independent
+administrator trust for two pre-provisioned disposable slots per ordered pair,
+recorded target SQL and optional target name overrides. It consumes no model
+credits and never provisions a database.
+
+Each slot uses a dedicated database and pre-created namespace owned by the
+administrator, a read-only `lab_slot` marker in the separate administrator
+schema, verified TLS with an independent CA and server key pin, and distinct
+construction and test principals. The fixed marker table is
+`smt_guard.lab_slot` on PostgreSQL and SQL Server, or
+`smtguard.lab_slot` on MySQL. It provides one `namespace` and 64-digit hex
+`marker` row per authorized namespace. The manifest records the SHA-256 of the
+marker, server/database/namespace identities, actual principal names, TLS
+route, and disallowed resources. Administrator provisioning and removal are
+outside the integration suite.
+
+The numeric subset supports bounded integer and decimal declarations, simple
+numeric defaults and checks, named keys, local foreign keys, and ordinary
+indexes. Cross-table foreign-key cycles, MySQL auto-increment without a
+verified original seed, arbitrary expressions, routines, and triggers are
+outside this acceptance scope. Unconfirmed cleanup quarantines the slot in
+the running process. Inspect it under administrator ownership before a new
+run. A subsequent process still refuses a namespace containing leftover
+objects.

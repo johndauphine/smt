@@ -1,0 +1,403 @@
+package migration
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	scratchStatementTimeout = 8 * time.Second
+	scratchLifetime         = 45 * time.Second
+)
+
+type scratchSlot struct {
+	trust              scratchSlotTrust
+	leaseID            string
+	mu                 sync.Mutex
+	inUse, quarantined bool
+}
+
+type nativeScratch struct {
+	source, target *scratchSlot
+	protected      []scratchResource
+	dial           scratchConnector
+}
+
+func newScratchWithConnector(c nativeScratchConfig, connect scratchConnector) (*nativeScratch, error) {
+	if err := validateScratchConfig(c); err != nil {
+		return nil, err
+	}
+	if connect == nil {
+		return nil, fmt.Errorf("missing scratch connector")
+	}
+	c.Source.Route.RootPEM = slices.Clone(c.Source.Route.RootPEM)
+	c.Target.Route.RootPEM = slices.Clone(c.Target.Route.RootPEM)
+	return &nativeScratch{
+		source:    &scratchSlot{trust: c.Source, leaseID: uuid.NewString()},
+		target:    &scratchSlot{trust: c.Target, leaseID: uuid.NewString()},
+		protected: slices.Clone(c.Protected), dial: connect,
+	}, nil
+}
+
+func (f *nativeScratch) Validate(ctx context.Context, req ValidationRequest) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// Validation has no database or credential operations. Open reparses
+	// the bytes and independently verifies the execution prerequisites.
+	_, err := parseScratchDDL(req)
+	return err == nil, nil
+}
+
+func (f *nativeScratch) attest(ctx context.Context) (ScratchPair, error) {
+	visit := func(slot *scratchSlot) (LabIdentity, error) {
+		session, err := f.lease(ctx, slot)
+		if err != nil {
+			return LabIdentity{}, err
+		}
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scratchStatementTimeout)
+		defer cancel()
+		if err := session.Close(closeCtx); err != nil {
+			return LabIdentity{}, err
+		}
+		id := session.identity
+		id.CleanupReady = true
+		return id, nil
+	}
+	a, err := visit(f.source)
+	if err != nil {
+		return ScratchPair{}, err
+	}
+	b, err := visit(f.target)
+	if err != nil {
+		return ScratchPair{}, err
+	}
+	pair := ScratchPair{Source: a, Target: b}
+	return pair, CheckLabPair(a, b, a.Engine, b.Engine)
+}
+
+type nativeScratchSession struct {
+	slot            *scratchSlot
+	builder, writer *pinnedScratch
+	identity        LabIdentity
+	denied          []scratchResource
+	locked          bool
+	uncertain       bool
+	closed, used    bool
+	closeErr        error
+	program         parsedDDL
+	created         map[string]string // physical table -> inventory identity
+	catalog         Catalog
+	readbackCatalog Catalog
+	names           NameMap
+	side            Side
+	expires         time.Time
+}
+
+func (f *nativeScratch) lease(ctx context.Context, slot *scratchSlot) (*nativeScratchSession, error) {
+	slot.mu.Lock()
+	if slot.inUse || slot.quarantined {
+		slot.mu.Unlock()
+		return nil, fmt.Errorf("scratch slot is leased or quarantined")
+	}
+	slot.inUse = true
+	slot.mu.Unlock()
+
+	s := &nativeScratchSession{slot: slot, denied: f.protected, created: make(map[string]string), expires: time.Now().Add(scratchLifetime)}
+	ok := false
+	defer func() {
+		if !ok {
+			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), scratchStatementTimeout)
+			defer cancel()
+			_ = s.Close(clean)
+		}
+	}()
+	trust := slot.trust
+	setup := func(builder bool) (*pinnedScratch, LabIdentity, error) {
+		ctx, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
+		defer cancel()
+		conn, err := f.dial(ctx, trust, builder)
+		if err != nil {
+			return nil, LabIdentity{}, fmt.Errorf("scratch transport failed")
+		}
+		// A connection is recorded even if verification fails, so lease
+		// teardown always closes it.
+		if builder {
+			s.builder = conn
+		} else {
+			s.writer = conn
+		}
+		// Both sessions can only run trusted local session setup until their
+		// identities, privileges and the independent marker are verified.
+		if _, err := verifyScratchIdentity(ctx, conn.Conn, trust, builder, false, f.protected); err != nil {
+			return conn, LabIdentity{}, err
+		}
+		for _, statement := range scratchDialectSQL(trust).setup {
+			if _, err := conn.ExecContext(ctx, statement); err != nil {
+				return conn, LabIdentity{}, fmt.Errorf("could not establish restricted session settings")
+			}
+		}
+		id, err := verifyScratchIdentity(ctx, conn.Conn, trust, builder, true, f.protected)
+		if err != nil {
+			return conn, LabIdentity{}, err
+		}
+		if err := verifyScratchPrivileges(ctx, conn.Conn, trust, builder); err != nil {
+			return conn, LabIdentity{}, err
+		}
+		return conn, id, nil
+	}
+	_, builderID, err := setup(true)
+	if err != nil {
+		return nil, err
+	}
+	_, writerID, err := setup(false)
+	if err != nil {
+		return nil, err
+	}
+	if builderID.Database != writerID.Database || builderID.Server != writerID.Server || builderID.Namespace != writerID.Namespace ||
+		builderID.Principal == writerID.Principal {
+		return nil, fmt.Errorf("pinned scratch roles do not identify the same authorized slot with distinct principals")
+	}
+	leaseCtx, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
+	defer cancel()
+	var acquired bool
+	err = s.builder.QueryRowContext(leaseCtx, scratchDialectSQL(trust).lock, s.lockKey()).Scan(&acquired)
+	if err != nil || !acquired {
+		return nil, fmt.Errorf("database advisory scratch lease is unavailable")
+	}
+	s.locked = true
+	environment := func(conn *pinnedScratch) ([]Setting, error) {
+		_, settings, err := (NativeCatalog{Query: conn.Conn, Engine: trust.Resource.Engine, VisibilityAttested: true}).Environment(leaseCtx)
+		return settings, err
+	}
+	builderSettings, builderErr := environment(s.builder)
+	writerSettings, writerErr := environment(s.writer)
+	if builderErr != nil || writerErr != nil || !slices.Equal(builderSettings, writerSettings) {
+		return nil, fmt.Errorf("construction and test session settings could not be verified as equivalent")
+	}
+	inventory, err := scratchInventory(leaseCtx, s.builder.Conn, trust)
+	if err != nil || len(inventory) != 0 {
+		s.uncertain = true
+		return nil, fmt.Errorf("scratch namespace is occupied or inspection failed")
+	}
+	s.identity = builderID
+	s.identity.Lease, s.identity.PrivilegesVerified = slot.leaseID, true
+	ok = true
+	return s, nil
+}
+
+func (s *nativeScratchSession) lockKey() any {
+	t := s.slot.trust
+	key := sha256.Sum256([]byte(t.MarkerSHA256 + ":" + t.Resource.Server + ":" + t.Resource.DatabaseID + ":" + t.Namespace))
+	if t.Resource.Engine == "postgres" {
+		return int64(binary.BigEndian.Uint64(key[:8]))
+	}
+	return fmt.Sprintf("smt-%x", key[:16])
+}
+
+func (s *nativeScratchSession) holdsLock(ctx context.Context) bool {
+	var q string
+	switch s.slot.trust.Resource.Engine {
+	case "postgres":
+		q = `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND pid=pg_catalog.pg_backend_pid()
+		   AND granted AND objsubid=1 AND classid::bigint=(($1::bigint >> 32) & 4294967295)
+		   AND objid::bigint=($1::bigint & 4294967295))`
+	case "mssql":
+		q = `SELECT CONVERT(bit,CASE WHEN APPLOCK_MODE('public',@p1,'Session')='Exclusive' THEN 1 ELSE 0 END)`
+	default:
+		q = `SELECT COALESCE(IS_USED_LOCK(?)=CONNECTION_ID(),0)`
+	}
+	var active bool
+	return s.builder.QueryRowContext(ctx, q, s.lockKey()).Scan(&active) == nil && active
+}
+
+func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSession, Build, error) {
+	var slot *scratchSlot
+	switch req.Side {
+	case SourceSide:
+		slot = f.source
+		if req.Script != "" {
+			return nil, Build{}, fmt.Errorf("source rehearsal does not accept candidate SQL")
+		}
+	case TargetSide:
+		slot = f.target
+	default:
+		return nil, Build{}, fmt.Errorf("invalid scratch side")
+	}
+	if req.Engine != slot.trust.Resource.Engine || req.Names.Profile.Engine != req.Engine ||
+		req.Names.Profile.Version != slot.trust.Version || req.SourceCatalog.Version != CatalogVersion ||
+		len(req.SourceCatalog.Gaps) != 0 || len(assessFacts(req.SourceCatalog)) != 0 {
+		return nil, Build{}, fmt.Errorf("scratch role, version, or catalog is outside its attested scope")
+	}
+	script := req.Script
+	if req.Side == SourceSide {
+		var err error
+		script, err = renderSourceCopy(req.SourceCatalog, req.Names)
+		if err != nil {
+			return nil, Build{}, err
+		}
+	}
+	parsed, err := parseScratchDDL(ValidationRequest{Catalog: req.SourceCatalog, Names: req.Names, Script: script})
+	if err != nil {
+		return nil, Build{}, err
+	}
+	s, err := f.lease(ctx, slot)
+	if err != nil {
+		return nil, Build{}, err
+	}
+	s.program, s.catalog, s.names, s.side = parsed, cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
+	for i, span := range parsed.spans {
+		if err := s.executeDDL(ctx, script[span.Start:span.End]); err != nil {
+			if ctx.Err() == nil && schemaStatementRejected(req.Engine, err) {
+				return s, Build{Fidelity: BuildRejected}, nil
+			}
+			s.uncertain = true
+			return s, Build{}, fmt.Errorf("candidate DDL outcome could not be confirmed")
+		}
+		if table := parsed.createAt[i]; table != "" {
+			identity, err := s.tableIdentity(ctx, table)
+			if err != nil {
+				s.uncertain = true
+				return s, Build{}, err
+			}
+			s.created[table] = identity
+		}
+	}
+	readCtx, cancel := s.operationContext(ctx)
+	defer cancel()
+	metadata := NativeCatalog{Query: s.builder.Conn, Engine: req.Engine, VisibilityAttested: true}
+	readback, err := (ScopedCatalog{Metadata: metadata, Schema: slot.trust.Namespace, Provenance: "scratch_readback"}).ReadCatalog(readCtx)
+	if err != nil {
+		return s, Build{}, fmt.Errorf("scratch catalog read-back failed")
+	}
+	s.readbackCatalog = readback
+	build, err := compareScratchCatalog(req.SourceCatalog, readback, req.Names, req.Side == TargetSide && req.SourceCatalog.Engine != req.Engine)
+	return s, build, err
+}
+
+func (s *nativeScratchSession) operationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, minTime(s.expires, time.Now().Add(scratchStatementTimeout)))
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (s *nativeScratchSession) executeDDL(ctx context.Context, statement string) error {
+	step, cancel := s.operationContext(ctx)
+	defer cancel()
+	if !s.holdsLock(step) {
+		return fmt.Errorf("scratch advisory lease is no longer held")
+	}
+	_, err := s.builder.ExecContext(step, statement)
+	return err
+}
+
+func (s *nativeScratchSession) tableIdentity(ctx context.Context, table string) (string, error) {
+	var q string
+	switch s.slot.trust.Resource.Engine {
+	case "postgres":
+		q = `SELECT c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+			WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'`
+	case "mssql":
+		q = `SELECT CONVERT(varchar(24),t.object_id) FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name=@p1 AND t.name=@p2`
+	default:
+		q = `SELECT CONCAT(TABLE_NAME,':',COALESCE(CAST(CREATE_TIME AS CHAR),''),':',ENGINE)
+			FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ?
+			AND TABLE_TYPE='BASE TABLE' AND ENGINE='InnoDB'`
+	}
+	step, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
+	defer cancel()
+	var answer string
+	if err := s.builder.QueryRowContext(step, q, s.slot.trust.Namespace, table).Scan(&answer); err != nil || answer == "" {
+		return "", fmt.Errorf("lease-created table could not be identified in scratch catalog")
+	}
+	return answer, nil
+}
+
+func closeScratchConnections(closeFns ...func() error) error {
+	var err error
+	for _, closeConn := range closeFns {
+		err = errors.Join(err, closeConn())
+	}
+	return err
+}
+
+func (s *nativeScratchSession) Close(ctx context.Context) error {
+	if s.closed {
+		return s.closeErr
+	}
+	s.closed = true
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), scratchStatementTimeout)
+	defer cancel()
+	defer func() {
+		s.slot.mu.Lock()
+		defer s.slot.mu.Unlock()
+		s.slot.quarantined = s.slot.quarantined || s.uncertain
+		s.slot.inUse = false
+	}()
+	if s.writer != nil && s.writer.close() != nil {
+		s.uncertain = true
+	}
+	if s.builder != nil {
+		if s.locked {
+			if !s.holdsLock(cleanup) {
+				s.uncertain = true
+			} else {
+				s.releaseObjects(cleanup)
+			}
+		}
+		if s.builder.close() != nil {
+			s.uncertain = true
+		}
+	}
+	if s.uncertain {
+		s.closeErr = fmt.Errorf("scratch cleanup unconfirmed; slot quarantined")
+	}
+	return s.closeErr
+}
+
+func (s *nativeScratchSession) releaseObjects(ctx context.Context) {
+	trust := s.slot.trust
+	if _, err := verifyScratchIdentity(ctx, s.builder.Conn, trust, true, true, s.denied); err != nil {
+		s.uncertain = true
+		return
+	}
+	// Drop only objects whose post-CREATE identity was captured by this
+	// lease. A different or unknown identity is quarantined, never dropped.
+	for i := len(s.program.order) - 1; i >= 0; i-- {
+		table := s.program.order[i]
+		expected, ok := s.created[table]
+		if !ok {
+			continue
+		}
+		actual, err := s.tableIdentity(ctx, table)
+		if err != nil || actual != expected || !s.holdsLock(ctx) {
+			s.uncertain = true
+			continue
+		}
+		ddl := "DROP TABLE " + dialectFor(trust.Resource.Engine).QualifyTable(trust.Namespace, table)
+		if _, err := s.builder.ExecContext(ctx, ddl); err != nil {
+			s.uncertain = true
+		}
+	}
+	inventory, err := scratchInventory(ctx, s.builder.Conn, trust)
+	if err != nil || len(inventory) != 0 {
+		s.uncertain = true
+	}
+	var unlocked bool
+	if err := s.builder.QueryRowContext(ctx, scratchDialectSQL(trust).unlock, s.lockKey()).Scan(&unlocked); err != nil || !unlocked {
+		s.uncertain = true
+	}
+}

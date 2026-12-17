@@ -336,3 +336,12 @@ Bare JSON numbers are decimal or integer literals. A tagged value such as
 Generated-row references carry their producing step. Unsupported wire
 types refuse instead of being converted. Replay recomputes the paired
 programs from the frozen cases and name maps.
+
+The native scratch implementation reparses complete candidate bytes before
+opening either restricted session. It validates administrator trust against
+actual database and namespace identities, takes a database advisory lease,
+builds in an empty namespace, and compares the native read-back with the
+source catalog. The observer recompiles frozen test actions and executes
+only those statements under separate test privileges. The native connector
+remains gated pending execution review, and the production CLI supplies no
+native factory at this checkpoint.

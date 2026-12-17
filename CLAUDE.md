@@ -92,7 +92,7 @@ Deterministic SMT code owns:
 - Schema introspection (`ExtractSchema`, `LoadIndexes`, etc.) through catalog queries against `information_schema` / `sys.*`.
 - Structural diffing (`schemadiff.Compute`) and statement execution (`Writer.ExecRaw`).
 
-AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and its production execution path retain their deterministic DDL policy.
+AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and production execution retain their deterministic DDL policy. The [experimental scratch policy](#experimental-ai-scratch-execution) defines the only proposed exception for complete AI-authored candidate bytes.
 
 ### Experimental AI scratch execution
 

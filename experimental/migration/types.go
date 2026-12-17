@@ -1,7 +1,7 @@
 // Package migration provides the experimental, dependency-injected workflow for
 // evaluating a schema migration proposal. This milestone supports simulated
-// rehearsals and a metadata-only reader. It ships no live scratch execution
-// adapter, candidate SQL validator, or model transport.
+// rehearsals, a metadata-only reader and an experimental scratch adapter.
+// Its live connector stays disabled pending execution review.
 package migration
 
 import (
@@ -220,12 +220,18 @@ type Reason struct {
 	Object   string // logical column or constraint, according to the category
 }
 
+type ScratchWarning struct {
+	Level, Code string
+}
+
 type StepObservation struct {
-	Step     int
-	Kind     ObservationKind
-	Affected *int64
-	Reason   *Reason `json:",omitempty"`
-	Tables   []TableSnapshot
+	NativeCode string           `json:",omitempty"`
+	Warnings   []ScratchWarning `json:",omitempty"`
+	Step       int
+	Kind       ObservationKind
+	Affected   *int64
+	Reason     *Reason `json:",omitempty"`
+	Tables     []TableSnapshot
 }
 
 type TableSnapshot struct {

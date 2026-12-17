@@ -69,9 +69,10 @@ exercise. Update golden files only for an intentional, reviewed behavior change.
 
 ## Architecture guardrails
 
-- Executable DDL belongs to deterministic Go renderers. AI may parse or review
-  a completed plan and diagnose failures, but it must not author, patch, or
-  silently rewrite executable SQL.
+- Executable DDL for production and normal SMT paths belongs to deterministic
+  Go renderers. AI may parse or review a completed plan and diagnose failures.
+  The [experimental scratch policy](#experimental-ai-scratch-execution) defines
+  the only proposed exception for complete AI-authored candidate bytes.
 - Keep preview and apply on the same rendered plan. Generated `schema.sql` and
   `migration.sql` are operational review artifacts, not alternate sources of
   renderer behavior.

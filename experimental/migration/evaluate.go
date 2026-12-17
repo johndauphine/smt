@@ -79,6 +79,9 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 		}
 		if issue == "" {
 			entry.Verdict, entry.Step = compareCase(reference[i].First, observations)
+			if entry.Verdict == Unverified {
+				entry.Issue = "unclassified_observable_effect"
+			}
 		} else {
 			entry.Verdict, entry.Issue = Unverified, issue
 		}
@@ -219,6 +222,7 @@ func normalizeObservation(catalog Catalog, c Case, steps []StepObservation) ([]S
 			step.Reason = &reason
 		}
 		step.Tables = tables
+		step.Warnings = slices.Clone(step.Warnings)
 		result = append(result, step)
 	}
 	if len(result) < len(c.Steps) && result[len(result)-1].Kind != Rejected {
@@ -335,12 +339,16 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 			return ReasonMismatch, i + 1
 		case *src.Affected != *dst.Affected || jsonDigest(src.Tables) != jsonDigest(dst.Tables):
 			return EffectMismatch, i + 1
+		case slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified):
+			return Unverified, i + 1
 		case src.Kind == Rejected:
 			return MatchedRejection, i + 1
 		}
 	}
 	return MatchedAcceptance, len(source)
 }
+
+func scratchWarningUnverified(warning ScratchWarning) bool { return warning.Level == "Warning" }
 
 func coverage(catalog Catalog, required []Operation, tests []FrozenCase, source []ReferenceResult) []string {
 	covered := make(map[[2]string]bool)

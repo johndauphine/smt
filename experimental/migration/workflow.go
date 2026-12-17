@@ -518,7 +518,11 @@ func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult
 		return target.Verdict == Unverified && target.Issue == issue && target.Step == 0
 	}
 	verdict, step := compareCase(first, dst)
-	return target.Verdict == verdict && target.Step == step && target.Issue == ""
+	issue = ""
+	if verdict == Unverified {
+		issue = "unclassified_observable_effect"
+	}
+	return target.Verdict == verdict && target.Step == step && target.Issue == issue
 }
 
 func dependencyError(ctx context.Context, stage Stage, code string) error {
