@@ -21,3 +21,9 @@ func (p Preflight) Check(source, target string, draft bool) error {
 	}
 	return CheckLabPair(p.SourceScratch, p.TargetScratch, source, target)
 }
+
+// ScratchPair carries fresh independently attested replay leases. It contains
+// no model route or credential settings.
+type ScratchPair struct {
+	Source, Target LabIdentity
+}

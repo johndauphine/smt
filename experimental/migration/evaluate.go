@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-func collectReference(ctx context.Context, factory ScratchFactory, catalog Catalog, tests []FrozenCase) ([]ReferenceResult, Build, error) {
-	req := ScratchRequest{Side: SourceSide, Engine: catalog.Engine, SourceCatalog: catalog}
+func collectReference(ctx context.Context, factory ScratchFactory, catalog Catalog, names NameMap, tests []FrozenCase) ([]ReferenceResult, Build, error) {
+	req := ScratchRequest{Side: SourceSide, Engine: catalog.Engine, SourceCatalog: catalog, Names: names}
 	results := make([]ReferenceResult, 0, len(tests))
 	var expectedBuild Build
 	for _, test := range tests {
@@ -45,7 +45,7 @@ func referenceIssue(c Case, first, second []StepObservation, firstIssue, secondI
 	}
 }
 
-func evaluateAttempt(ctx context.Context, factory ScratchFactory, target string, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string) (Attempt, error) {
+func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string) (Attempt, error) {
 	a := Attempt{Script: script, ScriptSHA: sha(script), Stage: StagePolicy}
 	if len(script) > maxScriptBytes || strings.TrimSpace(script) == "" {
 		a.Issue = "empty_or_oversized_script"
@@ -54,7 +54,7 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, target string,
 	if err := ctx.Err(); err != nil {
 		return a, err
 	}
-	valid, err := factory.Validate(ctx, cloneCatalog(catalog), target, script)
+	valid, err := factory.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(catalog), Names: cloneNames(names), Script: script})
 	if err != nil {
 		return a, dependencyError(ctx, StagePolicy, "validation_unavailable")
 	}
@@ -62,7 +62,7 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, target string,
 		a.Issue = "script_refused"
 		return a, nil
 	}
-	req := ScratchRequest{Side: TargetSide, Engine: target, Script: script, SourceCatalog: catalog}
+	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names}
 	for i, test := range tests {
 		entry := CaseResult{ID: test.Case.ID, Digest: test.Digest, Control: test.Control}
 		observations, issue, err := observeCase(ctx, factory, req, test, &a.Build)
@@ -104,6 +104,10 @@ func observeCase(ctx context.Context, factory ScratchFactory, req ScratchRequest
 	prefix.Case = cloneCase(test.Case)
 	prefix.Case.Steps = prefix.Case.Steps[:len(prefix.Case.Steps)-1]
 	prefix.Digest = jsonDigest(prefix.Case.Steps)
+	if test.Actions.Version != 0 {
+		length := len(prefix.Case.Steps)
+		prefix.Actions = pairActions(test.Actions.Source[:length], test.Actions.Target[:length])
+	}
 	setup, issue, err := observeFresh(ctx, factory, req, prefix, expectedBuild)
 	if err != nil {
 		return whole, "", err
@@ -120,6 +124,7 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 	}
 	sessionReq := req
 	sessionReq.SourceCatalog = cloneCatalog(req.SourceCatalog)
+	sessionReq.Names = cloneNames(req.Names)
 	session, build, openErr := factory.Open(ctx, sessionReq)
 	if session != nil {
 		defer func() {
@@ -156,6 +161,7 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 	}
 	call := test
 	call.Case = cloneCase(test.Case)
+	call.Actions = cloneActions(test.Actions)
 	raw, observeErr := session.Observe(ctx, call)
 	if observeErr != nil {
 		stage := StageBehavior

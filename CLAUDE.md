@@ -80,7 +80,7 @@ Optional phases (indexes, FKs, checks) are gated by `cfg.Migration.Create*` bool
 
 ### Philosophy: deterministic first, AI optional
 
-SMT must be able to generate schema DDL without an AI model. AI is an optional enhancement for review and diagnostics, not the source of executable DDL.
+SMT must be able to generate schema DDL without an AI model. In current executable paths, AI is an optional enhancement for review and diagnostics.
 
 Deterministic SMT code owns:
 
@@ -93,7 +93,6 @@ Deterministic SMT code owns:
 - Structural diffing (`schemadiff.Compute`) and statement execution (`Writer.ExecRaw`).
 
 AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and its production execution path retain their deterministic DDL policy.
-
 
 ### Experimental AI scratch execution
 

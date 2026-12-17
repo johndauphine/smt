@@ -10,6 +10,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -46,11 +47,34 @@ func jsonDigest(value any) string {
 }
 
 func cloneCatalog(catalog Catalog) Catalog {
+	catalog.Settings = slices.Clone(catalog.Settings)
+	catalog.Gaps = slices.Clone(catalog.Gaps)
 	catalog.Tables = slices.Clone(catalog.Tables)
 	for i := range catalog.Tables {
-		table := &catalog.Tables[i]
-		table.Columns = slices.Clone(table.Columns)
-		table.Constraints = slices.Clone(table.Constraints)
+		t := &catalog.Tables[i]
+		t.Columns = slices.Clone(t.Columns)
+		t.Constraints = slices.Clone(t.Constraints)
+		t.ColumnFacts = slices.Clone(t.ColumnFacts)
+		for j := range t.ColumnFacts {
+			col := &t.ColumnFacts[j]
+			for _, ref := range []**int64{&col.Length, &col.Precision, &col.Scale, &col.TimeScale} {
+				if *ref != nil {
+					value := **ref
+					*ref = &value
+				}
+			}
+			if col.Identity != nil {
+				identity := *col.Identity
+				col.Identity = &identity
+			}
+		}
+		t.Objects = slices.Clone(t.Objects)
+		for k := range t.Objects {
+			object := &t.Objects[k]
+			object.Columns = slices.Clone(object.Columns)
+			object.RefColumns = slices.Clone(object.RefColumns)
+			object.Desc = slices.Clone(object.Desc)
+		}
 	}
 	return catalog
 }
@@ -68,12 +92,24 @@ func validCatalog(c Catalog, engine string) bool {
 	if c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
 		return false
 	}
+	if c.Version != 0 && (c.Version != CatalogVersion || c.Profile.Engine != c.Engine ||
+		!validText(c.Profile.Namespace) || !validText(c.Profile.Version) ||
+		c.Description != describeCatalog(c) || len(c.Description) > maxCatalogBytes) {
+		return false
+	}
 	tables := make(map[string]bool, len(c.Tables))
 	for _, table := range c.Tables {
 		if !validText(table.Name) || tables[table.Name] || !validNames(table.Columns) || len(table.Columns) == 0 || !validNames(table.Constraints) {
 			return false
 		}
 		tables[table.Name] = true
+		if c.Version == CatalogVersion {
+			normalized := normalizeTable(table)
+			if len(table.ColumnFacts) == 0 || !slices.Equal(table.Columns, normalized.Columns) ||
+				!slices.Equal(table.Constraints, normalized.Constraints) || jsonDigest(table) != jsonDigest(normalized) {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -216,6 +252,9 @@ func validInput(v Value, catalog Catalog, insertCounts map[string]int) bool {
 		return v.Text == "" && v.From == "" && v.Column == ""
 	case Number:
 		return validNumber(v.Text) && v.From == "" && v.Column == ""
+	case Int64:
+		_, err := strconv.ParseInt(v.Text, 10, 64)
+		return err == nil && validNumber(v.Text) && v.From == "" && v.Column == ""
 	case Reference:
 		table, ok := catalog.table(v.From)
 		return v.Text == "" && ok && insertCounts[v.From] == 1 && slices.Contains(table.Columns, v.Column)
@@ -316,15 +355,25 @@ func decodeValues(raw []byte) (map[string]Value, error) {
 		case validNumber(text):
 			result[column] = Value{Kind: Number, Text: text}
 		case strings.HasPrefix(text, "{"):
-			reference, err := object(rawValue, "from", "column")
-			if err != nil {
-				return nil, err
+			fields, err := object(rawValue, "from", "column", "bind", "value")
+			if err != nil || len(fields) != 2 {
+				return nil, errors.New("tagged_value_shape")
 			}
-			value := Value{Kind: Reference}
-			if json.Unmarshal(reference["from"], &value.From) != nil || json.Unmarshal(reference["column"], &value.Column) != nil {
-				return nil, errors.New("reference_shape")
+			if fields["bind"] != nil {
+				var kind string
+				value := Value{Kind: Int64}
+				if json.Unmarshal(fields["bind"], &kind) != nil || kind != "int64" ||
+					json.Unmarshal(fields["value"], &value.Text) != nil {
+					return nil, errors.New("binding_shape")
+				}
+				result[column] = value
+			} else {
+				value := Value{Kind: Reference}
+				if json.Unmarshal(fields["from"], &value.From) != nil || json.Unmarshal(fields["column"], &value.Column) != nil {
+					return nil, errors.New("reference_shape")
+				}
+				result[column] = value
 			}
-			result[column] = value
 		default:
 			return nil, errors.New("unsupported_value")
 		}

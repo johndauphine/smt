@@ -71,3 +71,9 @@ For manual release validation, run a small `create --apply` or `sync --apply`
 against a disposable target with an intentionally conflicting object, confirm
 the command stops at the failed statement, inspect the artifact SQL, fix or drop
 the conflicting object, and rerun.
+
+## Experimental AI migration
+
+The experimental AI selector refuses apply, including during draft runs.
+Scratch rehearsal and model-free replay use separate evidence bundles.
+Those artifacts do not enter the stable create or sync recovery path.

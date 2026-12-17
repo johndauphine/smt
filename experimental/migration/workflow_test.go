@@ -115,10 +115,12 @@ type observedCase struct {
 	test m.FrozenCase
 }
 
-func (s *scratch) Validate(_ context.Context, catalog m.Catalog, engine, sql string) (bool, error) {
+func (s *scratch) Validate(_ context.Context, req m.ValidationRequest) (bool, error) {
+	catalog, engine, sql := req.Catalog, req.Names.Profile.Engine, req.Script
 	s.validations = append(s.validations, sql)
 	// Dependencies get their own copies.
 	catalog.Tables[0].Columns[0] = "mutated"
+	req.Names.Names[0].Physical = "mutated"
 	_, ok := s.candidates[sql]
 	return ok && engine != "", nil
 }
@@ -637,4 +639,108 @@ func TestFeedbackIsolationAndImmutableScope(t *testing.T) {
 		t.Fatalf("dependency changed frozen evidence: %s, %v", b.Report.Outcome, err)
 	}
 	assertFrozen(t, b, factory)
+}
+
+type versionedRoutesMetadata struct{ missing bool }
+
+func (versionedRoutesMetadata) Environment(context.Context) (m.EngineProfile, []m.Setting, error) {
+	return m.EngineProfile{Engine: "mssql", Version: "16.0.1000"}, []m.Setting{{Name: "collation", Value: "fixture"}}, nil
+}
+
+func (versionedRoutesMetadata) TableNames(context.Context, string) ([]string, error) {
+	return []string{"Stop", "Route"}, nil
+}
+
+func (v versionedRoutesMetadata) Table(_ context.Context, schema, name string) (m.Table, []m.CatalogGap, error) {
+	numericColumn := func(name, native string, ordinal int, precision, scale int64) m.ColumnFact {
+		return m.ColumnFact{Name: name, NativeType: native, Ordinal: ordinal, Precision: &precision, Scale: &scale}
+	}
+	id := numericColumn("RouteID", "bigint", 1, 19, 0)
+	if name == "Route" {
+		id.Identity = &m.IdentityFact{Mode: "identity", Seed: "41", Increment: "3"}
+		if v.missing {
+			id.Identity.Seed = ""
+		}
+		active := numericColumn("IsActive", "smallint", 2, 5, 0)
+		active.HasDefault, active.Default = true, "((1))"
+		return m.Table{Name: name, ColumnFacts: []m.ColumnFact{id, active}, Objects: []m.CatalogObject{{
+			Name: "pk_route", Kind: m.PrimaryObject, Columns: []string{"RouteID"}, Enabled: true, Trusted: true,
+		}}}, nil, nil
+	}
+	cost := numericColumn("Cost", "decimal", 3, 8, 2)
+	cost.Nullable = true
+	return m.Table{Name: name, ColumnFacts: []m.ColumnFact{id, numericColumn("StopNo", "int", 2, 10, 0), cost}, Objects: []m.CatalogObject{
+		{Name: "fk_stop_routeid", Kind: m.ForeignObject, Columns: []string{"RouteID"}, Enabled: true, Trusted: true,
+			RefSchema: schema, RefTable: "Route", RefColumns: []string{"RouteID"}, OnUpdate: "NO ACTION", OnDelete: "NO ACTION"},
+		{Name: "pk_stop", Kind: m.PrimaryObject, Columns: []string{"RouteID", "StopNo"}, Enabled: true, Trusted: true},
+	}}, nil, nil
+}
+
+func TestVersionedCatalogCompilesAndFreezesProgramsInWorkflow(t *testing.T) {
+	req, deps, scratch, translator, tester := routeFixture(t, correctedScript)
+	req.TargetProfile = m.EngineProfile{Engine: "postgres", Version: "16.5"}
+	deps.Source = m.ScopedCatalog{Metadata: versionedRoutesMetadata{}, Schema: "Carrier", Provenance: "fixture"}
+	result, err := m.Plan(t.Context(), req, deps)
+	b := result.Bundle
+	if err != nil || b.Report.Outcome != m.VerifiedForSuite || b.Catalog.Version != m.CatalogVersion {
+		t.Fatalf("versioned catalog workflow = %s, %v, gaps %v", b.Report.Outcome, err, b.Report.CatalogGaps)
+	}
+	if len(translator.calls[0].TargetNames) == 0 || len(tester.calls[0].TargetNames) != 0 {
+		t.Fatal("only the translator should receive the physical target name map")
+	}
+	compiled := b.Tests[1].Actions
+	if compiled.Version != m.CompilerVersion || compiled.Digest == "" ||
+		!strings.Contains(compiled.Source[1].SQL, "@p1") || !strings.Contains(compiled.Target[1].SQL, "$1") ||
+		b.Report.Counts.Scored != 2 || b.Report.Counts.Matched != 2 || b.Report.Counts.Proposed != 2 {
+		t.Fatalf("paired programs or evidence counts missing: %+v, %+v", compiled, b.Report.Counts)
+	}
+	for _, observed := range scratch.seen {
+		if observed.test.Case.ID == b.Tests[1].Case.ID && len(observed.test.Case.Steps) == 2 &&
+			observed.test.Actions.Digest != compiled.Digest {
+			t.Fatal("scratch received different paired actions")
+		}
+	}
+	req.RunID = "incomplete-catalog"
+	deps.Source = m.ScopedCatalog{Metadata: versionedRoutesMetadata{missing: true}, Schema: "Carrier", Provenance: "fixture"}
+	before := len(scratch.opened)
+	result, err = m.Plan(t.Context(), req, deps)
+	if err == nil || len(result.Bundle.Report.CatalogGaps) != 1 || len(scratch.opened) != before ||
+		len(translator.calls) != 1 || len(tester.calls) != 1 {
+		t.Fatalf("incomplete native identity facts proceeded to a dependency: %+v, %v", result.Bundle.Report, err)
+	}
+}
+
+func TestConfiguredReplayRequiresIndependentScratchAttestation(t *testing.T) {
+	req, deps, factory, _, _ := routeFixture(t, correctedScript)
+	makeLab := func(engine, server string) m.LabIdentity {
+		return m.LabIdentity{Engine: engine, Server: server, Database: "lab", Namespace: "ns", Principal: "restricted",
+			Lease: server + "-lease", AdministratorDesignated: true, ProtectedResourcesExcluded: true,
+			PrivilegesVerified: true, NamespaceVerified: true, CleanupReady: true}
+	}
+	source, target := makeLab("mssql", "first"), makeLab("postgres", "second")
+	req.Preflight = &m.Preflight{Translator: m.ProviderRoute{Endpoint: "http://127.0.0.1:1234", Model: "fixture"},
+		TestAuthor:    m.ProviderRoute{Endpoint: "http://[::1]:1234", Model: "fixture"},
+		SourceScratch: source, TargetScratch: target}
+	result, err := m.Plan(t.Context(), req, deps)
+	if err != nil || result.Bundle.Report.Outcome != m.VerifiedForSuite {
+		t.Fatalf("attested fixture failed: %v", err)
+	}
+	replay := m.ReplayDependencies{Scratch: factory, Artifacts: deps.Artifacts}
+	before := len(factory.opened)
+	_, err = m.Replay(t.Context(), "unattested", result.Bundle, result.Digest, replay)
+	var typed *m.RunError
+	if !errors.As(err, &typed) || typed.Code != "scratch_replay_attestation_required" || len(factory.opened) != before {
+		t.Fatalf("unattested replay reached scratch: %v", err)
+	}
+	replay.Labs = &m.ScratchPair{Source: source, Target: target}
+	_, err = m.Replay(t.Context(), "same-leases", result.Bundle, result.Digest, replay)
+	if !errors.As(err, &typed) || typed.Code != "scratch_replay_requires_fresh_leases" || len(factory.opened) != before {
+		t.Fatalf("replay reused an old lease: %v", err)
+	}
+	replay.Labs.Source.Lease += "-replay"
+	replay.Labs.Target.Lease += "-replay"
+	rerun, err := m.Replay(t.Context(), "attested", result.Bundle, result.Digest, replay)
+	if err != nil || rerun.Bundle.Report.Outcome != m.VerifiedForSuite {
+		t.Fatalf("attested replay failed: %v", err)
+	}
 }

@@ -110,6 +110,11 @@ func readAIBundle(c *cli.Context) (migration.Bundle, error) {
 func writeAIReport(w io.Writer, report migration.Report) {
 	fmt.Fprintf(w, "AI migration %q (%q to %q): %q\n", report.RunID, report.SourceEngine, report.TargetEngine, report.Outcome)
 	fmt.Fprintf(w, "Tables %q. Required operations %q. Untested %q.\n", report.Tables, report.Required, report.Untested)
+	fmt.Fprintf(w, "Cases %d matched, %d different, %d unverified, %d excluded, %d proposed.\n",
+		report.Counts.Matched, report.Counts.Different, report.Counts.Unverified, report.Counts.Excluded, report.Counts.Proposed)
+	for _, gap := range report.CatalogGaps {
+		fmt.Fprintf(w, "Catalog gap %q %q: %q\n", gap.Table, gap.Object, gap.Reason)
+	}
 	if len(report.CoverageGaps) > 0 {
 		fmt.Fprintf(w, "Coverage gaps %q.\n", report.CoverageGaps)
 	}

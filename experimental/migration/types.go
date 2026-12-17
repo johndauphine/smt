@@ -1,6 +1,7 @@
 // Package migration provides the experimental, dependency-injected workflow for
 // evaluating a schema migration proposal. This milestone supports simulated
-// rehearsals. It ships no database adapter, SQL validator, or model transport.
+// rehearsals and a metadata-only reader. It ships no live scratch execution
+// adapter, candidate SQL validator, or model transport.
 package migration
 
 import (
@@ -9,7 +10,7 @@ import (
 	"sync"
 )
 
-const BundleVersion = 1
+const BundleVersion = 2
 
 type Operation string
 
@@ -26,12 +27,14 @@ type Scope struct {
 }
 
 type Request struct {
-	RunID        string
-	SourceEngine string
-	TargetEngine string
-	Draft        bool
-	Preflight    *Preflight
-	Scope        Scope
+	RunID           string
+	SourceEngine    string
+	TargetEngine    string
+	TargetProfile   EngineProfile
+	TargetOverrides []NameBinding
+	Draft           bool
+	Preflight       *Preflight
+	Scope           Scope
 	// Controls are supplied by the caller, stay separate from the model
 	// proposal, and are never disclosed to either model.
 	Controls        []Case
@@ -40,6 +43,10 @@ type Request struct {
 }
 
 type Catalog struct {
+	Version     int
+	Settings    []Setting
+	Gaps        []CatalogGap
+	Profile     EngineProfile
 	Engine      string
 	Provenance  string
 	Description string // immutable source-native description for both roles
@@ -50,6 +57,8 @@ type Table struct {
 	Name        string
 	Columns     []string
 	Constraints []string
+	ColumnFacts []ColumnFact
+	Objects     []CatalogObject
 }
 
 type CatalogReader interface {
@@ -72,6 +81,7 @@ type ModelRequest struct {
 	Instructions      string
 	SourceDescription string
 	TargetEngine      string
+	TargetNames       []NameBinding
 	RequiredActions   []Operation
 	Correction        *Correction
 }
@@ -101,6 +111,7 @@ type ValueKind string
 
 const (
 	Number    ValueKind = "number"
+	Int64     ValueKind = "int64"
 	Null      ValueKind = "null"
 	Reference ValueKind = "reference"
 )
@@ -127,6 +138,7 @@ type Case struct {
 }
 
 type FrozenCase struct {
+	Actions PairedActions
 	Case    Case
 	Digest  string
 	Control bool
@@ -144,11 +156,18 @@ const (
 // Open for a target must apply the exact script and report the build and
 // catalog read-back. Each Open is a new case or prefix, including on replay.
 type ScratchFactory interface {
-	Validate(context.Context, Catalog, string, string) (bool, error)
+	Validate(context.Context, ValidationRequest) (bool, error)
 	Open(context.Context, ScratchRequest) (ScratchSession, Build, error)
 }
 
+type ValidationRequest struct {
+	Catalog Catalog
+	Names   NameMap
+	Script  string
+}
+
 type ScratchRequest struct {
+	Names         NameMap
 	Side          Side
 	Engine        string
 	SourceCatalog Catalog
@@ -271,7 +290,12 @@ type ReferenceResult struct {
 	Issue  string
 }
 
+type CaseCounts struct {
+	Proposed, Excluded, Eligible, VerifiedSource, Scored, Matched, Different, Unverified int
+}
+
 type Attempt struct {
+	Counts    CaseCounts
 	Script    string
 	ScriptSHA string
 	Stage     Stage
@@ -281,6 +305,8 @@ type Attempt struct {
 }
 
 type Report struct {
+	Counts          CaseCounts
+	CatalogGaps     []CatalogGap
 	RunID           string
 	SourceEngine    string
 	TargetEngine    string
@@ -301,16 +327,20 @@ type Report struct {
 }
 
 type Bundle struct {
-	ParentDigest string `json:",omitempty"`
-	SourceBuild  Build
-	ReplayBuild  Build
-	DraftScript  string            `json:",omitempty"`
-	ReplaySource []ReferenceResult `json:",omitempty"`
-	Version      int
-	Catalog      Catalog
-	Tests        []FrozenCase
-	Source       []ReferenceResult
-	Report       Report
+	RequireAttestedReplay bool
+	ScratchLeaseDigests   [2]string
+	SourceNames           NameMap
+	TargetNames           NameMap
+	ParentDigest          string `json:",omitempty"`
+	SourceBuild           Build
+	ReplayBuild           Build
+	DraftScript           string            `json:",omitempty"`
+	ReplaySource          []ReferenceResult `json:",omitempty"`
+	Version               int
+	Catalog               Catalog
+	Tests                 []FrozenCase
+	Source                []ReferenceResult
+	Report                Report
 }
 
 type Result struct {
@@ -332,7 +362,9 @@ type Dependencies struct {
 	Artifacts  ArtifactStore
 }
 
+// ReplayDependencies has no model or provider requirements.
 type ReplayDependencies struct {
+	Labs      *ScratchPair
 	Scratch   ScratchFactory
 	Artifacts ArtifactStore
 }

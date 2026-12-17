@@ -112,6 +112,7 @@ func (d Disclosure) Check(route ProviderRoute) error {
 // connected-session attester. Configuration names alone cannot establish it.
 type LabIdentity struct {
 	Engine, Server, Database, Namespace, Principal, Lease string
+	Version                                               string
 	AdministratorDesignated, ProtectedResourcesExcluded   bool
 	PrivilegesVerified, NamespaceVerified, CleanupReady   bool
 }

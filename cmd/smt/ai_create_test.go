@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/johndauphine/smt/experimental/migration"
 	"github.com/johndauphine/smt/internal/config"
+	"github.com/johndauphine/smt/internal/secrets"
 	"github.com/urfave/cli/v2"
 )
 
@@ -41,8 +44,8 @@ func (testCatalog) ReadCatalog(context.Context) (migration.Catalog, error) {
 
 type draftValidator struct{ t *testing.T }
 
-func (v draftValidator) Validate(_ context.Context, _ migration.Catalog, engine, script string) (bool, error) {
-	if engine != "postgres" || script != "synthetic script" {
+func (v draftValidator) Validate(_ context.Context, req migration.ValidationRequest) (bool, error) {
+	if req.Names.Profile.Engine != "postgres" || req.Script != "synthetic script" {
 		v.t.Fatal("incorrect draft validation input")
 	}
 	return true, nil
@@ -154,5 +157,43 @@ func TestAICreateRequiresIndependentScratchAttestation(t *testing.T) {
 	_, err := runAICommandTest(t, createRoutingYAML, backend)
 	if called || err == nil || !strings.Contains(err.Error(), "unverified") {
 		t.Fatalf("unattested scratch was admitted: %v", err)
+	}
+}
+
+func TestNamedRoleDescriptorsAreCredentialIndependent(t *testing.T) {
+	dir := &secrets.Config{AI: secrets.AIConfig{DefaultProvider: "named", Providers: map[string]*secrets.Provider{
+		"named":  {Type: "lmstudio", Model: "local-fixture", BaseURL: "http://127.0.0.1:1234/v1"},
+		"tester": {Type: "openai", Model: "remote-fixture"},
+	}}}
+	got, err := describeMigrationRole(dir, config.MigrationRole{Provider: "default", Reasoning: "off"})
+	if err != nil || got.Model != "local-fixture" {
+		t.Fatalf("explicit caller default did not resolve: %+v, %v", got, err)
+	}
+	got, err = describeMigrationRole(dir, config.MigrationRole{Provider: "tester", Reasoning: "low"})
+	_, local, routeErr := migration.ProviderOrigin(got)
+	if err != nil || routeErr != nil || local || got.Model != "remote-fixture" {
+		t.Fatalf("remote role not resolved as metadata: %+v, %v", got, err)
+	}
+	dir.AI.Providers["Tester"] = dir.AI.Providers["tester"]
+	if _, err := describeMigrationRole(dir, config.MigrationRole{Provider: "tester"}); err == nil {
+		t.Fatal("ambiguous provider case alias accepted")
+	}
+	if _, err := describeMigrationRole(dir, config.MigrationRole{Provider: "absent"}); err == nil {
+		t.Fatal("unknown provider alias accepted")
+	}
+}
+
+func TestOfflineReportWithUnusableMigrationConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundle.json")
+	payload := fmt.Sprintf(`{"Version":%d,"Report":{"RunID":"saved","Outcome":"draft_only"}}`, migration.BundleVersion)
+	if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	app := cli.App{Flags: globalFlags(), Commands: []*cli.Command{aiCommand(nil)}, Writer: &out,
+		ExitErrHandler: func(*cli.Context, error) {}}
+	err := app.RunContext(t.Context(), []string{"smt", "-c", "/nonexistent/migration.yaml", "ai", "report", "--bundle", path})
+	if err != nil || !strings.Contains(out.String(), "draft_only") {
+		t.Fatalf("offline report tried to load configuration: %s, %v", out.String(), err)
 	}
 }

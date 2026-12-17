@@ -69,22 +69,6 @@ exercise. Update golden files only for an intentional, reviewed behavior change.
 
 ## Architecture guardrails
 
-### Experimental AI scratch execution
-
-A future reviewed AI migration mode may submit only the exact bytes of a
-complete candidate parsed and validated for the chosen engine and namespace.
-Execution is confined to administrator-designated scratch environments, with
-independent attestation of identities, scoped privileges and isolation. The
-mode requires phase-specific preflight, consent before remote disclosure,
-restricted sessions, confirmed cleanup and model-free replay of a verified
-candidate. The normal deterministic DDL policy continues to govern production
-paths. AI migration has no deployment connection or apply operation.
-
-The selection and compiler checkpoint keeps provider access and generated SQL
-execution disabled. Enabling scratch execution requires review of this policy
-and of the actual execution safeguards.
-
-
 - Executable DDL belongs to deterministic Go renderers. AI may parse or review
   a completed plan and diagnose failures, but it must not author, patch, or
   silently rewrite executable SQL.
@@ -108,6 +92,21 @@ When deterministic output changes for the same input, assess
 `internal/ddl.RendererVersion`, manifests, compatibility tests, and SQL goldens.
 The v1 persistence policy in `docs/v1-compatibility.md` applies to state,
 snapshots, manifests, and renderer versions.
+
+### Experimental AI scratch execution
+
+A future reviewed AI migration mode may submit only the exact bytes of a
+complete candidate parsed and validated for the chosen engine and namespace.
+Execution is confined to administrator-designated scratch environments, with
+independent attestation of identities, scoped privileges and isolation. The
+mode requires phase-specific preflight, consent before remote disclosure,
+restricted sessions, confirmed cleanup and model-free replay of a verified
+candidate. The normal deterministic DDL policy continues to govern production
+paths. AI migration has no deployment connection or apply operation.
+
+The selection and compiler checkpoint keeps provider access and generated SQL
+execution disabled. Enabling scratch execution requires review of this policy
+and of the actual execution safeguards.
 
 ## Contribution and safety principles
 

@@ -12,7 +12,7 @@ import (
 
 const (
 	translatorInstructions = "Return a complete ordered target CREATE script for the source schema and an empty scratch namespace. On correction return a complete replacement."
-	testAuthorInstructions = "Return JSON with cases containing id and steps. Steps use op, table, and values or where as appropriate. Use source identifiers, plain integers or decimals, null, or references to a column from exactly one previous inserted row. Use empty values for defaults. Explore normal and rejected writes across the required scope. Do not include SQL or expected answers."
+	testAuthorInstructions = "Return JSON with cases containing id and steps. Steps use op, table, and values or where as appropriate. Use source identifiers, plain numeric literals, tagged int64 parameters, null, or references to a column from exactly one previous inserted row. Use empty values for defaults. Explore normal and rejected writes across the required scope. Do not include SQL or expected answers."
 )
 
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
@@ -26,11 +26,13 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	}
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
-	b := Bundle{Version: BundleVersion, Report: r}
+	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil}
+	_, sourceOK := EngineCapabilities(req.SourceEngine)
+	_, targetOK := EngineCapabilities(req.TargetEngine)
 	if req.MaxAttempts == 0 {
 		req.MaxAttempts = 3
 	}
-	if !runIDPattern.MatchString(req.RunID) || req.SourceEngine == "" || req.TargetEngine == "" ||
+	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
 		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
 		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
@@ -39,12 +41,15 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
 			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
 		}
+		if !req.Draft {
+			b.ScratchLeaseDigests = scratchLeaseDigests(req.Preflight.SourceScratch, req.Preflight.TargetScratch)
+		}
 	}
-	err := runPlan(ctx, &b, deps, controls, req.MaxAttempts, req.Draft)
+	err := runPlan(ctx, &b, deps, controls, req)
 	return finish(ctx, deps.Artifacts, b, err)
 }
 
-func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, limit int, draft bool) error {
+func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -58,6 +63,35 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	}
 	b.Catalog = cloneCatalog(catalog)
 	r.Tables = catalogTableNames(b.Catalog)
+	r.CatalogGaps = slices.Clone(b.Catalog.Gaps)
+	if catalog.Version == CatalogVersion {
+		for _, gap := range assessFacts(catalog) {
+			if !slices.Contains(r.CatalogGaps, gap) {
+				r.CatalogGaps = append(r.CatalogGaps, gap)
+			}
+		}
+	}
+	if len(r.CatalogGaps) != 0 {
+		return &RunError{StagePreflight, "catalog_capability_gap"}
+	}
+	sourceProfile := b.Catalog.Profile
+	sourceProfile.Engine, sourceProfile.Namespace = r.SourceEngine, ""
+	targetProfile := req.TargetProfile
+	if targetProfile.Engine != "" && targetProfile.Engine != r.TargetEngine {
+		return &RunError{StagePreflight, "target_compiler_engine_mismatch"}
+	}
+	if b.Catalog.Version != 0 && !req.Draft && targetProfile.Version == "" {
+		return &RunError{StagePreflight, "target_compiler_version_unverified"}
+	}
+	targetProfile.Engine, targetProfile.Namespace = r.TargetEngine, ""
+	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
+	if err != nil {
+		return &RunError{StagePreflight, "source_name_binding_invalid"}
+	}
+	b.TargetNames, err = FreezeNames(b.Catalog, targetProfile, req.TargetOverrides)
+	if err != nil {
+		return &RunError{StagePreflight, "target_name_binding_invalid"}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -77,20 +111,25 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if err != nil {
 		return &RunError{StageProposal, err.Error()}
 	}
+	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "case_compilation_failed"}
+	}
 	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests)
-	if draft {
+	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
+	if req.Draft {
 		return planDraft(ctx, b, deps)
 	}
-	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.Tests)
+	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests)
 	if err != nil {
 		return err
 	}
 	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
+	r.Counts = countCases(b.Tests, b.Source, nil, len(r.Excluded))
 
 	var feedback *Correction
 	seen := make(map[string]bool)
 	r.Stop = "budget_exhausted"
-	for range limit {
+	for range req.MaxAttempts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -114,7 +153,8 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		}
 		seen[digest] = true
 
-		attempt, err := evaluateAttempt(ctx, deps.Scratch, r.TargetEngine, b.Catalog, b.Tests, b.Source, script)
+		attempt, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
+		attempt.Counts = countCases(b.Tests, b.Source, attempt.Cases, len(r.Excluded))
 		r.Attempts = append(r.Attempts, attempt)
 		if err != nil {
 			return err
@@ -123,6 +163,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
 			i := len(r.Attempts) - 1
 			r.Selected = &i
+			r.Counts = attempt.Counts
 		}
 		if attemptOutcome(*r) == VerifiedForSuite {
 			r.Stop = "suite_matched"
@@ -172,7 +213,7 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	valid, err := deps.Scratch.Validate(ctx, cloneCatalog(b.Catalog), r.TargetEngine, script)
+	valid, err := deps.Scratch.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(b.Catalog), Names: cloneNames(b.TargetNames), Script: script})
 	if err != nil {
 		return dependencyError(ctx, StagePolicy, "validation_unavailable")
 	}
@@ -193,6 +234,7 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 		r.RequiredActions = slices.Clone(b.Report.Required)
 	} else {
 		r.Instructions = translatorInstructions
+		r.TargetNames = slices.Clone(b.TargetNames.Names)
 		r.Correction = feedback
 	}
 	return r
@@ -302,7 +344,7 @@ func attemptOutcome(r Report) Outcome {
 
 func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) error {
 	r := &b.Report
-	reference, build, err := collectReference(ctx, factory, b.Catalog, b.Tests)
+	reference, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Tests)
 	b.ReplaySource, b.ReplayBuild = reference, build
 	if err != nil {
 		return err
@@ -311,7 +353,8 @@ func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) e
 		return &RunError{StageReplay, "source_observations_changed"}
 	}
 	selected := r.Attempts[*r.Selected]
-	a, err := evaluateAttempt(ctx, factory, r.TargetEngine, b.Catalog, b.Tests, reference, selected.Script)
+	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script)
+	a.Counts = countCases(b.Tests, reference, a.Cases, len(r.Excluded))
 	r.Replay = &a
 	if err != nil {
 		return err
@@ -339,9 +382,24 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
 	}
 
+	if saved.RequireAttestedReplay {
+		if deps.Labs == nil || CheckLabPair(deps.Labs.Source, deps.Labs.Target, saved.Report.SourceEngine, saved.Report.TargetEngine) != nil {
+			return finish(ctx, nil, b, &RunError{StageReplay, "scratch_replay_attestation_required"})
+		}
+		fresh := scratchLeaseDigests(deps.Labs.Source, deps.Labs.Target)
+		for _, lease := range fresh {
+			if slices.Contains(saved.ScratchLeaseDigests[:], lease) {
+				return finish(ctx, nil, b, &RunError{StageReplay, "scratch_replay_requires_fresh_leases"})
+			}
+		}
+	}
+
 	// Detach all mutable data from the caller before invoking any dependency.
 	_ = json.Unmarshal(raw, &b)
 	b.ParentDigest = trustedDigest
+	if b.RequireAttestedReplay {
+		b.ScratchLeaseDigests = scratchLeaseDigests(deps.Labs.Source, deps.Labs.Target)
+	}
 	b.ReplaySource, b.ReplayBuild = nil, Build{}
 	b.Report.RunID = runID
 	b.Report.TestCalls, b.Report.DDLCalls = 0, 0
@@ -352,6 +410,10 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 		b.Report.Outcome = attemptOutcome(b.Report)
 	}
 	return finish(ctx, deps.Artifacts, b, err)
+}
+
+func scratchLeaseDigests(source, target LabIdentity) [2]string {
+	return [2]string{sha(source.Lease), sha(target.Lease)}
 }
 
 func validReplayBundle(b Bundle) bool {
@@ -380,7 +442,9 @@ func validReplayBundle(b Bundle) bool {
 		}
 	}
 	frozen, _, err := freeze(cases, controls, b.Catalog, r.Required)
-	if err != nil || suiteDigest(b.Catalog, r.Required, frozen) != r.SuiteSHA ||
+	if err != nil || !validSavedBindings(b) ||
+		compileFrozen(frozen, b.Catalog, b.SourceNames, b.TargetNames, r.Required) != nil ||
+		suiteDigest(b.Catalog, r.Required, frozen) != r.SuiteSHA ||
 		suiteDigest(b.Catalog, r.Required, b.Tests) != r.SuiteSHA ||
 		!slices.Equal(untested(r.Required), r.Untested) || !slices.Equal(catalogTableNames(b.Catalog), r.Tables) {
 		return false
@@ -390,8 +454,45 @@ func validReplayBundle(b Bundle) bool {
 			return false
 		}
 	}
-	return slices.Equal(coverage(b.Catalog, r.Required, b.Tests, b.Source), r.CoverageGaps) &&
+	return r.Counts == countCases(b.Tests, b.Source, selected.Cases, len(r.Excluded)) && selected.Counts == r.Counts &&
+		slices.Equal(coverage(b.Catalog, r.Required, b.Tests, b.Source), r.CoverageGaps) &&
 		attemptOutcome(r) == r.Outcome
+}
+
+func validSavedBindings(b Bundle) bool {
+	if b.SourceNames.Profile.Engine != b.Report.SourceEngine || b.TargetNames.Profile.Engine != b.Report.TargetEngine ||
+		b.SourceNames.Profile.Namespace != "" || b.TargetNames.Profile.Namespace != "" {
+		return false
+	}
+	source, sourceErr := FreezeNames(b.Catalog, b.SourceNames.Profile, nil)
+	target, targetErr := FreezeNames(b.Catalog, b.TargetNames.Profile, b.TargetNames.Names)
+	return sourceErr == nil && targetErr == nil && jsonDigest(source) == jsonDigest(b.SourceNames) &&
+		jsonDigest(target) == jsonDigest(b.TargetNames)
+}
+
+func countCases(tests []FrozenCase, source []ReferenceResult, results []CaseResult, excluded int) CaseCounts {
+	counts := CaseCounts{Excluded: excluded, Proposed: excluded}
+	for i, test := range tests {
+		if test.Control {
+			continue
+		}
+		counts.Proposed++
+		counts.Eligible++
+		if i < len(source) && source[i].Issue == "" && len(source[i].First) > 0 {
+			counts.VerifiedSource++
+		}
+		if i >= len(results) || results[i].Verdict == Unverified {
+			counts.Unverified++
+		} else {
+			counts.Scored++
+			if matched(results[i].Verdict) {
+				counts.Matched++
+			} else {
+				counts.Different++
+			}
+		}
+	}
+	return counts
 }
 
 func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult, target CaseResult) bool {

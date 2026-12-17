@@ -320,3 +320,19 @@ must validate the complete exact candidate bytes for its engine and namespace,
 independently attest administrator-designated isolated leases and restricted
 principals, verify applicable disclosure consent, confirm cleanup and replay
 from fresh scratch. The AI workflow has no production target or apply path.
+
+`ScopedCatalog` enumerates names before requesting table details. The optional
+`NativeCatalog` reader takes a caller-owned metadata session with independently
+attested visibility. It uses fixed parameterized system-catalog queries for
+SQL Server, PostgreSQL and MySQL. Its initial verification surface is plain
+numeric tables with supported keys and defaults. Unsupported features and
+incomplete exact metadata block planning, including unrecoverable MySQL
+auto-increment declarations. This checkpoint has scripted conformance tests.
+Server qualification remains an explicit later milestone.
+
+The compiler freezes a name map and paired statement and parameter plans.
+Bare JSON numbers are decimal or integer literals. A tagged value such as
+`{"bind":"int64","value":"42"}` is an exact native integer parameter.
+Generated-row references carry their producing step. Unsupported wire
+types refuse instead of being converted. Replay recomputes the paired
+programs from the frozen cases and name maps.

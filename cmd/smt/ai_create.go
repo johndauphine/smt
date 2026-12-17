@@ -12,15 +12,17 @@ import (
 	"github.com/johndauphine/smt/internal/config"
 	"github.com/johndauphine/smt/internal/driver"
 	"github.com/johndauphine/smt/internal/exitcodes"
+	"github.com/johndauphine/smt/internal/secrets"
 	"github.com/urfave/cli/v2"
 )
 
 // Production command registration supplies nil pending the policy and
 // execution review. Tests inject contracts without providers or pools.
 type aiCreateBackend struct {
-	describe func(context.Context, config.MigrationRole) (migration.ProviderRoute, error)
-	attest   func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error)
-	setup    func(context.Context, *config.Config, config.MigrationRole, config.MigrationRole, migration.Preflight) (migration.Dependencies, error)
+	directory *secrets.Config // caller-supplied route metadata
+	describe  func(context.Context, config.MigrationRole) (migration.ProviderRoute, error)
+	attest    func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error)
+	setup     func(context.Context, *config.Config, config.MigrationRole, config.MigrationRole, migration.Preflight) (migration.Dependencies, error)
 }
 
 func configError(message string) error {
@@ -97,7 +99,7 @@ func runCreateWith(c *cli.Context, backend *aiCreateBackend) error {
 			return configError(err.Error())
 		}
 	}
-	if backend == nil || backend.describe == nil || backend.setup == nil || (!selection.Draft && backend.attest == nil) {
+	if backend == nil || (backend.describe == nil && backend.directory == nil) || backend.setup == nil || (!selection.Draft && backend.attest == nil) {
 		return configError("AI migration execution and provider access are disabled in this build pending review")
 	}
 	ctx, cancel := withSignalCancel(c.Context, c.Duration("shutdown-timeout"))
@@ -143,7 +145,13 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		route, err := backend.describe(ctx, role)
+		var route migration.ProviderRoute
+		var err error
+		if backend.describe != nil {
+			route, err = backend.describe(ctx, role)
+		} else {
+			route, err = describeMigrationRole(backend.directory, role)
+		}
 		if err != nil {
 			return configError("migration role provider alias or capability is unavailable")
 		}
@@ -187,13 +195,14 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	}
 	result, err := migration.Plan(ctx, migration.Request{
 		RunID: uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
-		Scope: migration.Scope{Required: []migration.Operation{migration.Insert}}, MaxAttempts: cfg.AIMigration.MaxAttempts,
+		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: p.TargetScratch.Version},
+		Scope:         migration.Scope{Required: []migration.Operation{migration.Insert}}, MaxAttempts: cfg.AIMigration.MaxAttempts,
 		MaxOutputTokens: cfg.AIMigration.MaxOutputTokens, Draft: s.Draft, Preflight: &p,
 	}, deps)
+	writeAIReport(c.App.Writer, result.Bundle.Report)
 	if err != nil {
 		return err
 	}
-	writeAIReport(c.App.Writer, result.Bundle.Report)
 	switch result.Bundle.Report.Outcome {
 	case migration.DraftOnly:
 		return nil
