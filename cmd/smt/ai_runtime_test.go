@@ -39,7 +39,7 @@ ai_migration:
 
 const weakScript = `CREATE TABLE "tab" ("id" bigint NULL);`
 const goodScript = `CREATE TABLE "tab" ("id" bigint NOT NULL);`
-const scriptedSuite = `{"cases":[{"id":"first","steps":[{"op":"insert","table":"tab","values":{"id":{"bind":"int64","value":"11"}}}]}]}`
+const scriptedSuite = `{"cases":[{"id":"first","steps":[{"op":"insert","table":"tab","values":[{"column":"id","value":{"bind":"int64","value":"11"}}]}]}]}`
 
 type runtimeScratch struct {
 	digest                  string

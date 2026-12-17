@@ -74,7 +74,7 @@ func TestPlanBindsBuiltInModelsToCurrentRoleAndConsent(t *testing.T) {
 			}
 			deps := Dependencies{
 				Translator: model(remote, `CREATE TABLE "tab" ("id" bigint NOT NULL);`),
-				TestAuthor: model(local, `{"cases":[{"id":"probe","steps":[{"op":"insert","table":"tab","values":{"id":1}}]}]}`),
+				TestAuthor: model(local, `{"cases":[{"id":"probe","steps":[{"op":"insert","table":"tab","values":[{"column":"id","value":1}]}]}]}`),
 				Source: fixtureModelCatalog(func(context.Context) (Catalog, error) {
 					reads++
 					return Catalog{Engine: "postgres", Provenance: "fixture", Description: "fixture schema",
@@ -117,7 +117,7 @@ func TestHTTPModelResponsesLocalChatAndRoutePolicy(t *testing.T) {
 						!strings.Contains(body["input"].(string), "fixture schema only") {
 						t.Error("wrong Responses request shape")
 					}
-					fmt.Fprint(w, `{"status":"completed","output":[{"type":"reasoning","summary":[{"text":"private traces"}]},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"CREATE TABLE fixture (id INT);"}]}],"usage":{"input_tokens":12,"output_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}`)
+					fmt.Fprint(w, `{"model":"fixture-2026-01-01","status":"completed","output":[{"type":"reasoning","summary":[{"text":"private traces"}]},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"CREATE TABLE fixture (id INT);"}]}],"usage":{"input_tokens":12,"output_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}`)
 				} else {
 					if r.URL.Path != "/v1/chat/completions" || body["stream"] != false || len(body["messages"].([]any)) != 2 {
 						t.Error("wrong LM Studio request shape")
@@ -133,6 +133,7 @@ func TestHTTPModelResponsesLocalChatAndRoutePolicy(t *testing.T) {
 			defer model.CloseIdleConnections()
 			reply, err := model.Generate(t.Context(), modelRequestFixture())
 			if err != nil || calls.Load() != 1 || reply.Content != "CREATE TABLE fixture (id INT);" ||
+				kind == OpenAIResponses && reply.Call.ReportedModel != "fixture-2026-01-01" ||
 				!reply.Call.Usage.Known || reply.Call.Usage.Output != 8 || strings.Contains(fmt.Sprintf("%+v", reply), "private traces") {
 				t.Fatalf("unexpected response %+v, %v", reply, err)
 			}
@@ -237,5 +238,67 @@ func TestHTTPModelDeadlineTerminatesTheCurrentCall(t *testing.T) {
 	var typed *ProviderError
 	if !errors.As(err, &typed) || typed.Kind != ProviderTimeout {
 		t.Fatalf("deadline was not typed: %v", err)
+	}
+}
+
+func TestStructuredProposalRepairFreezesOnlyReplacement(t *testing.T) {
+	route := ProviderRoute{Kind: OpenAIResponses, Model: "fixture", Endpoint: "http://127.0.0.1:43124"}
+	client, err := NewHTTPModel(HTTPModelOptions{Kind: route.Kind, Route: route, Key: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	client.client.Transport = fixtureModelTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		var request struct {
+			Input, Instructions string
+			Text                json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		var input struct {
+			Repair     *TestFeedback `json:"proposal_feedback"`
+			Correction *Correction   `json:"correction"`
+		}
+		if err := json.Unmarshal([]byte(request.Input), &input); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(request.Input, "discard_me") || input.Correction != nil {
+			t.Fatal("proposal content or corrections leaked between calls")
+		}
+		var payload string
+		switch calls {
+		case 1:
+			if request.Text == nil || input.Repair != nil {
+				t.Fatal("unexpected initial proposal protocol")
+			}
+			payload = `{"cases":[{"id":"discard_me","steps":[{"op":"insert","table":"tab","values":[{"column":"id","value":1}]}]}]}`
+		case 2:
+			if request.Text == nil || input.Repair == nil || input.Repair.Table != "tab" || input.Repair.Operation != Update ||
+				input.Repair.Issue != "missing_direct_positive_write" {
+				t.Fatalf("expected only the missing update, got %+v", input.Repair)
+			}
+			payload = `{"cases":[{"id":"fixed","steps":[{"op":"insert","table":"tab","values":[{"column":"id","value":1}]},{"op":"update","table":"tab","values":[{"column":"id","value":2}],"where":[{"column":"id","value":1}]}]}]}`
+		case 3:
+			if request.Text != nil || input.Repair != nil || strings.Contains(request.Input, "fixed") {
+				t.Fatal("the DDL request included a proposal or its diagnostics")
+			}
+			payload = `CREATE TABLE "tab" ("id" bigint NOT NULL);`
+		default:
+			t.Fatal("unexpected additional call")
+		}
+		content, _ := json.Marshal(payload)
+		reply := fmt.Sprintf(`{"status":"completed","model":"fixture","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%s}]}]}`, content)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})
+	source := Catalog{Engine: "postgres", Provenance: "fixture", Description: "fixture schema", Tables: []Table{{Name: "tab", Columns: []string{"id"}}}}
+	request := Request{RunID: "repair", SourceEngine: "postgres", TargetEngine: "postgres", Draft: true, MaxTestRepairs: 1,
+		Scope: Scope{Required: []Operation{Insert, Update}}, Preflight: &Preflight{Translator: route, TestAuthor: route}}
+	got, err := Plan(t.Context(), request, Dependencies{Source: scratchFixtureCatalog{source}, Translator: client, TestAuthor: client, Artifacts: &MemoryArtifacts{}})
+	r := got.Bundle.Report
+	if err != nil || r.Outcome != DraftOnly || r.TestCalls != 2 || r.DDLCalls != 1 || len(r.TestRepairs) != 1 ||
+		len(got.Bundle.Tests) != 1 || got.Bundle.Tests[0].Case.ID != "fixed" || r.Counts.Proposed != 1 {
+		t.Fatalf("bad repaired draft %v %+v", err, r)
 	}
 }

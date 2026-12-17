@@ -13,7 +13,7 @@ import (
 const (
 	BundleVersion        = 3
 	legacyBundleVersion  = 2
-	modelProtocolVersion = 2
+	modelProtocolVersion = 3
 )
 
 type Operation string
@@ -47,6 +47,7 @@ type Request struct {
 	// Their evidence can lower the final outcome.
 	Holdouts        []Case
 	MaxAttempts     int // zero defaults to 3, including the first response
+	MaxTestRepairs  int // additional format or catalog repairs before freeze, default zero
 	MaxOutputTokens int // zero defaults to 8192 per response
 }
 
@@ -93,11 +94,24 @@ type ModelRequest struct {
 	TargetProfile     EngineProfile
 	RequiredActions   []Operation
 	Correction        *Correction
+	TestFeedback      *TestFeedback
+}
+
+// TestFeedback contains only static format and catalog findings. No scratch
+// observations, control cases, target names or candidate text enter this role.
+type TestFeedback struct {
+	Issue        string
+	CasePosition int       `json:",omitempty"`
+	Step         int       `json:",omitempty"`
+	Table        string    `json:",omitempty"`
+	Column       string    `json:",omitempty"`
+	Operation    Operation `json:",omitempty"`
 }
 
 type Correction struct {
 	PreviousScript string
 	Issue          string
+	Detail         string `json:",omitempty"`
 	Action         *Action
 	Stage          Stage
 	CaseID         string
@@ -193,6 +207,7 @@ type ScratchRequest struct {
 type Build struct {
 	Fidelity   Fidelity
 	CatalogKey string // fingerprint of the logical catalog read back from scratch
+	Detail     string `json:",omitempty"` // bounded difference or statement position from native scratch
 }
 
 type Fidelity string
@@ -343,7 +358,8 @@ type Attempt struct {
 }
 
 type Report struct {
-	ModelCalls      []ModelCall `json:",omitempty"`
+	ModelCalls      []ModelCall    `json:",omitempty"`
+	TestRepairs     []TestFeedback `json:",omitempty"`
 	Counts          CaseCounts
 	CatalogGaps     []CatalogGap
 	RunID           string

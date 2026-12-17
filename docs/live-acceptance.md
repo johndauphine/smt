@@ -173,12 +173,34 @@ synthetic JSON manifest through `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It
 refuses non-loopback addresses and never loads legacy profiles or secrets.
 Each entry carries `Options` using `NativeScratchOptions` with synthetic
 credentials and a `JournalDir`. Supply exactly one entry for all nine ordered
-directions, including the three same-engine controls. The suite emits
+directions, including the three same-engine controls. `TestNativeScratchAcceptance` emits
 versioned `qualification evidence` records in verbose test output. Missing lab
 pairs or MySQL identity attestations fail manifest preflight. Each cell
 uses a recorded independent test suite and exercises the candidate parser, source-native copies, default and cascade defects,
 correction, privilege separation, and model-free replay. It consumes no model
 credits and provisions no databases.
+
+The separate `TestOpenAIScratchAcceptance` gate spends OpenAI credits and
+sends synthetic schema metadata and bounded correction evidence to the
+OpenAI Responses API. Use it only with approval for both the lab and the
+disclosure. Set the same private lab manifest as above and supply
+`SMT_AI_OPENAI_ACCEPTANCE_MODEL`, `SMT_AI_OPENAI_ACCEPTANCE_KEY` and
+`SMT_AI_OPENAI_ACCEPTANCE_DIR` through the process environment. Choose a
+fresh absolute output directory under a private parent. Keep credentials out
+of shell history, logs and evidence.
+
+```sh
+GOWORK=off go test -tags smt_scratch_integration -count=1 -timeout=75m -v \
+  ./experimental/migration -run '^TestOpenAIScratchAcceptance$'
+```
+
+Both roles use independent requests to the specified model with low reasoning
+effort. Each pair permits one proposal and up to two pre-freeze test repairs,
+then up to four complete DDL attempts. Check the reported model ID, call
+counts and outcomes in the log. Success requires direct insert, update and
+delete coverage on every table, matching behavior on the frozen suite, and
+an authenticated replay on fresh sessions with zero further model calls.
+Keep the printed digests separately from the private evidence directory.
 
 Each slot uses a dedicated database and an administrator-provisioned
 namespace, a read-only `lab_slot` marker in the separate administrator

@@ -317,6 +317,10 @@ func validInput(v Value, catalog Catalog, insertCounts map[string]int) bool {
 }
 
 func decodeProposal(raw string) ([]Case, error) {
+	return decodeTestProposal(raw, false)
+}
+
+func decodeTestProposal(raw string, structured bool) ([]Case, error) {
 	if len(raw) > maxProposalBytes || !utf8.ValidString(raw) {
 		return nil, errors.New("proposal_size_or_encoding")
 	}
@@ -351,7 +355,7 @@ func decodeProposal(raw string) ([]Case, error) {
 			return nil, errors.New("case_shape")
 		}
 		for _, rawAction := range steps {
-			action, err := decodeAction(rawAction)
+			action, err := decodeAction(rawAction, structured)
 			if err != nil {
 				return nil, err
 			}
@@ -375,7 +379,7 @@ func object(raw []byte, names ...string) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
-func decodeAction(raw []byte) (Action, error) {
+func decodeAction(raw []byte, structured bool) (Action, error) {
 	fields, err := object(raw, "op", "table", "values", "where")
 	if err != nil {
 		return Action{}, err
@@ -384,19 +388,25 @@ func decodeAction(raw []byte) (Action, error) {
 	if json.Unmarshal(fields["op"], &a.Op) != nil || json.Unmarshal(fields["table"], &a.Table) != nil {
 		return a, errors.New("action_shape")
 	}
-	if a.Values, err = decodeValues(fields["values"]); err != nil {
+	if a.Values, err = decodeValues(fields["values"], structured); err != nil {
 		return a, err
 	}
-	a.Where, err = decodeValues(fields["where"])
+	a.Where, err = decodeValues(fields["where"], structured)
 	return a, err
 }
 
-func decodeValues(raw []byte) (map[string]Value, error) {
+func decodeValues(raw []byte, structured bool) (map[string]Value, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+	if structured {
+		var err error
+		fields, err = decodeFieldList(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return nil, errors.New("expected_values_object")
 	}
 	result := make(map[string]Value, len(fields))

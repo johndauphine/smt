@@ -12,14 +12,19 @@ import (
 )
 
 const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
-Use the exact physical names supplied for all tables, columns, constraints and indexes. Keep object names unqualified. End each statement with a semicolon.
+Use the exact physical names supplied for all tables, columns, constraints and indexes. Resolve each logical name by table and object kind. Physical names take precedence even when they differ from source names. Keep object names unqualified. End each statement with a semicolon.
+Preserve column order. Declare nullability explicitly for every ordinary column, including columns with defaults. Preserve identity generation mode, seed and increment and all foreign key column pairs and actions. Compare the whole replacement to the source again after a correction.
 Use CREATE TABLE, ALTER TABLE ADD CONSTRAINT, and CREATE [UNIQUE] INDEX on named columns. Declare primary, unique, foreign and check constraints as named table-level CONSTRAINT clauses. Define referenced tables before their foreign keys. Checks may join column-to-numeric-literal comparisons with AND.
 Use the target's integer types or DECIMAL/NUMERIC with explicit precision and scale. Defaults may be numeric literals or NULL. Preserve column and object semantics. Omit comments, Markdown, batch separators and session commands. No data statements, functions, triggers or schema creation.`
 
 const testAuthorInstructions = `Return raw JSON only: {"cases":[{"id":"example_case","steps":[...]}]}. Use 1 to %d cases with unique IDs matching [a-z][a-z0-9_]{0,63}, 1 to %d steps each, and at most %d KiB of UTF-8 JSON. Use exact source table and column names.
-Each step has "op" and "table". "insert" takes "values" ({} requests defaults). "update" needs nonempty "values" and "where". "delete" needs only a nonempty "where". Each "where" is a map of columns to equality values.
+Each step has "op" and "table". "insert" takes "values". "update" needs nonempty "values" and "where". "delete" needs only a nonempty "where". Predicates combine equality comparisons with AND.
 Values can be null, plain decimal JSON numbers (no exponent), tagged signed 64-bit integers such as {"bind":"int64","value":"9007199254740993"}, or {"from":"SOURCE_TABLE","column":"SOURCE_COLUMN"} to read a column from exactly one earlier insert into that table in the same case.
-Cover each required operation successfully on every source table. Include separate cases that probe meaningful rejections. Use earlier inserts for setup where needed, including when insert is outside the required scope. Put prerequisite steps first and expected rejections last. Supply neither SQL nor expected results.`
+Cover each required operation successfully on every source table. Start with a checklist of every table and required operation. Include direct successful updates and deletes on EACH table when requested. A cascade is not a direct write. Use predicates that match an existing row and change an ordinary column to a different value on updates.
+Every case starts empty. Insert prerequisite parents in the same case, even when insert is outside the required scope. Supply all required ordinary fields without defaults. Omit generated identity columns during setup and positive inserts. Use references to the actual inserted keys, including every component of composite relationships. Never guess generated values. Keep the setup valid. Put each intentional rejection at the final step of a separate case. Include boundary and rejection probes after positive coverage. Supply neither SQL nor expected results. On repair return a complete new suite.`
+
+const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
+const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
 const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} or the tags bytes (lowercase hex), date (YYYY-MM-DD), time (HH:MM:SS with up to six fractional digits), and local_timestamp (YYYY-MM-DDTHH:MM:SS with up to six fractional digits). All tagged values are JSON strings.`
 
@@ -67,6 +72,7 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	}
 	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
 		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
+		req.MaxTestRepairs < 0 || req.MaxTestRepairs > 2 ||
 		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
@@ -163,14 +169,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 
 	// The test author runs first. The initial translator request is built from
 	// the same catalog and its own instructions, independently of the reply.
-	r.TestCalls++
-	proposal, err := callModel(ctx, r, deps.TestAuthor, modelRequest(*b, TestAuthor, nil))
+	cases, err := proposeTests(ctx, b, deps.TestAuthor, req.MaxTestRepairs)
 	if err != nil {
-		return providerRunError(ctx, TestAuthor, err)
-	}
-	cases, err := decodeProposal(proposal.Content)
-	if err != nil {
-		return &RunError{StageProposal, err.Error()}
+		return err
 	}
 	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
 	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
@@ -245,6 +246,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			break
 		}
 		feedback = correction(attempt, b.Source, b.Tests)
+		if feedback != nil {
+			feedback.Detail = correctionDetail(deps.Scratch, attempt, b.Catalog, b.TargetNames)
+		}
 		if feedback == nil {
 			r.Stop = "no_correctable_evidence"
 			break
@@ -331,7 +335,7 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 		case "postgres":
 			r.Instructions += " Double-quote identifiers. Use GENERATED ALWAYS or GENERATED BY DEFAULT AS IDENTITY, with explicit source-equivalent options."
 		case "mysql":
-			r.Instructions += " Quote identifiers with backticks. AUTO_INCREMENT is outside this DDL subset."
+			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. AUTO_INCREMENT and standalone indexes are outside this DDL subset."
 		}
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += ` PostgreSQL also supports BYTEA, DATE, TIME and TIMESTAMP without time zones, and TEXT or VARCHAR with COLLATE pg_catalog."C". Preserve character bounds and fractional precision. Typed defaults are outside the subset.`
@@ -351,6 +355,9 @@ func callModel(ctx context.Context, report *Report, model Model, request ModelRe
 	call.Role = request.Role
 	if !modelIdentifier.MatchString(call.Model) {
 		call.Model = ""
+	}
+	if !modelIdentifier.MatchString(call.ReportedModel) {
+		call.ReportedModel = ""
 	}
 	failure := call.Failure
 	switch call.Finish {

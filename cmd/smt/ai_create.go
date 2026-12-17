@@ -247,6 +247,7 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		RunID: uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
 		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: version},
 		Scope:         migration.Scope{Required: required}, MaxAttempts: cfg.AIMigration.MaxAttempts,
+		MaxTestRepairs:  cfg.AIMigration.MaxTestRepairs,
 		MaxOutputTokens: cfg.AIMigration.MaxOutputTokens, Draft: s.Draft, DDLPolicy: migration.DDLPolicy(cfg.AIMigration.DDLPolicy), Preflight: &p,
 	}, deps)
 	writeAIReport(c.App.Writer, result.Bundle.Report)

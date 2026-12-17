@@ -22,19 +22,25 @@ type nativeRejection struct {
 	constraintOnly bool
 }
 
-func schemaStatementRejected(engine string, err error) bool {
+func schemaRejectionCode(engine string, err error) string {
 	switch engine {
 	case "postgres":
 		var native *pgconn.PgError
-		return errors.As(err, &native) && slices.Contains([]string{"42601", "42804", "42P16", "42704", "42830", "42P07", "22003"}, native.Code)
+		if errors.As(err, &native) && slices.Contains([]string{"42601", "42804", "42P16", "42704", "42830", "42P07", "22003"}, native.Code) {
+			return native.Code
+		}
 	case "mysql":
 		var native *gomysql.MySQLError
-		return errors.As(err, &native) && slices.Contains([]uint16{1005, 1064, 1067, 1068, 1071, 1072, 1075, 1822, 3823}, native.Number)
+		if errors.As(err, &native) && slices.Contains([]uint16{1005, 1064, 1067, 1068, 1071, 1072, 1075, 1822, 3823}, native.Number) {
+			return strconv.Itoa(int(native.Number))
+		}
 	case "mssql":
 		number, _, ok := mssqlError(err)
-		return ok && slices.Contains([]int32{102, 156, 1750, 1767, 1776, 1785, 2714, 8115}, number)
+		if ok && slices.Contains([]int32{102, 156, 1750, 1767, 1776, 1785, 2714, 8115}, number) {
+			return strconv.Itoa(int(number))
+		}
 	}
-	return false
+	return ""
 }
 
 func mssqlError(err error) (int32, string, bool) {
@@ -121,7 +127,7 @@ func classifyScratchError(engine string, err error) (nativeRejection, bool) {
 			r.constraintOnly = true
 		case 2601, 2627:
 			r.category = RejectUnique
-		case 8115:
+		case 220, 8115:
 			r.category = RejectRange
 		default:
 			return r, false
@@ -210,6 +216,17 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 			amount := int64(0)
 			ob.Kind, ob.Affected, ob.NativeCode = Rejected, &amount, native.code
 			ob.Reason = s.logicalReason(action, native)
+			if ob.Reason == nil && native.category == RejectRange && native.object == "" {
+				probeCtx, stop := s.operationContext(ctx)
+				ob.Reason, err = s.rangeReason(test.Case.Steps[:i+1], step.Params, args, native, func(q string, params ...any) error {
+					var discarded any
+					return s.writer.QueryRowContext(probeCtx, q, params...).Scan(&discarded)
+				})
+				stop()
+				if err != nil {
+					return out, err
+				}
+			}
 		} else {
 			affected, err := result.RowsAffected()
 			if err == nil {
@@ -472,11 +489,13 @@ func (s *nativeScratchSession) logicalReason(a Action, r nativeRejection) *Reaso
 }
 
 // Restricted MySQL writers can receive FK errors with redacted constraint
-// names. A plain INSERT can only violate an outgoing key on its own table. A
-// plain DELETE with exactly one incoming restrictive key cannot cascade.
-// Ambiguous keys, other operations, and incomplete metadata remain unverified.
+// names. An INSERT can only violate an outgoing key. For UPDATE also require
+// a direct assignment to that key and no incoming relationship, so there is
+// no path to a secondary constraint failure. A DELETE with exactly one
+// incoming restrictive key cannot cascade.
 func (s *nativeScratchSession) mySQLRestrictedForeignKey(a Action, code string) *Reason {
-	child := code == "1216" && a.Op == Insert
+	update := a.Op == Update && len(a.Where) > 0
+	child := code == "1216" && (a.Op == Insert || update)
 	parent := code == "1217" && a.Op == Delete
 	if (!child && !parent) || len(s.readbackCatalog.Gaps) != 0 {
 		return nil
@@ -488,7 +507,13 @@ func (s *nativeScratchSession) mySQLRestrictedForeignKey(a Action, code string) 
 	var found *Reason
 	for _, table := range s.readbackCatalog.Tables {
 		for _, obj := range table.Objects {
-			if obj.Kind != ForeignObject || !(child && table.Name == physical || parent && obj.RefTable == physical) {
+			if obj.Kind != ForeignObject {
+				continue
+			}
+			if update && obj.RefTable == physical {
+				return nil
+			}
+			if !(child && table.Name == physical || parent && obj.RefTable == physical) {
 				continue
 			}
 			if found != nil || !obj.Enabled || !obj.Trusted || obj.Deferrable || obj.RefSchema != s.readbackCatalog.Profile.Namespace ||
@@ -498,6 +523,13 @@ func (s *nativeScratchSession) mySQLRestrictedForeignKey(a Action, code string) 
 			logicalTable, tableBound := s.logicalTable(table.Name)
 			logicalKey, keyBound := s.logicalName("constraint", logicalTable, obj.Name)
 			if !tableBound || !keyBound {
+				return nil
+			}
+			if update && !slices.ContainsFunc(obj.Columns, func(column string) bool {
+				logical, ok := s.logicalName("column", logicalTable, column)
+				_, written := a.Values[logical]
+				return ok && written
+			}) {
 				return nil
 			}
 			found = &Reason{RejectForeignKey, logicalTable, logicalKey}

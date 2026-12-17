@@ -203,6 +203,17 @@ func dependencyOrder(names []string, dependencies func(string) []string) ([]stri
 	return order, nil
 }
 
+// Only parser-owned descriptions and positions, never a driver message or
+// arbitrary identifier, can be used as a model diagnostic.
+type syntaxFinding struct {
+	statement, offset int
+	reason            string
+}
+
+func (s *syntaxFinding) Error() string {
+	return fmt.Sprintf("statement %d, %s at byte %d", s.statement, s.reason, s.offset)
+}
+
 func (p *scratchParser) invalid(reason string) error {
 	at := 0
 	if p.i < len(p.tokens) {
@@ -210,7 +221,7 @@ func (p *scratchParser) invalid(reason string) error {
 	} else if len(p.tokens) > 0 {
 		at = p.tokens[len(p.tokens)-1].end
 	}
-	return fmt.Errorf("%s at byte %d", reason, at)
+	return &syntaxFinding{len(p.result.spans) + 1, at, reason}
 }
 
 func (p *scratchParser) take(word string) bool {
@@ -277,7 +288,7 @@ func (p *scratchParser) bound(kind, table string) (string, error) {
 			return name, nil
 		}
 	}
-	return "", p.invalid("object is outside the frozen name map")
+	return "", &syntaxFinding{len(p.result.spans) + 1, p.tokens[p.i-1].start, kind + " is outside the frozen physical name map"}
 }
 
 func (p *scratchParser) statement() error {
@@ -578,8 +589,11 @@ func (p *scratchParser) numericOperand(depth int) (string, error) {
 
 func (p *scratchParser) constraint(t *ddlTable, table string) error {
 	name, err := p.bound("constraint", table)
-	if err != nil || t.objects[name] {
-		return p.invalid("duplicate or unbound constraint")
+	if err != nil {
+		return err
+	}
+	if t.objects[name] {
+		return p.invalid("duplicate constraint")
 	}
 	t.objects[name] = true
 	switch {

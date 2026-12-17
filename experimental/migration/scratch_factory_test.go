@@ -418,7 +418,7 @@ func TestNativeScratchRoutesEndToEnd(t *testing.T) {
 				if count == 1 {
 					return postgresRoutes, nil
 				}
-				if r.Correction == nil || r.Correction.Verdict != InvalidWrite || r.Correction.Action.Values["routeid"].Text != "100" {
+				if r.Correction == nil || !strings.Contains(r.Correction.Detail, "identity") || r.Correction.Verdict != InvalidWrite || r.Correction.Action.Values["routeid"].Text != "100" {
 					t.Fatalf("correction lacks independent identity evidence: %+v", r.Correction)
 				}
 				return pgAlways, nil
@@ -729,5 +729,64 @@ func TestMySQLRedactedForeignKeyRequiresUniqueStructuralAttribution(t *testing.T
 	}
 	if session.logicalReason(insert, orphan) != nil || session.logicalReason(remove, parent) != nil {
 		t.Fatal("multiple possible foreign keys were attributed")
+	}
+}
+
+func TestMySQLRedactedUpdateRequiresOneDirectLeafKey(t *testing.T) {
+	catalog := matrixCatalog("mysql", "scratchwest", false)
+	key := CatalogObject{}
+	for _, o := range catalog.Tables[1].Objects {
+		if o.Kind == ForeignObject {
+			key = o
+		}
+	}
+	if len(key.Columns) != 2 {
+		t.Fatal("missing composite key fixture")
+	}
+	names, err := FreezeNames(catalog, catalog.Profile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := nativeScratchSession{names: names, readbackCatalog: catalog}
+	val := Value{Kind: Number, Text: "2"}
+	update := Action{Op: Update, Table: "stop", Where: map[string]Value{"stopno": val}}
+	for _, column := range []string{"routeactive", "routeid", "stopno", "cost"} {
+		update.Values = map[string]Value{column: val}
+		got := session.mySQLRestrictedForeignKey(update, "1216")
+		want := column == "routeactive" || column == "routeid"
+		if (got != nil) != want || got != nil && *got != (Reason{RejectForeignKey, "stop", "fk_stop_routeid"}) {
+			t.Fatalf("unexpected attribution for %s: %+v", column, got)
+		}
+	}
+	update.Values = map[string]Value{"routeid": val}
+	if session.mySQLRestrictedForeignKey(update, "1217") != nil {
+		t.Fatal("attributed a parent failure to a child")
+	}
+	for _, scenario := range []string{"incoming", "self", "second_outgoing", "untrusted", "gap"} {
+		c := cloneCatalog(catalog)
+		other := key
+		other.Name = "other"
+		switch scenario {
+		case "incoming":
+			other.RefTable = "stop"
+			c.Tables[0].Objects = append(c.Tables[0].Objects, other)
+		case "self":
+			other.RefTable = "stop"
+			c.Tables[1].Objects = append(c.Tables[1].Objects, other)
+		case "second_outgoing":
+			c.Tables[1].Objects = append(c.Tables[1].Objects, other)
+		case "untrusted":
+			for j, obj := range c.Tables[1].Objects {
+				if obj.Kind == ForeignObject {
+					c.Tables[1].Objects[j].Trusted = false
+				}
+			}
+		case "gap":
+			c.Gaps = []CatalogGap{{Table: "stop"}}
+		}
+		session.readbackCatalog = c
+		if session.mySQLRestrictedForeignKey(update, "1216") != nil {
+			t.Fatalf("attributed ambiguous update with %s", scenario)
+		}
 	}
 }

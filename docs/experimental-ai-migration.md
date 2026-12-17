@@ -168,6 +168,22 @@ and deletes untested. Source coverage also lists supplied columns, observed
 columns, and attributed rejections. Column and constraint coverage are
 informational.
 
+The OpenAI Responses and LM Studio adapters request a strict JSON schema for
+test generation. Use a model and server that support structured outputs.
+Each `values` or `where` list contains unique column names paired with exact
+values. An omitted column can take its default, while an explicit JSON null
+tests a null write. A setup step can reference a key from one prior insert in
+the same case. Injected Go models retain the column map format.
+
+By default SMT requests one suite. Set `ai_migration.max_test_repairs` or
+`migration.Request.MaxTestRepairs` to 1 or 2 to permit that many additional
+author calls. Before freezing, SMT can request a replacement for malformed
+input, invalid actions, impossible setup writes or missing direct operations.
+Each repair uses only format and source catalog checks. The author receives
+no candidate SQL, control cases, holdouts or database observations. The final
+proposal must pass validation. Only observed source writes establish coverage.
+The separate `max_attempts` setting bounds complete DDL proposals.
+
 The proposed count includes duplicate cases excluded from scoring. Eligible
 model cases divide into scored and unverified, and scored cases divide into
 matches and differences. Reports list duplicate and invalid actions in
@@ -177,6 +193,19 @@ candidate selection and stay out of correction feedback and the main score.
 Rejections match only when the step, verified logical reason and object,
 affected rows, and resulting observations agree.
 
+When SQL Server or PostgreSQL reports a numeric overflow without naming
+the column, SMT can check the operands in the same scratch session. It
+performs read-only casts to the types observed in the scratch catalog.
+Exactly one assignment must reproduce the native range code and all
+predicate casts must succeed. Ambiguous errors remain unverified. These
+checks leave the original values and observed table contents unchanged.
+
+MySQL can hide a foreign key name from a restricted writer. For a child
+update, SMT requires the missing-parent code and SQLSTATE, one trusted
+outgoing key, a direct write to a column of that key and no incoming
+relationship that could cause a cascade. An ambiguous rejection cannot
+verify a candidate.
+
 Create exits 0 for `verified_for_suite` or a requested `draft_only`.
 Differences, inadequate evidence, and refused candidates exit 4.
 Configuration or consent failures exit 1. Provider outages and rate limits
@@ -185,8 +214,9 @@ exits 5, history write failure exits 6, and artifact I/O failure exits 7.
 See the [CLI exit-code contract](cli.md#exit-codes).
 
 Catalog disclosure includes schema identifiers, type and constraint facts,
-and supported exact defaults. Corrections can include a bounded synthetic
-action and its scratch observations. Application rows, connection strings,
+and supported exact defaults. DDL corrections can identify a parser location,
+an allowlisted database error code, differences in catalog attributes or a
+bounded synthetic action and its scratch observations. Application rows, connection strings,
 credentials, and raw driver errors stay outside model requests. Evidence
 captures candidate and synthetic test content and should stay private.
 Rehearsed create and replay record sanitized engine labels, scope, profile
@@ -215,9 +245,9 @@ GOWORK=off go run ./examples/experimental-ai-migration "$proof_dir"
 smt ai report --data-dir "$proof_dir" --run go-example --json
 ```
 
-The opt-in native suite is a separate qualification gate. The completed
-nine-direction run used independently provisioned loopback-only labs and
-recorded model responses.
+The [native acceptance tests](live-acceptance.md#experimental-ai-scratch-acceptance)
+use independently provisioned loopback-only labs. Recorded qualification and
+live OpenAI generation are separate gates.
 
 The private file and durable journal paths require owner-only permissions
 and directory synchronization. Windows CLI cross-builds passed. Native

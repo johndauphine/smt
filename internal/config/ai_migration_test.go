@@ -87,3 +87,16 @@ target: {type: postgres}
 		t.Fatal("legacy template substitution admitted AI routing from malformed raw YAML")
 	}
 }
+
+func TestTestAuthorRepairBudget(t *testing.T) {
+	for _, limit := range []string{"0", "1", "2", "3", "-1"} {
+		intent, err := InspectGeneration([]byte("ai_migration:\n  provider: fixture\n  max_test_repairs: " + limit))
+		if limit == "3" || limit == "-1" {
+			if err == nil {
+				t.Fatalf("unbounded repair setting %q", limit)
+			}
+		} else if err != nil || intent.Migration.MaxTestRepairs != int(limit[0]-'0') {
+			t.Fatalf("lost repair budget %q: %v", limit, err)
+		}
+	}
+}

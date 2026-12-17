@@ -52,6 +52,7 @@ type ModelUsage struct {
 type ModelCall struct {
 	Role          Role
 	Model, Finish string
+	ReportedModel string `json:",omitempty"`
 	Usage         ModelUsage
 	DurationMS    int64
 	Failure       ProviderFailure
@@ -172,7 +173,8 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 	}()
 	if request.Role != Translator && request.Role != TestAuthor || !utf8.ValidString(request.SourceDescription) ||
 		request.SourceDescription == "" || request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 ||
-		len(request.SourceDescription) > maxCatalogBytes || (request.Role == TestAuthor && (request.Correction != nil || len(request.TargetNames) != 0)) {
+		len(request.SourceDescription) > maxCatalogBytes || (request.Role == TestAuthor && (request.Correction != nil || len(request.TargetNames) != 0)) ||
+		(request.Role == Translator && request.TestFeedback != nil) {
 		return response, &ProviderError{Kind: ProviderPolicy}
 	}
 	body, err := m.payload(request)
@@ -242,7 +244,8 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 		Scope      []Operation   `json:"required_actions,omitempty"`
 		Names      []NameBinding `json:"target_names,omitempty"`
 		Correction *Correction   `json:"correction,omitempty"`
-	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction}
+		Repair     *TestFeedback `json:"proposal_feedback,omitempty"`
+	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction, r.TestFeedback}
 	content, err := json.Marshal(input)
 	if err != nil || len(content) > maxModelEnvelope {
 		return nil, &ProviderError{Kind: ProviderPolicy}
@@ -258,12 +261,15 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 			body["reasoning"] = map[string]string{"effort": effort}
 		}
 		if r.Role == TestAuthor {
-			body["text"] = map[string]any{"format": map[string]string{"type": "json_object"}}
+			body["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}}
 		}
 		return json.Marshal(body)
 	}
 	body := map[string]any{"model": m.options.Route.Model, "stream": false, "max_tokens": r.MaxOutputTokens,
 		"messages": []map[string]string{{"role": "system", "content": instructions}, {"role": "user", "content": string(content)}}}
+	if r.Role == TestAuthor {
+		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}}
+	}
 	if m.options.Reasoning == "off" {
 		body["reasoning_effort"] = "none"
 	}
@@ -294,6 +300,7 @@ func statusFailure(status int, data []byte) error {
 
 func decodeOpenAIResponse(data []byte, limit int) (ModelResponse, error) {
 	var reply struct {
+		Model             string
 		Status            string
 		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
 		Error             struct{ Code string }
@@ -312,6 +319,9 @@ func decodeOpenAIResponse(data []byte, limit int) (ModelResponse, error) {
 	var result ModelResponse
 	if json.Unmarshal(data, &reply) != nil {
 		return result, &ProviderError{Kind: ProviderInvalidReply}
+	}
+	if modelIdentifier.MatchString(reply.Model) {
+		result.Call.ReportedModel = reply.Model
 	}
 	if reply.Usage != nil {
 		result.Call.Usage = ModelUsage{Input: reply.Usage.Input, Output: reply.Usage.Output, Reasoning: reply.Usage.Details.Tokens, Known: true}

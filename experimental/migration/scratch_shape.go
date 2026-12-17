@@ -436,10 +436,10 @@ func identityLimits(bits int, negative bool) (string, string) {
 func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool) (Build, error) {
 	key := jsonDigest(actual)
 	if len(actual.Gaps) > 0 {
-		return Build{FidelityDifference, key}, nil
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target catalog contains unsupported metadata"}, nil
 	}
 	if !paired && (source.Profile.Version != actual.Profile.Version || !slices.Equal(source.Settings, actual.Settings)) {
-		return Build{FidelityDifference, key}, nil
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target environment or version differs"}, nil
 	}
 	want, err := comparisonShape(source, names.lookup, paired)
 	if err != nil {
@@ -452,8 +452,11 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool) (
 		})
 		return physical, ok
 	}, paired)
-	if err != nil || jsonDigest(want) != jsonDigest(got) {
-		return Build{FidelityDifference, key}, nil
+	if err != nil {
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
-	return Build{FidelityPass, key}, nil
+	if jsonDigest(want) != jsonDigest(got) {
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil
+	}
+	return Build{Fidelity: FidelityPass, CatalogKey: key}, nil
 }

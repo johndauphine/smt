@@ -278,8 +278,8 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 	s.program, s.catalog, s.names, s.side = parsed, cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
 	for i, span := range parsed.spans {
 		if err := s.executeDDL(ctx, script[span.Start:span.End]); err != nil {
-			if ctx.Err() == nil && schemaStatementRejected(req.Engine, err) {
-				return s, Build{Fidelity: BuildRejected}, nil
+			if code := schemaRejectionCode(req.Engine, err); ctx.Err() == nil && code != "" {
+				return s, Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d, byte %d, database rejection code %s", i+1, span.Start, code)}, nil
 			}
 			s.uncertain = true
 			return s, Build{}, fmt.Errorf("candidate DDL outcome could not be confirmed")

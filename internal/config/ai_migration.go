@@ -20,6 +20,7 @@ type AIMigration struct {
 	MaxOutputTokens    int                          `yaml:"max_output_tokens,omitempty"`
 	RequiredOperations []string                     `yaml:"required_operations,omitempty"`
 	MaxAttempts        int                          `yaml:"max_attempts,omitempty"`
+	MaxTestRepairs     int                          `yaml:"max_test_repairs,omitempty"`
 	DDLPolicy          string                       `yaml:"ddl_policy,omitempty"`
 	Scratch            ScratchReferences            `yaml:"scratch,omitempty"`
 	Connections        map[string]ScratchConnection `yaml:"connections,omitempty"`
@@ -139,7 +140,7 @@ func (c AIMigration) Validate() error {
 			return fmt.Errorf("invalid ai_migration reasoning setting")
 		}
 	}
-	if c.MaxAttempts < 0 || c.MaxAttempts > 10 || c.MaxOutputTokens < 0 || c.MaxOutputTokens > 131072 {
+	if c.MaxAttempts < 0 || c.MaxAttempts > 10 || c.MaxTestRepairs < 0 || c.MaxTestRepairs > 2 || c.MaxOutputTokens < 0 || c.MaxOutputTokens > 131072 {
 		return fmt.Errorf("ai_migration model budget is out of bounds")
 	}
 	if c.RequiredOperations != nil {
