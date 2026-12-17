@@ -12,17 +12,12 @@ import (
 // In particular, the author never sees controls, holdouts or observations.
 func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]Case, error) {
 	r := &b.Report
-	_, structured := author.(*HTTPModel)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		req := modelRequest(*b, TestAuthor, nil)
-		if structured {
-			req.Instructions += listFields
-		} else {
-			req.Instructions += mapFields
-		}
+		req.Instructions += mapFields
 		if n := len(r.TestRepairs); n != 0 {
 			last := r.TestRepairs[n-1]
 			req.TestFeedback = &last
@@ -32,7 +27,7 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 		if err != nil {
 			return nil, providerRunError(ctx, TestAuthor, err)
 		}
-		cases, err := decodeTestProposal(proposal.Content, structured)
+		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
 		if len(r.TestRepairs) < repairs {
 			var finding TestFeedback
 			if err != nil {
@@ -72,15 +67,20 @@ func reviewProposal(cases []Case, catalog Catalog, required []Operation) TestFee
 				// An explicit identity probe is useful as a final rejection,
 				// but cannot set up dependent writes on a generated-always key.
 				identity := col.Identity != nil && (col.Identity.Mode == "always" || col.Identity.Mode == "identity")
-				if supplied && (identity || (!col.Nullable && v.Kind == Null)) {
-					negative = true
-					if j < len(c.Steps)-1 {
-						code := "null_in_nonnullable_setup"
-						if identity {
-							code = "generated_identity_in_setup"
-						}
-						return TestFeedback{Issue: code, CasePosition: i + 1, Step: j + 1, Table: table.Name, Column: col.Name, Operation: step.Op}
-					}
+				var code string
+				switch {
+				case identity && supplied:
+					code = "generated_identity_in_setup"
+				case !col.Nullable && supplied && v.Kind == Null:
+					code = "null_in_nonnullable_setup"
+				case step.Op == Insert && !supplied && !col.Nullable && !col.HasDefault && col.Identity == nil && col.Computed == "":
+					code = "missing_required_column_in_setup"
+				default:
+					continue
+				}
+				negative = true
+				if j < len(c.Steps)-1 {
+					return TestFeedback{Issue: code, CasePosition: i + 1, Step: j + 1, Table: table.Name, Column: col.Name, Operation: step.Op}
 				}
 			}
 			if !negative {

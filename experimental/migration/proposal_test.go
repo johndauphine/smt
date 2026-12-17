@@ -113,6 +113,34 @@ func TestProposalRepairsIsolatedAndBounded(t *testing.T) {
 	}
 }
 
+func TestProposalOmittedRequiredColumn(t *testing.T) {
+	c := matrixCatalog("mssql", "fixture", true)
+	ops := []Operation{Insert}
+	parent := Action{Op: Insert, Table: "route", Values: map[string]Value{}}
+	child := Action{Op: Insert, Table: "stop", Values: map[string]Value{
+		"routeid":     {Kind: Reference, From: "route", Column: "routeid"},
+		"routeactive": {Kind: Reference, From: "route", Column: "isactive"},
+	}}
+	cases := []Case{{ID: "setup", Steps: []Action{parent, child, parent}}}
+	want := TestFeedback{Issue: "missing_required_column_in_setup", CasePosition: 1, Step: 2, Table: "stop", Column: "stopno", Operation: Insert}
+	if got := reviewProposal(cases, c, ops); got != want {
+		t.Fatalf("setup omission was not identified: %+v", got)
+	}
+	// A final omission can be an intentional rejection. Keep it, but
+	// require another planned positive insert on that table.
+	cases[0].Steps = cases[0].Steps[:2]
+	if got := reviewProposal(cases, c, ops); got.Issue != "missing_direct_positive_write" || got.Table != "stop" {
+		t.Fatalf("rejection counted as planned coverage: %+v", got)
+	}
+	positive := cloneCase(cases[0])
+	positive.ID = "positive"
+	positive.Steps[1].Values["stopno"] = Value{Kind: Number, Text: "1"}
+	cases = append(cases, positive)
+	if got := reviewProposal(cases, c, ops); got.Issue != "" {
+		t.Fatalf("valid default, identity, nullable or final rejection omitted: %+v", got)
+	}
+}
+
 func TestNativeCorrectionsHaveSafeActionableDetails(t *testing.T) {
 	c := matrixCatalog("mysql", "fixture", false)
 	profile := EngineProfile{Engine: "mysql", Version: c.Profile.Version}

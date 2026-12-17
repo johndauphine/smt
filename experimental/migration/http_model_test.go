@@ -241,6 +241,25 @@ func TestHTTPModelDeadlineTerminatesTheCurrentCall(t *testing.T) {
 	}
 }
 
+func TestAuthorCannotReceiveTargetProfile(t *testing.T) {
+	client, err := NewHTTPModel(HTTPModelOptions{Kind: OpenAIResponses, Route: ProviderRoute{
+		Model: "fixture", Endpoint: "http://127.0.0.1:43124"}, Key: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.client.Transport = fixtureModelTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("test author received the translator's profile")
+		return nil, nil
+	})
+	req := modelRequestFixture()
+	req.Role, req.TargetProfile.Namespace = TestAuthor, "private"
+	_, err = client.Generate(t.Context(), req)
+	var provider *ProviderError
+	if !errors.As(err, &provider) || provider.Kind != ProviderPolicy {
+		t.Fatal("cross-role request should fail before transmission")
+	}
+}
+
 func TestStructuredProposalRepairFreezesOnlyReplacement(t *testing.T) {
 	route := ProviderRoute{Kind: OpenAIResponses, Model: "fixture", Endpoint: "http://127.0.0.1:43124"}
 	client, err := NewHTTPModel(HTTPModelOptions{Kind: route.Kind, Route: route, Key: "fixture"})
@@ -266,6 +285,10 @@ func TestStructuredProposalRepairFreezesOnlyReplacement(t *testing.T) {
 		}
 		if strings.Contains(request.Input, "discard_me") || input.Correction != nil {
 			t.Fatal("proposal content or corrections leaked between calls")
+		}
+		if calls <= 2 && (!strings.Contains(request.Instructions, listFields) || strings.Contains(request.Instructions, mapFields) ||
+			strings.Contains(request.Input, "target_profile")) {
+			t.Fatal("test author protocol disagreed with the schema or included a target profile")
 		}
 		var payload string
 		switch calls {
@@ -295,7 +318,9 @@ func TestStructuredProposalRepairFreezesOnlyReplacement(t *testing.T) {
 	source := Catalog{Engine: "postgres", Provenance: "fixture", Description: "fixture schema", Tables: []Table{{Name: "tab", Columns: []string{"id"}}}}
 	request := Request{RunID: "repair", SourceEngine: "postgres", TargetEngine: "postgres", Draft: true, MaxTestRepairs: 1,
 		Scope: Scope{Required: []Operation{Insert, Update}}, Preflight: &Preflight{Translator: route, TestAuthor: route}}
-	got, err := Plan(t.Context(), request, Dependencies{Source: scratchFixtureCatalog{source}, Translator: client, TestAuthor: client, Artifacts: &MemoryArtifacts{}})
+	// Passing through a Model decorator must not silently change the wire format.
+	author := struct{ Model }{client}
+	got, err := Plan(t.Context(), request, Dependencies{Source: scratchFixtureCatalog{source}, Translator: client, TestAuthor: author, Artifacts: &MemoryArtifacts{}})
 	r := got.Bundle.Report
 	if err != nil || r.Outcome != DraftOnly || r.TestCalls != 2 || r.DDLCalls != 1 || len(r.TestRepairs) != 1 ||
 		len(got.Bundle.Tests) != 1 || got.Bundle.Tests[0].Case.ID != "fixed" || r.Counts.Proposed != 1 {

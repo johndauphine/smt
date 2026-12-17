@@ -126,6 +126,9 @@ type ModelResponse struct {
 	Call ModelCall
 	// Content holds the complete response, as SQL text or a JSON proposal.
 	Content string
+	// ColumnLists identifies a proposal using arrays of column/value pairs
+	// instead of the default column maps. Preserve it when wrapping a Model.
+	ColumnLists bool
 }
 
 type Model interface {
