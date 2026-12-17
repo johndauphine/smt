@@ -24,7 +24,7 @@ type crmCapture struct {
 	Tables                                                           []Table
 	Features                                                         []CatalogGap
 	Columns, ForeignKeys, Checks, PrimaryKeys, Generated, Identities int
-	AutoUpdates                                                      []string
+	AutoUpdates, ExpressionDefaults                                  []string
 }
 type crmLab struct {
 	options NativeScratchOptions
@@ -238,6 +238,9 @@ func crmInspect(ctx context.Context, s *nativeScratchSession, spec crmSpec) (crm
 			x := strings.ToLower(extra)
 			if strings.Contains(x, "invisible") {
 				return r, fmt.Errorf("invisible column")
+			}
+			if slices.Contains(strings.Fields(x), "default_generated") {
+				r.ExpressionDefaults = append(r.ExpressionDefaults, table+"."+column)
 			}
 			if strings.Contains(x, "on update") {
 				r.AutoUpdates = append(r.AutoUpdates, table+"."+column)

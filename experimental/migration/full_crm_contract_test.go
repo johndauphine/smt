@@ -129,7 +129,7 @@ func crmValidateActions(spec crmSpec, cases []Case) error {
 // crmValidateActions already checked the four action shapes and exact
 // selectors. Confirm the semantic prerequisites against the native source
 // before a missing clock assignment can make a repeat appear stable.
-func crmCheckCase(t Table, c Case) error {
+func (r crmCapture) checkCase(t Table, c Case) error {
 	if len(c.Steps) != 4 || len(c.Steps[2].Values) != 1 {
 		return fmt.Errorf("missing CRM actions for %s", t.Name)
 	}
@@ -143,7 +143,7 @@ func crmCheckCase(t Table, c Case) error {
 			continue
 		}
 		v := c.Steps[0].Values[col.Name]
-		switch crmDefault(col) {
+		switch r.defaultValue(t.Name, col) {
 		case "clock":
 			if v.Kind != LocalTimestamp || !crmBound(v) {
 				return fmt.Errorf("missing explicit timestamp on %s.%s", t.Name, col.Name)
@@ -165,26 +165,27 @@ func crmCheckCase(t Table, c Case) error {
 }
 
 func TestFullCRMContract(t *testing.T) {
+	r := crmCapture{Engine: "mysql", ExpressionDefaults: []string{"orders.updated_at", "orders.external_id"}}
 	tbl := Table{Name: "orders", ColumnFacts: []ColumnFact{{Name: "code"}, {Name: "updated_at", HasDefault: true, Default: "CURRENT_TIMESTAMP"}, {Name: "external_id", HasDefault: true, Default: "uuid()"}}}
 	c := Case{Steps: []Action{
 		{Values: map[string]Value{"updated_at": {Kind: LocalTimestamp, Text: "2025-01-02T00:00:00"}, "external_id": {Kind: Text, Text: "ce3cdb7f-bf5f-49d3-bdce-87e46b762eee"}}},
 		{Values: map[string]Value{"updated_at": {Kind: LocalTimestamp, Text: "2025-01-03T00:00:00"}}},
 		{Values: map[string]Value{"code": {Kind: Null}}}, {},
 	}}
-	if err := crmCheckCase(tbl, c); err != nil {
+	if err := r.checkCase(tbl, c); err != nil {
 		t.Fatal(err)
 	}
 	for _, i := range []int{0, 1, 2} {
 		for k, v := range c.Steps[i].Values {
 			delete(c.Steps[i].Values, k)
-			if crmCheckCase(tbl, c) == nil {
+			if r.checkCase(tbl, c) == nil {
 				t.Errorf("missing action %d value %s accepted", i, k)
 			}
 			c.Steps[i].Values[k] = v
 		}
 	}
 	tbl.ColumnFacts[0].Nullable = true
-	if crmCheckCase(tbl, c) == nil {
+	if r.checkCase(tbl, c) == nil {
 		t.Error("nullable column accepted for a required-field rejection")
 	}
 }
@@ -241,6 +242,17 @@ func TestFullCRMPolicy(t *testing.T) {
 			for i, span := range program.spans {
 				if s[span.Start:span.End] != statements[i] {
 					t.Fatal("statement span changed")
+				}
+			}
+			if engine != "postgres" {
+				for _, bad := range []string{strings.Replace(s, "companies", "Companies", 1), strings.Replace(s, "id INT", "Id INT", 1), strings.Replace(s, "id INT", "id INT REFERENCES Companies(id)", 1)} {
+					if _, err := parseFullCRM(engine, bad, spec); err == nil {
+						t.Error("accepted case-changing bare identifier")
+					}
+				}
+			} else {
+				if _, err := parseFullCRM(engine, strings.Replace(s, "id INT", "id DOUBLE PRECISION[]", 1), spec); err == nil {
+					t.Error("accepted unsupported array type")
 				}
 			}
 			if engine == "mysql" {

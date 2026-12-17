@@ -102,8 +102,19 @@ func crmTemporalKind(engine string, c ColumnFact) string {
 // empty documents. Compare their catalog spellings without executing the
 // defaults. The suites supply fixed times and UUIDs, so a static replacement
 // would otherwise be invisible to every write.
-func crmDefault(c ColumnFact) string {
+func (r crmCapture) defaultValue(table string, c ColumnFact) string {
 	v := c.Default
+	// MySQL returns literal strings without SQL quoting. Only EXTRA can
+	// distinguish a literal such as 'uuid()' from an expression default.
+	if r.Engine == "mysql" && !slices.Contains(r.ExpressionDefaults, strings.ToLower(table)+"."+c.Name) {
+		switch crmBase(c) {
+		case "tinyint", "smallint", "int", "bigint", "decimal", "numeric", "double", "float":
+			if validNumber(v) {
+				v = canonicalNumber(v)
+			}
+		}
+		return "literal:" + v
+	}
 	for strings.HasPrefix(v, "(") && strings.HasSuffix(v, ")") {
 		v = v[1 : len(v)-1]
 	}
@@ -212,6 +223,9 @@ func crmTextDomain(dst string, c, d ColumnFact) bool {
 }
 
 func crmStorage(src, dst string, c, d ColumnFact) error {
+	if strings.HasSuffix(d.NativeType, "[]") && d.NativeType != "bigint[]" && d.NativeType != "text[]" {
+		return fmt.Errorf("unsupported array type")
+	}
 	if crmTemporal(c) || crmTemporal(d) {
 		if !crmTemporal(c) || !crmTemporal(d) || crmTemporalKind(src, c) != crmTemporalKind(dst, d) {
 			return fmt.Errorf("temporal domain")
@@ -262,7 +276,7 @@ func crmStorage(src, dst string, c, d ColumnFact) error {
 			return fmt.Errorf("integer or boolean domain")
 		}
 	case "float", "real", "double":
-		if !slices.Contains([]string{"float", "real", "double"}, crmBase(d)) || crmDouble(src, c) != crmDouble(dst, d) {
+		if c.Unsigned != d.Unsigned || !slices.Contains([]string{"float", "real", "double"}, crmBase(d)) || crmDouble(src, c) != crmDouble(dst, d) {
 			return fmt.Errorf("floating point precision")
 		}
 	case "decimal", "numeric", "money", "smallmoney":
@@ -284,9 +298,13 @@ func crmStorage(src, dst string, c, d ColumnFact) error {
 	return nil
 }
 
-func crmColumnShape(src, dst string, c, d ColumnFact) error {
+func crmColumnShape(a, b crmCapture, table string, c, d ColumnFact) error {
+	src, dst := a.Engine, b.Engine
 	if c.Ordinal != d.Ordinal || c.Name != d.Name {
 		return fmt.Errorf("column binding")
+	}
+	if c.HasDefault && a.defaultValue(table, c) != b.defaultValue(table, d) {
+		return fmt.Errorf("default value or generator")
 	}
 	if src == dst {
 		if jsonDigest(c) != jsonDigest(d) {
@@ -303,9 +321,6 @@ func crmColumnShape(src, dst string, c, d ColumnFact) error {
 	if c.StoredComputed != d.StoredComputed && !(src == "mysql" && c.Name == "margin" && c.Computed != "" && !c.StoredComputed && d.StoredComputed) {
 		return fmt.Errorf("computed storage")
 	}
-	if c.HasDefault && crmDefault(c) != crmDefault(d) {
-		return fmt.Errorf("default value or generator")
-	}
 	return crmStorage(src, dst, c, d)
 }
 
@@ -314,6 +329,9 @@ func crmShape(a, b crmCapture) error {
 		return fmt.Errorf("incomplete CRM catalog")
 	}
 	native := a.Engine == b.Engine
+	if native && !slices.Equal(a.ExpressionDefaults, b.ExpressionDefaults) {
+		return fmt.Errorf("changed default expression bindings")
+	}
 	if (native || a.Engine != "mysql") && !slices.Equal(a.AutoUpdates, b.AutoUpdates) {
 		return fmt.Errorf("unexpected ON UPDATE clauses")
 	}
@@ -323,7 +341,7 @@ func crmShape(a, b crmCapture) error {
 			return fmt.Errorf("table binding %s", t.Name)
 		}
 		for j, c := range t.ColumnFacts {
-			if err := crmColumnShape(a.Engine, b.Engine, c, u.ColumnFacts[j]); err != nil {
+			if err := crmColumnShape(a, b, t.Name, c, u.ColumnFacts[j]); err != nil {
 				return fmt.Errorf("%s.%s: %w", t.Name, c.Name, err)
 			}
 		}
@@ -364,6 +382,26 @@ func crmScope(t *testing.T, src, dst crmCapture) {
 	}
 }
 
+func TestFullCRMDefaultKinds(t *testing.T) {
+	pg := crmCapture{Engine: "postgres"}
+	expr := crmCapture{Engine: "mysql", ExpressionDefaults: []string{"employees.employee_uuid"}}
+	literal := crmCapture{Engine: "mysql"}
+	id := ColumnFact{Name: "employee_uuid", NativeType: "char(36)", HasDefault: true, Default: "uuid()"}
+	src := ColumnFact{Name: "employee_uuid", NativeType: "uuid", HasDefault: true, Default: "gen_random_uuid()"}
+	if err := crmColumnShape(pg, expr, "employees", src, id); err != nil {
+		t.Fatal(err)
+	}
+	if crmColumnShape(pg, literal, "employees", src, id) == nil || crmColumnShape(expr, literal, "employees", id, id) == nil {
+		t.Fatal("UUID literal masqueraded as expression")
+	}
+	for _, v := range []string{"(pending)", "'USD'", "001.0", "true", "uuid()"} {
+		c := ColumnFact{Name: "status", NativeType: "varchar(20)", HasDefault: true, Default: v}
+		if got := expr.defaultValue("employees", c); got != "literal:"+v {
+			t.Errorf("altered literal %q: %q", v, got)
+		}
+	}
+}
+
 func TestFullCRMDomains(t *testing.T) {
 	n := func(v int64) *int64 { return &v }
 	for _, tc := range []struct {
@@ -372,6 +410,9 @@ func TestFullCRMDomains(t *testing.T) {
 	}{
 		{"integer into bit", "postgres", "mssql", ColumnFact{NativeType: "integer"}, ColumnFact{NativeType: "bit"}},
 		{"lost sign", "postgres", "mysql", ColumnFact{NativeType: "integer"}, ColumnFact{NativeType: "int unsigned", Unsigned: true}},
+		{"unsigned double", "postgres", "mysql", ColumnFact{NativeType: "double precision"}, ColumnFact{NativeType: "double unsigned", Unsigned: true}},
+		{"array into scalar slot", "mysql", "postgres", ColumnFact{NativeType: "double"}, ColumnFact{NativeType: "double precision[]"}},
+		{"literal containing parentheses", "postgres", "mysql", ColumnFact{NativeType: "character varying(20)", Length: n(20), HasDefault: true, Default: "'pending'::character varying"}, ColumnFact{NativeType: "varchar(20)", Length: n(20), HasDefault: true, Default: "(pending)"}},
 		{"narrow float", "postgres", "mssql", ColumnFact{NativeType: "double precision"}, ColumnFact{NativeType: "real"}},
 		{"Unicode width in bytes", "postgres", "mssql", ColumnFact{NativeType: "character varying(100)", Length: n(100)}, ColumnFact{NativeType: "nvarchar", Length: n(100)}},
 		{"text into number", "postgres", "mysql", ColumnFact{NativeType: "text"}, ColumnFact{NativeType: "int"}},
@@ -381,7 +422,7 @@ func TestFullCRMDomains(t *testing.T) {
 		{"lost clock default", "postgres", "mysql", ColumnFact{NativeType: "timestamp with time zone", TimeScale: n(6), HasDefault: true, Default: "CURRENT_TIMESTAMP"}, ColumnFact{NativeType: "timestamp(6)", TimeScale: n(6), HasDefault: true, Default: "2020-01-01 00:00:00"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if crmColumnShape(tc.src, tc.dst, tc.from, tc.to) == nil {
+			if crmColumnShape(crmCapture{Engine: tc.src}, crmCapture{Engine: tc.dst}, "items", tc.from, tc.to) == nil {
 				t.Error("accepted incompatible column")
 			}
 		})
@@ -406,19 +447,19 @@ func TestFullCRMShape(t *testing.T) {
 	ts := ColumnFact{Name: "created_at", NativeType: "timestamp with time zone"}
 	badTime := ts
 	badTime.NativeType = "datetime(6)"
-	if crmColumnShape("postgres", "mysql", ts, badTime) == nil {
+	if crmColumnShape(crmCapture{Engine: "postgres"}, crmCapture{Engine: "mysql"}, "items", ts, badTime) == nil {
 		t.Error("lost instant semantics")
 	}
 	p, s, loss := int64(34), int64(11), int64(8)
 	c := ColumnFact{Name: "line_total", NativeType: "decimal", Precision: &p, Scale: &s, Computed: "product", StoredComputed: true}
 	d := c
 	d.Scale = &loss
-	if crmColumnShape("mssql", "postgres", c, d) == nil {
+	if crmColumnShape(crmCapture{Engine: "mssql"}, crmCapture{Engine: "postgres"}, "items", c, d) == nil {
 		t.Error("silently lost decimal scale")
 	}
 	d = c
 	d.Default = "(sysutcdatetime())"
-	if crmColumnShape("mssql", "mssql", c, d) == nil {
+	if crmColumnShape(crmCapture{Engine: "mssql"}, crmCapture{Engine: "mssql"}, "items", c, d) == nil {
 		t.Error("changed native default")
 	}
 	x := Table{Objects: []CatalogObject{{Kind: ForeignObject, Columns: []string{"customer_id"}, RefTable: "Customers", RefColumns: []string{"id"}, OnDelete: "CASCADE"}}}

@@ -145,7 +145,7 @@ func (l crmLab) runScenario(t *testing.T, target bool, path string, expected *cr
 		}
 		if !target {
 			for i, table := range c.Tables {
-				if err := crmCheckCase(table, l.plan.cases[i]); err != nil {
+				if err := c.checkCase(table, l.plan.cases[i]); err != nil {
 					t.Fatal(err)
 				}
 			}

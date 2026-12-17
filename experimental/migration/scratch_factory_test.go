@@ -221,9 +221,6 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 			server = "different-server"
 		}
 		resolved := slot.Namespace
-		if engine == "postgres" {
-			resolved += ",pg_catalog"
-		}
 		return metadataResult(9, []driver.Value{server, slot.Resource.DatabaseID, slot.Resource.Database, slot.Namespace, role, login, slot.Version, resolved, slot.NamespaceID}), nil
 	case q.marker:
 		marker := fixtureMarkerA
@@ -449,6 +446,25 @@ const nativeRoutesCases = `{"cases":[
     {"op":"insert","table":"stop","values":{"routeid":{"from":"route","column":"routeid"},"stopno":1,"cost":12.345}}]},
  {"id":"orphan","steps":[{"op":"insert","table":"stop","values":{"routeid":999,"stopno":1}}]}
 ]}`
+
+func TestPostgresScratchNonRelationInventory(t *testing.T) {
+	for _, catalog := range []string{"pg_proc", "pg_operator", "pg_type"} {
+		t.Run(catalog, func(t *testing.T) {
+			f, _, target, _ := scratchFixture(t, "mssql", "postgres", true)
+			query := scratchDialectSQL(target.trust)
+			if query.setup[0] != `SET search_path TO "scratchwest"` {
+				t.Fatal("pg_catalog should be searched implicitly before the scratch namespace")
+			}
+			if !strings.Contains(query.inventory, "pg_catalog."+catalog) {
+				t.Fatal("slot inventory misses non-relation object")
+			}
+			target.forcedInventory = []string{"leftover"}
+			if s, err := f.lease(t.Context(), f.target); err == nil || s != nil || len(target.ddl) != 0 || !f.target.quarantined {
+				t.Fatal("unexpected object did not quarantine slot before execution")
+			}
+		})
+	}
+}
 
 func TestNativeScratchRejectsUnsafeLeaseAndSurvivesCancellation(t *testing.T) {
 	f, _, last, _ := scratchFixture(t, "mssql", "postgres", true)

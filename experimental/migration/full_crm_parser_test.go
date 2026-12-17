@@ -171,12 +171,12 @@ func crmLex(engine, s string) ([]ddlToken, error) {
 }
 
 type crmParser struct {
-	engine       string
-	spec         crmSpec
-	table        crmTable
-	ti, i, depth int
-	toks         []ddlToken
-	objects      map[string]bool
+	engine, script string
+	spec           crmSpec
+	table          crmTable
+	ti, i, depth   int
+	toks           []ddlToken
+	objects        map[string]bool
 }
 type crmSyntax string
 
@@ -214,6 +214,11 @@ func (p *crmParser) ident() string {
 		p.fail("expected identifier")
 	}
 	p.i++
+	// Only PostgreSQL folds bare identifiers. Keep the original spelling
+	// for exact fixture bindings on case-sensitive SQL Server and MySQL.
+	if t.kind == sqlWord && p.engine != "postgres" {
+		return p.script[t.start:t.end]
+	}
 	return t.text
 }
 func (p *crmParser) number(max int) int {
@@ -281,6 +286,7 @@ func (p *crmParser) references() {
 }
 
 func (p *crmParser) dataType() {
+	start := p.i
 	switch {
 	case p.take("int", "integer", "smallint", "bigint", "date", "real"):
 	case p.engine == "mssql" && p.take("bit", "money", "smallmoney", "uniqueidentifier", "image", "ntext", "smalldatetime", "datetime"):
@@ -333,8 +339,10 @@ func (p *crmParser) dataType() {
 	default:
 		p.fail("unsupported data type")
 	}
-	if p.engine == "postgres" {
-		p.take("[]")
+	if p.engine == "postgres" && p.take("[]") {
+		if p.i != start+2 || !slices.Contains([]string{"text", "bigint"}, p.toks[start].text) {
+			p.fail("unsupported array element type")
+		}
 	}
 	if p.engine == "mysql" {
 		p.take("unsigned")
@@ -687,7 +695,9 @@ func (p *crmParser) create() {
 	p.objects = map[string]bool{}
 	for {
 		if n < len(p.table.columns) && p.here().text == p.table.columns[n] {
-			p.ident()
+			if p.ident() != p.table.columns[n] {
+				p.fail("column spelling changed")
+			}
 			p.column()
 			n++
 		} else {
@@ -740,7 +750,7 @@ func parseFullCRM(engine, sql string, spec crmSpec) (result parsedDDL, err error
 	if err != nil {
 		return parsedDDL{}, err
 	}
-	p := crmParser{toks: tokens, spec: spec, engine: engine}
+	p := crmParser{toks: tokens, spec: spec, engine: engine, script: sql}
 	result.createAt = map[int]string{}
 	for i, tbl := range spec.tables {
 		p.ti, p.table = i, tbl

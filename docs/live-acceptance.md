@@ -308,20 +308,25 @@ Use separate output directories. Confirm that each gate lists all nine
 directions and that no selected test skipped. Keep all outputs private.
 
 ```sh
-run_crm_gate '^TestFullCRM(Policy|Shape|Domains|CheckBindings|Contract|Values|Rounding|Compare|Validate)$'
+run_crm_gate '^TestFullCRM(Policy|Shape|DefaultKinds|Domains|CheckBindings|Contract|Values|Rounding|Compare|Validate)$'
 SMT_AI_FULL_CRM_RESULTS="$CRM_DIR/catalogs" run_crm_gate '^TestFullCRMBuild$'
 SMT_AI_FULL_CRM_RESULTS="$CRM_DIR/observations" run_crm_gate '^TestFullCRMBehavior$'
 ```
 
 Each candidate must parse in full before execution. Only 15 ordered table
 declarations are allowed, plus the 15 exact, unqualified index declarations
-required for MySQL → PostgreSQL. The runner submits each original statement
+required for MySQL → PostgreSQL. Target table and column names must match
+the lowercased source names. This includes unquoted names on MySQL and
+SQL Server. PostgreSQL arrays are limited to the
+fixture's `text[]` and `bigint[]`. The runner submits each original statement
 span intact and checks the live catalog. Preserve the fixture's named
 checks and their referenced columns. Additional domain checks may have
 their own names. The behavior gate uses the original source twice, then
 the identical candidate twice, starting empty each time. It verifies
 explicit clock and UUID inputs against the source and compares the target
-catalog with that source before the first candidate write.
+catalog with that source before the first candidate write. On MySQL, the
+runner checks the `DEFAULT_GENERATED` flag so a string such as `'uuid()'`
+cannot stand in for a UUID generator.
 Each action runs as the restricted writer. A match requires the same outcome,
 affected row count and full stored state. A failed update must identify the
 same required column and leave every table unchanged. MySQL Note 1265 is
@@ -344,7 +349,10 @@ route, and disallowed resources. Administrator provisioning and removal are
 outside the integration suite. In SQL Server, the builder owns only the
 designated schema so its newly created tables have the expected owner. Use
 slot-local rights for validation and remove inherited grants that exceed
-the scratch privilege allowlist.
+the scratch privilege allowlist. On PostgreSQL, keep the scratch schema free
+of relations, routines, operators and types. The runner sets the search
+path to that schema alone so PostgreSQL searches `pg_catalog` implicitly
+before the writable schema.
 
 The numeric suite exercises bounded integers and exact decimals, numeric defaults,
 primary and unique constraints, composite foreign keys, and referential

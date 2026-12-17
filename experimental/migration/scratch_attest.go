@@ -13,8 +13,10 @@ type scratchSQL struct {
 	setup                                     []string
 }
 
-// inventory enumerates every relation or trigger in the writable namespace,
-// including implicit identity sequences. It does not read application data.
+// Inventory also covers PostgreSQL routines, operators and types that
+// can affect resolution of otherwise built-in names. No application data
+// is read. Leave pg_catalog implicit so PostgreSQL searches it before
+// the writable schema while still creating tables in the latter.
 func scratchDialectSQL(slot scratchSlotTrust) scratchSQL {
 	switch slot.Resource.Engine {
 	case "postgres":
@@ -26,11 +28,15 @@ func scratchDialectSQL(slot scratchSlotTrust) scratchSQL {
 				COALESCE(pg_catalog.array_to_string(pg_catalog.current_schemas(false),','),''),
 				(SELECT oid::text FROM pg_catalog.pg_namespace WHERE nspname=$1)`,
 			marker: `SELECT marker FROM smt_guard.lab_slot WHERE namespace=$1`,
-			inventory: `SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-				WHERE n.nspname=$1 ORDER BY c.relname`,
+			inventory: `WITH slot AS (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname=$1)
+                SELECT relname FROM pg_catalog.pg_class JOIN slot ON slot.oid=relnamespace
+                UNION ALL SELECT proname FROM pg_catalog.pg_proc JOIN slot ON slot.oid=pronamespace
+                UNION ALL SELECT oprname FROM pg_catalog.pg_operator JOIN slot ON slot.oid=oprnamespace
+                UNION ALL SELECT typname FROM pg_catalog.pg_type JOIN slot ON slot.oid=typnamespace
+                ORDER BY 1`,
 			lock:   `SELECT pg_catalog.pg_try_advisory_lock($1)`,
 			unlock: `SELECT pg_catalog.pg_advisory_unlock($1)`,
-			setup: []string{"SET search_path TO " + dialectFor("postgres").QuoteIdentifier(slot.Namespace) + ", pg_catalog",
+			setup: []string{"SET search_path TO " + dialectFor("postgres").QuoteIdentifier(slot.Namespace),
 				"SET SESSION statement_timeout TO '5s'", "SET SESSION lock_timeout TO '2s'", "SET SESSION DateStyle TO 'ISO, YMD'"},
 		}
 	case "mssql":
@@ -84,11 +90,7 @@ func verifyScratchIdentity(ctx context.Context, conn *sql.Conn, slot scratchSlot
 		(id.Engine != "mysql" && initialLogin != wantLogin) {
 		return LabIdentity{}, fmt.Errorf("physical scratch resource or principal does not match administrator trust")
 	}
-	wantResolved := slot.Namespace
-	if id.Engine == "postgres" {
-		wantResolved += ",pg_catalog"
-	}
-	if configured && resolved != wantResolved {
+	if configured && resolved != slot.Namespace {
 		return LabIdentity{}, fmt.Errorf("scratch namespace resolution or session settings are unsafe")
 	}
 	rows, err := conn.QueryContext(ctx, q.marker, slot.Namespace)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -223,7 +224,9 @@ func crmObserved(col ColumnFact, raw any) (any, error) {
 	case uint64:
 		text = strconv.FormatUint(x, 10)
 	case float32:
-		text = strconv.FormatFloat(float64(x), 'g', -1, 32)
+		// pgx promotes REAL to float64. Widen the exact value here too
+		// before choosing the shortest decimal spelling on either wire.
+		text = strconv.FormatFloat(float64(x), 'g', -1, 64)
 	case float64:
 		text = strconv.FormatFloat(x, 'g', -1, 64)
 	default:
@@ -293,6 +296,13 @@ func crmObserved(col ColumnFact, raw any) (any, error) {
 }
 
 func TestFullCRMValues(t *testing.T) {
+	single := float32(1.1)
+	mysql, err := crmObserved(ColumnFact{NativeType: "float"}, single)
+	promoted, other := crmObserved(ColumnFact{NativeType: "real"}, float64(single))
+	adjacent, neighbor := crmObserved(ColumnFact{NativeType: "real"}, math.Nextafter32(single, 2))
+	if err != nil || other != nil || neighbor != nil || mysql != promoted || mysql == adjacent {
+		t.Errorf("REAL wire precision mismatch: %v, %v, %v", mysql, promoted, adjacent)
+	}
 	for _, v := range []struct {
 		kind, name string
 		raw, want  any
