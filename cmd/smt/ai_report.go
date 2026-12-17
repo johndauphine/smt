@@ -231,6 +231,15 @@ func writeAIReport(w io.Writer, report migration.Report) {
 	fmt.Fprintln(w, "Engine-pair qualification remains pending. The verdict applies to this run's frozen scope.")
 	fmt.Fprintf(w, "Cases %d matched, %d different, %d unverified, %d excluded, %d proposed.\n",
 		report.Counts.Matched, report.Counts.Different, report.Counts.Unverified, report.Counts.Excluded, report.Counts.Proposed)
+	if report.Holdout != nil {
+		counts := report.Holdout.Counts
+		fmt.Fprintf(w, "Held-out cases %d matched, %d different, %d unverified.\n", counts.Matched, counts.Different, counts.Unverified)
+		for _, c := range report.Holdout.Cases {
+			if c.Verdict != migration.MatchedAcceptance && c.Verdict != migration.MatchedRejection {
+				fmt.Fprintf(w, "Held-out case %q step %d: %q %q\n", c.ID, c.Step, c.Verdict, c.Issue)
+			}
+		}
+	}
 	for _, gap := range report.CatalogGaps {
 		fmt.Fprintf(w, "Catalog gap %q %q: %q\n", gap.Table, gap.Object, gap.Reason)
 	}

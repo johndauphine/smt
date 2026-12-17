@@ -22,19 +22,25 @@ func WriteEvidenceFindings(w io.Writer, b Bundle) {
 			}
 		}
 	}
-	if i < 0 {
-		return
+	if i >= 0 {
+		writeCaseFindings(w, "Case", b.Report.Attempts[i].Cases, b.Source)
 	}
-	for _, c := range b.Report.Attempts[i].Cases {
+	if b.Report.Holdout != nil {
+		writeCaseFindings(w, "Held-out case", b.Report.Holdout.Cases, b.HoldoutSource)
+	}
+}
+
+func writeCaseFindings(w io.Writer, label string, results []CaseResult, references []ReferenceResult) {
+	for _, c := range results {
 		if matched(c.Verdict) {
 			continue
 		}
-		p := slices.IndexFunc(b.Source, func(r ReferenceResult) bool { return r.ID == c.ID && r.Digest == c.Digest })
-		if p < 0 || c.Step < 1 || c.Step > len(c.Target) || c.Step > len(b.Source[p].First) {
+		p := slices.IndexFunc(references, func(r ReferenceResult) bool { return r.ID == c.ID && r.Digest == c.Digest })
+		if p < 0 || c.Step < 1 || c.Step > len(c.Target) || c.Step > len(references[p].First) {
 			continue
 		}
-		a, z := b.Source[p].First[c.Step-1], c.Target[c.Step-1]
-		fmt.Fprintf(w, "Case %q step %d observed source %s and target %s.\n", c.ID, c.Step, effectDescription(a), effectDescription(z))
+		a, z := references[p].First[c.Step-1], c.Target[c.Step-1]
+		fmt.Fprintf(w, "%s %q step %d observed source %s and target %s.\n", label, c.ID, c.Step, effectDescription(a), effectDescription(z))
 		for _, sourceTable := range a.Tables {
 			j := slices.IndexFunc(z.Tables, func(q TableSnapshot) bool { return q.Table == sourceTable.Table })
 			if j < 0 {
@@ -102,6 +108,10 @@ func evidenceMarkdown(b Bundle) []byte {
 	fmt.Fprintf(&out, "Required operations %s. Untested operations %s.\n\n", html.EscapeString(fmt.Sprint(r.Required)), html.EscapeString(fmt.Sprint(r.Untested)))
 	fmt.Fprintf(&out, "%d matched, %d different, %d unverified, and %d excluded out of %d proposed cases.\n\n",
 		r.Counts.Matched, r.Counts.Different, r.Counts.Unverified, r.Counts.Excluded, r.Counts.Proposed)
+	if r.Holdout != nil {
+		c := r.Holdout.Counts
+		fmt.Fprintf(&out, "Held-out cases recorded %d matched, %d different, and %d unverified.\n\n", c.Matched, c.Different, c.Unverified)
+	}
 	if findings.Len() > 0 {
 		out.WriteString("## Exceptions\n\n")
 		out.WriteString(html.EscapeString(findings.String()))

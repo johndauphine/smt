@@ -11,12 +11,21 @@ import (
 )
 
 const (
-	translatorInstructions = "Return a complete ordered target CREATE script for the source schema and an empty scratch namespace. On correction return a complete replacement."
-	testAuthorInstructions = "Return JSON with cases containing id and steps. Steps use op, table, and values or where as appropriate. Use source identifiers, plain numeric literals, tagged int64 parameters, null, or references to a column from exactly one previous inserted row. Use empty values for defaults. Explore normal and rejected writes across the required scope. Do not include SQL or expected answers."
+	translatorInstructions  = "Return a complete ordered target CREATE script for the source schema and an empty scratch namespace. On correction return a complete replacement."
+	testAuthorInstructions  = "Return JSON with cases containing id and steps. Steps use op, table, and values or where as appropriate. Use source identifiers, plain numeric literals, tagged int64 parameters, null, or references to a column from exactly one previous inserted row. Use empty values for defaults. Explore normal and rejected writes across the required scope. Insert setup rows when needed before an update or delete. Do not include SQL or expected answers."
+	typedAuthorInstructions = ` Typed bindings use {"bind":"text","value":"example"} or the tags bytes (lowercase hex), date (YYYY-MM-DD), time (HH:MM:SS with up to six fractional digits), and local_timestamp (YYYY-MM-DDTHH:MM:SS with up to six fractional digits).`
 )
 
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
+	if req.Scope.Required == nil {
+		req.Scope.Required = []Operation{Insert}
+	}
 	req.Scope.Required = slices.Clone(req.Scope.Required)
+	holdouts := make([]Case, 0, len(req.Holdouts))
+	for _, holdout := range req.Holdouts {
+		holdouts = append(holdouts, cloneCase(holdout))
+	}
+	req.Holdouts = holdouts
 	controls := make([]Case, 0, len(req.Controls))
 	for _, control := range req.Controls {
 		controls = append(controls, cloneCase(control))
@@ -27,6 +36,13 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
 	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil}
+	switch req.DDLPolicy {
+	case "", PlainDDL:
+	case LocalRowExpression:
+		return finish(ctx, nil, b, &RunError{StagePreflight, "routine_execution_capability_unavailable"})
+	default:
+		return finish(ctx, nil, b, &RunError{StagePreflight, "unknown_ddl_policy"})
+	}
 	if protected, ok := deps.Scratch.(interface{ ProtectionDigest() string }); ok {
 		b.ProtectionDigest = protected.ProtectionDigest()
 		if !digestHex(b.ProtectionDigest) || req.Preflight == nil || req.Draft {
@@ -98,6 +114,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
+	if !typedPairAllowed(catalog, r.TargetEngine) {
+		return &RunError{StagePreflight, "typed_catalog_target_adapter_unavailable"}
+	}
 	if _, err := modelDescription(catalog); err != nil {
 		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
 	}
@@ -143,7 +162,14 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
 		return &RunError{StageProposal, "case_compilation_failed"}
 	}
-	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests)
+	b.Holdouts, err = freezeHoldouts(req.Holdouts, b.Tests, b.Catalog, r.Required)
+	if err != nil {
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "holdout_compilation_failed"}
+	}
+	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...)
 	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
 	if req.Draft {
 		return planDraft(ctx, b, deps)
@@ -208,6 +234,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		if err := rehearseSelection(ctx, b, deps.Scratch); err != nil {
 			return err
 		}
+		if err := rehearseHoldouts(ctx, b, deps.Scratch, false); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -220,6 +249,14 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		return &RunError{StageReference, "source_catalog_changed"}
 	}
 	r.Outcome = attemptOutcome(*r)
+	if r.Holdout != nil {
+		switch {
+		case r.Holdout.Counts.Different > 0:
+			r.Stop = "holdout_differences"
+		case r.Holdout.Counts.Unverified > 0:
+			r.Stop = "holdout_evidence_incomplete"
+		}
+	}
 	return nil
 }
 
@@ -262,8 +299,14 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 	if role == TestAuthor {
 		r.Instructions = testAuthorInstructions
 		r.RequiredActions = slices.Clone(b.Report.Required)
+		if hasTypedColumns(b.Catalog) {
+			r.Instructions += typedAuthorInstructions
+		}
 	} else {
 		r.Instructions = translatorInstructions
+		if hasTypedColumns(b.Catalog) {
+			r.Instructions += ` Use COLLATE pg_catalog."C" on the text columns and preserve local time and timestamp precision.`
+		}
 		r.TargetNames = slices.Clone(b.TargetNames.Names)
 		r.TargetProfile = b.TargetNames.Profile
 		r.Correction = feedback
@@ -396,9 +439,14 @@ func attemptOutcome(r Report) Outcome {
 	}
 	incomplete := len(r.CoverageGaps) > 0
 	different := false
-	for _, c := range r.Attempts[*r.Selected].Cases {
-		incomplete = incomplete || c.Verdict == Unverified
-		different = different || (!matched(c.Verdict) && c.Verdict != Unverified)
+	for _, attempt := range []*Attempt{&r.Attempts[*r.Selected], r.Holdout} {
+		if attempt == nil {
+			continue
+		}
+		for _, c := range attempt.Cases {
+			incomplete = incomplete || c.Verdict == Unverified
+			different = different || (!matched(c.Verdict) && c.Verdict != Unverified)
+		}
 	}
 	switch {
 	case different:
@@ -430,6 +478,30 @@ func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) e
 	if jsonDigest(a) != jsonDigest(selected) {
 		return &RunError{StageReplay, "target_observations_changed"}
 	}
+	return nil
+}
+
+func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, replay bool) error {
+	if len(b.Holdouts) == 0 {
+		return nil
+	}
+	source, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Holdouts)
+	if err != nil {
+		return err
+	}
+	if build != b.SourceBuild || replay && jsonDigest(source) != jsonDigest(b.HoldoutSource) {
+		return &RunError{StageReplay, "holdout_source_observations_changed"}
+	}
+	selected := b.Report.Attempts[*b.Report.Selected]
+	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script)
+	if err != nil {
+		return err
+	}
+	attempt.Counts = countCases(b.Holdouts, source, attempt.Cases, 0)
+	if attempt.Stage != StageBehavior || attempt.Build != selected.Build || replay && jsonDigest(attempt) != jsonDigest(b.Report.Holdout) {
+		return &RunError{StageReplay, "holdout_target_observations_changed"}
+	}
+	b.HoldoutSource, b.Report.Holdout = source, &attempt
 	return nil
 }
 
@@ -486,6 +558,9 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 	b.Report.Outcome = Blocked
 	err := rehearseSelection(ctx, &b, deps.Scratch)
 	if err == nil {
+		err = rehearseHoldouts(ctx, &b, deps.Scratch, true)
+	}
+	if err == nil {
 		b.Report.Outcome = attemptOutcome(b.Report)
 	}
 	return finish(ctx, deps.Artifacts, b, err)
@@ -523,8 +598,7 @@ func validReplayBundle(b Bundle) bool {
 	frozen, _, err := freeze(cases, controls, b.Catalog, r.Required)
 	if err != nil || !validSavedBindings(b) ||
 		compileFrozen(frozen, b.Catalog, b.SourceNames, b.TargetNames, r.Required) != nil ||
-		suiteDigest(b.Catalog, r.Required, frozen) != r.SuiteSHA ||
-		suiteDigest(b.Catalog, r.Required, b.Tests) != r.SuiteSHA ||
+		!validHoldoutEvidence(b, frozen, selected) ||
 		!slices.Equal(untested(r.Required), r.Untested) || !slices.Equal(catalogTableNames(b.Catalog), r.Tables) {
 		return false
 	}
@@ -536,6 +610,32 @@ func validReplayBundle(b Bundle) bool {
 	return r.Counts == countCases(b.Tests, b.Source, selected.Cases, len(r.Excluded)) && selected.Counts == r.Counts &&
 		slices.Equal(coverage(b.Catalog, r.Required, b.Tests, b.Source), r.CoverageGaps) &&
 		attemptOutcome(r) == r.Outcome
+}
+
+func validHoldoutEvidence(b Bundle, frozen []FrozenCase, selected Attempt) bool {
+	r := b.Report
+	if len(b.Holdouts) == 0 {
+		return r.Holdout == nil && len(b.HoldoutSource) == 0 &&
+			suiteDigest(b.Catalog, r.Required, frozen) == r.SuiteSHA && suiteDigest(b.Catalog, r.Required, b.Tests) == r.SuiteSHA
+	}
+	attempt := r.Holdout
+	if attempt == nil || attempt.Script != selected.Script || attempt.ScriptSHA != selected.ScriptSHA ||
+		attempt.Stage != StageBehavior || attempt.Build != selected.Build ||
+		len(attempt.Cases) != len(b.Holdouts) || len(b.HoldoutSource) != len(b.Holdouts) {
+		return false
+	}
+	cases := make([]Case, 0, len(b.Holdouts))
+	for i, test := range b.Holdouts {
+		if !validSavedEvidence(b.Catalog, test, b.HoldoutSource[i], attempt.Cases[i]) {
+			return false
+		}
+		cases = append(cases, test.Case)
+	}
+	holdouts, err := freezeHoldouts(cases, frozen, b.Catalog, r.Required)
+	return err == nil && compileFrozen(holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required) == nil &&
+		suiteDigest(b.Catalog, r.Required, frozen, holdouts...) == r.SuiteSHA &&
+		suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...) == r.SuiteSHA &&
+		attempt.Counts == countCases(b.Holdouts, b.HoldoutSource, attempt.Cases, 0)
 }
 
 func validSavedBindings(b Bundle) bool {

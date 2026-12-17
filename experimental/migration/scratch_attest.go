@@ -31,7 +31,7 @@ func scratchDialectSQL(slot scratchSlotTrust) scratchSQL {
 			lock:   `SELECT pg_catalog.pg_try_advisory_lock($1)`,
 			unlock: `SELECT pg_catalog.pg_advisory_unlock($1)`,
 			setup: []string{"SET search_path TO " + dialectFor("postgres").QuoteIdentifier(slot.Namespace) + ", pg_catalog",
-				"SET SESSION statement_timeout TO '5s'", "SET SESSION lock_timeout TO '2s'"},
+				"SET SESSION statement_timeout TO '5s'", "SET SESSION lock_timeout TO '2s'", "SET SESSION DateStyle TO 'ISO, YMD'"},
 		}
 	case "mssql":
 		return scratchSQL{

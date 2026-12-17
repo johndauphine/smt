@@ -93,7 +93,7 @@ func identitySQL(engine string, id *IdentityFact) (string, error) {
 
 func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 	if c.Version != CatalogVersion || len(c.Gaps) != 0 || len(assessFacts(c)) != 0 || names.Profile.Engine != c.Engine {
-		return "", fmt.Errorf("source reproduction requires a versioned complete numeric catalog")
+		return "", fmt.Errorf("source reproduction requires a versioned complete supported catalog")
 	}
 	d := dialectFor(c.Engine)
 	var tableNames []string
@@ -133,7 +133,7 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 		table, _ := c.table(name)
 		var fields []string
 		for _, col := range table.ColumnFacts {
-			kind, err := numericTypeSQL(c.Engine, col)
+			kind, err := scratchTypeSQL(c.Engine, col)
 			if err != nil {
 				return "", err
 			}
@@ -142,6 +142,9 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 				return "", err
 			}
 			field := quote("column", name, col.Name) + " " + kind + identity
+			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text {
+				field += ` COLLATE pg_catalog."C"`
+			}
 			if !col.Nullable {
 				field += " NOT NULL"
 			} else {
@@ -278,6 +281,7 @@ func normalizeDefault(engine, raw string) (string, error) {
 
 type comparisonColumn struct {
 	Name, Default          string
+	TypedDeclaration       string `json:",omitempty"`
 	Nullable, HasDefault   bool
 	Bits, Precision, Scale int
 	Unsigned               bool
@@ -315,12 +319,18 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			if !ok {
 				return nil, fmt.Errorf("scratch column has no name binding")
 			}
-			shape, err := numericColumnShape(c.Engine, col)
+			var shape numericShape
+			var err error
+			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault}
+			if _, typed := columnTypedShape(c.Engine, col); typed {
+				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
+			} else {
+				shape, err = numericColumnShape(c.Engine, col)
+				v.Bits, v.Precision, v.Scale, v.Unsigned = shape.bits, shape.precision, shape.scale, shape.unsigned
+			}
 			if err != nil {
 				return nil, err
 			}
-			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault,
-				Bits: shape.bits, Precision: shape.precision, Scale: shape.scale, Unsigned: shape.unsigned}
 			if col.HasDefault {
 				v.Default, err = normalizeDefault(c.Engine, col.Default)
 				if err != nil {

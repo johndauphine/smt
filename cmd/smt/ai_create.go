@@ -225,11 +225,15 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	if s.Draft {
 		version = cfg.AIMigration.TargetVersion
 	}
+	var required []migration.Operation
+	for _, operation := range cfg.AIMigration.RequiredOperations {
+		required = append(required, migration.Operation(operation))
+	}
 	result, err := migration.Plan(ctx, migration.Request{
 		RunID: uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
 		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: version},
-		Scope:         migration.Scope{Required: []migration.Operation{migration.Insert}}, MaxAttempts: cfg.AIMigration.MaxAttempts,
-		MaxOutputTokens: cfg.AIMigration.MaxOutputTokens, Draft: s.Draft, Preflight: &p,
+		Scope:         migration.Scope{Required: required}, MaxAttempts: cfg.AIMigration.MaxAttempts,
+		MaxOutputTokens: cfg.AIMigration.MaxOutputTokens, Draft: s.Draft, DDLPolicy: migration.DDLPolicy(cfg.AIMigration.DDLPolicy), Preflight: &p,
 	}, deps)
 	writeAIReport(c.App.Writer, result.Bundle.Report)
 	migration.WriteEvidenceFindings(c.App.Writer, result.Bundle)

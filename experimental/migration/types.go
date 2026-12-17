@@ -33,11 +33,15 @@ type Request struct {
 	TargetProfile   EngineProfile
 	TargetOverrides []NameBinding
 	Draft           bool
+	DDLPolicy       DDLPolicy
 	Preflight       *Preflight
 	Scope           Scope
 	// Controls are supplied by the caller, stay separate from the model
 	// proposal, and are never disclosed to either model.
-	Controls        []Case
+	Controls []Case
+	// Holdouts are frozen with the suite and rehearsed only after selection.
+	// Their evidence can lower the final outcome.
+	Holdouts        []Case
 	MaxAttempts     int // zero defaults to 3, including the first response
 	MaxOutputTokens int // zero defaults to 8192 per response
 }
@@ -112,10 +116,15 @@ type Model interface {
 type ValueKind string
 
 const (
-	Number    ValueKind = "number"
-	Int64     ValueKind = "int64"
-	Null      ValueKind = "null"
-	Reference ValueKind = "reference"
+	Number         ValueKind = "number"
+	Int64          ValueKind = "int64"
+	Text           ValueKind = "text"
+	Bytes          ValueKind = "bytes" // lowercase hexadecimal
+	Date           ValueKind = "date"
+	Time           ValueKind = "time"
+	LocalTimestamp ValueKind = "local_timestamp"
+	Null           ValueKind = "null"
+	Reference      ValueKind = "reference"
 )
 
 // Value preserves exact numeric input spelling. A reference resolves against
@@ -329,6 +338,7 @@ type Report struct {
 	Attempts        []Attempt
 	Selected        *int // zero-based
 	Replay          *Attempt
+	Holdout         *Attempt `json:",omitempty"`
 	Stop            string
 	MaxOutputTokens int
 	DDLCalls        int
@@ -349,6 +359,8 @@ type Bundle struct {
 	Version               int
 	Catalog               Catalog
 	Tests                 []FrozenCase
+	Holdouts              []FrozenCase      `json:",omitempty"`
+	HoldoutSource         []ReferenceResult `json:",omitempty"`
 	Source                []ReferenceResult
 	Report                Report
 }

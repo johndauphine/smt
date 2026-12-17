@@ -286,10 +286,14 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				if value.From != "" || value.Column != "" {
 					return nil, false
 				}
+				fact, _ := columnFact(table, col)
+				shape, typed := columnTypedShape(catalog.Engine, fact)
 				switch {
-				case value.Kind == Number && validNumber(value.Text):
+				case !typed && value.Kind == Number && validNumber(value.Text):
 					value.Text = canonicalNumber(value.Text)
 				case value.Kind == Null && value.Text == "":
+				case typed && value.Kind == shape.kind && typedLexical(value.Kind, value.Text):
+					value = canonicalTyped(value)
 				default:
 					return nil, false
 				}

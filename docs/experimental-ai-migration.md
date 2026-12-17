@@ -5,8 +5,9 @@ no production target connection. The released deterministic command, review
 settings, and schema package continue to have their established behavior.
 The TUI keeps deterministic generation.
 
-Support is experimental. The guarded native adapter covers a bounded numeric
-subset. No ordered pair has passed live qualification. MySQL rehearsal
+Support is experimental. All nine directions have a numeric rehearsal
+candidate. PostgreSQL to PostgreSQL also admits a bounded mixed-type
+catalog. Native qualification is pending for every direction. MySQL rehearsal
 requires an independently attested, slot-only InnoDB identity view and
 metadata locks for cleanup.
 
@@ -32,6 +33,7 @@ ai_migration:
   translator: {provider: openai-translation, reasoning: low}
   test_author: {provider: local-tests}
   target_version: "16.5"
+  required_operations: [insert]
   max_attempts: 3
   max_output_tokens: 8192
   scratch: {source: mssql-lab, target: postgres-lab}
@@ -111,9 +113,20 @@ authenticate replay using `--verify-key` with its independently obtained
 public PEM key. The key is not in the bundle. Report can read unsigned
 evidence locally and labels it as a recorded outcome.
 
-A verified insert-only suite labels updates and deletes untested. Cases with
-missing required evidence cannot earn verification. An existing `--out` is
-preserved on drafts, differences, and operational errors. Replay opens only
+Set `ai_migration.required_operations` to a nonempty list of distinct
+`insert`, `update`, and `delete` operations. Go callers set
+`migration.Request.Scope.Required`. Omission selects insert-only. Update
+and delete cases may insert their own setup rows in fresh scratch sessions.
+A verified insert-only suite labels updates and deletes untested. Go callers
+may also supply `Request.Holdouts`. These cases run against the selected
+script after the correction loop. Their evidence appears in the report and
+can lower its verdict. Both model roles are blind to the holdouts.
+
+See the [versioned feature matrix](experimental-ai-feature-matrix.md) for
+typed bindings, unsupported catalog features, and routine policy.
+
+Cases with missing required evidence cannot earn verification. An existing
+`--out` is preserved on drafts, differences, and operational errors. Replay opens only
 fresh trusted scratch slots, uses the same frozen checks, and records a new
 run. It reads neither model credentials nor a production source or target.
 Neither reports nor replay apply SQL to the intended deployment database.

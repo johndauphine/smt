@@ -48,3 +48,19 @@ ai_migration:
 		t.Fatal("explicit deterministic pin did not survive")
 	}
 }
+
+func TestMigrationRequiredOperationSelection(t *testing.T) {
+	for _, value := range []string{"[insert, update, delete]", "[update, delete]"} {
+		input := "ai_migration:\n  provider: fixture\n  required_operations: " + value
+		selected, err := InspectGeneration([]byte(input))
+		if err != nil || len(selected.Migration.RequiredOperations) < 2 {
+			t.Fatalf("valid operation scope was lost: %s / %v", value, err)
+		}
+	}
+	for _, value := range []string{"[]", "[insert, insert]", "[merge]", "insert"} {
+		_, err := InspectGeneration([]byte("ai_migration:\n  provider: fixture\n  required_operations: " + value))
+		if err == nil {
+			t.Fatalf("invalid operation scope was accepted: %s", value)
+		}
+	}
+}

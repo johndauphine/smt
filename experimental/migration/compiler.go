@@ -220,14 +220,15 @@ func dialectFor(engine string) driver.Dialect {
 // CompileCase pairs the same logical writes using fixed dialect templates.
 // The returned SQL is a test action, never a candidate or a model output.
 func CompileCase(c Case, catalog Catalog, source, target NameMap, required []Operation) (PairedActions, error) {
-	if !validScope(required) || !validCase(c, catalog, required) {
+	if !validScope(required) || !validCase(c, catalog, required) ||
+		!typedPairAllowed(catalog, source.Profile.Engine) || !typedPairAllowed(catalog, target.Profile.Engine) {
 		return PairedActions{}, fmt.Errorf("case is outside the catalog or supported action grammar")
 	}
-	a, err := compileFor(c, source)
+	a, err := compileFor(c, source, catalog)
 	if err != nil {
 		return PairedActions{}, err
 	}
-	b, err := compileFor(c, target)
+	b, err := compileFor(c, target, catalog)
 	if err != nil {
 		return PairedActions{}, err
 	}
@@ -268,7 +269,7 @@ func cloneActions(a PairedActions) PairedActions {
 	return a
 }
 
-func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
+func compileFor(c Case, bindings NameMap, catalog Catalog) ([]CompiledStep, error) {
 	dialect := dialectFor(bindings.Profile.Engine)
 	if dialect == nil {
 		return nil, fmt.Errorf("unsupported action dialect")
@@ -293,7 +294,7 @@ func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
 			}
 			return dialect.QuoteIdentifier(name), nil
 		}
-		value := func(v Value) (string, error) {
+		value := func(columnName string, v Value) (string, error) {
 			switch v.Kind {
 			case Null:
 				return "NULL", nil
@@ -301,7 +302,7 @@ func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
 				if validNumber(v.Text) {
 					return v.Text, nil
 				}
-			case Int64, Reference:
+			case Int64, Reference, Text, Bytes, Date, Time, LocalTimestamp:
 				param := Parameter{Value: v}
 				if v.Kind == Reference {
 					param.Producer = producers[v.From]
@@ -310,7 +311,15 @@ func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
 					}
 				}
 				step.Params = append(step.Params, param)
-				return dialect.ParameterPlaceholder(len(step.Params)), nil
+				placeholder := dialect.ParameterPlaceholder(len(step.Params))
+				if bindings.Profile.Engine == "postgres" {
+					table, _ := catalog.table(a.Table)
+					col, _ := columnFact(table, columnName)
+					if shape, ok := columnTypedShape(catalog.Engine, col); ok {
+						placeholder = temporalCast(placeholder, shape.kind)
+					}
+				}
+				return placeholder, nil
 			}
 			return "", fmt.Errorf("unsupported action value")
 		}
@@ -320,7 +329,7 @@ func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
 			if err != nil {
 				return nil, err
 			}
-			operand, err := value(a.Values[name])
+			operand, err := value(name, a.Values[name])
 			if err != nil {
 				return nil, err
 			}
@@ -337,7 +346,7 @@ func compileFor(c Case, bindings NameMap) ([]CompiledStep, error) {
 				predicates = append(predicates, column+" IS NULL")
 				continue
 			}
-			operand, err := value(v)
+			operand, err := value(name, v)
 			if err != nil {
 				return nil, err
 			}

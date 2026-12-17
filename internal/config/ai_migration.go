@@ -13,15 +13,16 @@ import (
 // AIMigration contains routing configuration only. Credentials remain
 // references until the configured runner completes preflight.
 type AIMigration struct {
-	TargetVersion   string                       `yaml:"target_version,omitempty"`
-	Provider        string                       `yaml:"provider,omitempty"`
-	Translator      MigrationRole                `yaml:"translator,omitempty"`
-	TestAuthor      MigrationRole                `yaml:"test_author,omitempty"`
-	MaxOutputTokens int                          `yaml:"max_output_tokens,omitempty"`
-	MaxAttempts     int                          `yaml:"max_attempts,omitempty"`
-	DDLPolicy       string                       `yaml:"ddl_policy,omitempty"`
-	Scratch         ScratchReferences            `yaml:"scratch,omitempty"`
-	Connections     map[string]ScratchConnection `yaml:"connections,omitempty"`
+	TargetVersion      string                       `yaml:"target_version,omitempty"`
+	Provider           string                       `yaml:"provider,omitempty"`
+	Translator         MigrationRole                `yaml:"translator,omitempty"`
+	TestAuthor         MigrationRole                `yaml:"test_author,omitempty"`
+	MaxOutputTokens    int                          `yaml:"max_output_tokens,omitempty"`
+	RequiredOperations []string                     `yaml:"required_operations,omitempty"`
+	MaxAttempts        int                          `yaml:"max_attempts,omitempty"`
+	DDLPolicy          string                       `yaml:"ddl_policy,omitempty"`
+	Scratch            ScratchReferences            `yaml:"scratch,omitempty"`
+	Connections        map[string]ScratchConnection `yaml:"connections,omitempty"`
 }
 
 type MigrationRole struct {
@@ -118,8 +119,24 @@ func (c AIMigration) Validate() error {
 	if c.MaxAttempts < 0 || c.MaxAttempts > 10 || c.MaxOutputTokens < 0 || c.MaxOutputTokens > 131072 {
 		return fmt.Errorf("ai_migration model budget is out of bounds")
 	}
-	if c.DDLPolicy != "" && c.DDLPolicy != "plain" {
-		return fmt.Errorf("ai_migration supports only the plain DDL policy")
+	if c.RequiredOperations != nil {
+		if len(c.RequiredOperations) < 1 || len(c.RequiredOperations) > 3 {
+			return fmt.Errorf("ai_migration required_operations must list insert, update or delete")
+		}
+		seen := make(map[string]bool)
+		for _, op := range c.RequiredOperations {
+			if (op != "insert" && op != "update" && op != "delete") || seen[op] {
+				return fmt.Errorf("ai_migration required_operations must contain distinct supported operations")
+			}
+			seen[op] = true
+		}
+	}
+	switch c.DDLPolicy {
+	case "", "plain":
+	case "local_row_expression":
+		return fmt.Errorf("ai_migration routine execution capability is unavailable")
+	default:
+		return fmt.Errorf("unknown ai_migration DDL policy")
 	}
 	for name, conn := range c.Connections {
 		if !migrationAlias.MatchString(name) || !isValidDriverType(conn.Type) || conn.Host == "" ||

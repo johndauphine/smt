@@ -86,7 +86,7 @@ func lexScratchDDL(engine, sql string) ([]ddlToken, error) {
 				return nil, fmt.Errorf("empty quoted identifier at byte %d", start)
 			}
 			token.kind, token.text = sqlName, ident.String()
-		case strings.ContainsRune("(),;=<>", rune(ch)):
+		case strings.ContainsRune("(),;=<>.", rune(ch)):
 			i++
 			if i < len(sql) && ((ch == '<' || ch == '>') && sql[i] == '=' || ch == '<' && sql[i] == '>') {
 				i++
@@ -126,7 +126,7 @@ type scratchParser struct {
 	result  parsedDDL
 }
 
-// ParseScratchDDL recognizes the complete positive numeric subset. A caller
+// ParseScratchDDL recognizes the complete positive DDL subset. A caller
 // cannot select individual spans or skip surrounding text for validation.
 func ParseScratchDDL(req ValidationRequest) ([]StatementSpan, error) {
 	parsed, err := parseScratchDDL(req)
@@ -165,8 +165,12 @@ func parseScratchDDL(req ValidationRequest) (parsedDDL, error) {
 		return parsedDDL{}, fmt.Errorf("candidate is missing required tables")
 	}
 	var tableNames []string
+	typedPostgres := profile.Engine == "postgres" && hasTypedColumns(req.Catalog)
 	for _, table := range req.Catalog.Tables {
 		name, _ := req.Names.lookup("table", table.Name, table.Name)
+		if typedPostgres && slices.Contains(postgresTypeNames, name) {
+			return parsedDDL{}, fmt.Errorf("candidate table name can shadow an allowlisted type")
+		}
 		tableNames = append(tableNames, name)
 		created := p.result.tables[name]
 		if created == nil || len(created.columns) != len(table.Columns) {
@@ -352,6 +356,19 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 	if err != nil {
 		return err
 	}
+	logical := ""
+	for _, b := range p.names.Names {
+		if b.Kind == "column" && b.Table == table && b.Physical == name {
+			logical = b.Logical
+			break
+		}
+	}
+	facts, _ := p.catalog.table(table)
+	col, _ := columnFact(facts, logical)
+	shape, typed := columnTypedShape(p.catalog.Engine, col)
+	if typed && kind != string(shape.kind) || !typed && !numericType(kind) {
+		return p.invalid("candidate column domain differs from the frozen action domain")
+	}
 	seen := make(map[string]bool)
 	identityAllowed := kind == "bigint" || kind == "int" || kind == "integer" || kind == "smallint"
 	for {
@@ -362,6 +379,9 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 		case p.take("NULL"):
 			clause = "null"
 		case p.take("DEFAULT"):
+			if typed {
+				return p.invalid("typed defaults require a separate expression adapter")
+			}
 			clause = "default"
 			_, err = p.numericOperand(0)
 		case p.engine == "mssql" && p.take("IDENTITY"):
@@ -400,7 +420,7 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 
 func (p *scratchParser) columnType() (string, error) {
 	if p.i == len(p.tokens) || p.tokens[p.i].kind != sqlWord {
-		return "", p.invalid("expected an allowlisted numeric type")
+		return "", p.invalid("expected an allowlisted column type")
 	}
 	kind := strings.ToLower(p.tokens[p.i].text)
 	p.i++
@@ -433,8 +453,52 @@ func (p *scratchParser) columnType() (string, error) {
 		if err := p.expect(")"); err != nil {
 			return "", err
 		}
+	case "text", "varchar", "character":
+		if p.engine != "postgres" {
+			return "", p.invalid("typed text requires the PostgreSQL adapter")
+		}
+		if kind == "character" {
+			if err := p.expect("VARYING"); err != nil {
+				return "", err
+			}
+		}
+		if kind != "text" {
+			if err := p.optionalTypeLength(1, maxTypedValueBytes); err != nil {
+				return "", err
+			}
+		}
+		if err := p.expect("COLLATE", "pg_catalog", "."); err != nil {
+			return "", err
+		}
+		collation, err := p.identifier()
+		if err != nil || collation != "C" {
+			return "", p.invalid("text requires the pinned pg_catalog C collation")
+		}
+		return string(Text), nil
+	case "bytea", "date", "time", "timestamp":
+		if p.engine != "postgres" {
+			return "", p.invalid("typed binary or temporal column requires the PostgreSQL adapter")
+		}
+		switch kind {
+		case "bytea":
+			return string(Bytes), nil
+		case "date":
+			return string(Date), nil
+		}
+		if err := p.optionalTypeLength(0, 6); err != nil {
+			return "", err
+		}
+		if p.take("WITHOUT") {
+			if err := p.expect("TIME", "ZONE"); err != nil {
+				return "", err
+			}
+		}
+		if kind == "time" {
+			return string(Time), nil
+		}
+		return string(LocalTimestamp), nil
 	default:
-		return "", p.invalid("unrecognized numeric type")
+		return "", p.invalid("unrecognized column type")
 	}
 	if p.engine == "mysql" {
 		p.take("UNSIGNED")
@@ -654,4 +718,19 @@ func (p *scratchParser) index() error {
 	t.objects[name] = true
 	_, err = p.columnList(logical, true)
 	return err
+}
+
+func (p *scratchParser) optionalTypeLength(minimum, maximum int) error {
+	if !p.take("(") {
+		return nil
+	}
+	value, err := p.number(true)
+	if err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < minimum || n > maximum {
+		return p.invalid("column length or precision is outside the typed subset")
+	}
+	return p.expect(")")
 }

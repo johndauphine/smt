@@ -224,8 +224,15 @@ func assessFacts(c Catalog) []CatalogGap {
 				add(col.Name, "column_metadata_incomplete")
 			}
 			ordinal = col.Ordinal
-			if !numericType(col.NativeType) {
-				add(col.Name, "type_outside_numeric_compiler_scope")
+			shape, typed := columnTypedShape(c.Engine, col)
+			if !numericType(col.NativeType) && !typed {
+				add(col.Name, "type_or_collation_outside_compiler_scope")
+			}
+			if typed && (col.HasDefault || col.Identity != nil) {
+				add(col.Name, "typed_default_or_identity_requires_adapter")
+			}
+			if typed && shape.kind == Text && !slices.Contains(c.Settings, Setting{"server_encoding", "UTF8"}) {
+				add(col.Name, "text_encoding_unverified")
 			}
 			if numericType(col.NativeType) && (col.Precision == nil || col.Scale == nil || *col.Precision < 1 || *col.Scale < 0) {
 				add(col.Name, "numeric_metadata_incomplete")

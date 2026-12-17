@@ -9,15 +9,18 @@ var postgresCatalogQueries = catalogQueries{
 	pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('server_encoding'), pg_catalog.current_setting('standard_conforming_strings')`,
 	tables: `SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 	WHERE n.nspname=$1 AND c.relkind IN ('r','p','f') ORDER BY c.relname`,
-	columns: `SELECT a.attname,a.attnum,pg_catalog.format_type(a.atttypid,a.atttypmod),ic.character_maximum_length,
+	columns: `SELECT a.attname,a.attnum,CASE WHEN typ.typnamespace='pg_catalog'::pg_catalog.regnamespace
+	THEN pg_catalog.format_type(a.atttypid,a.atttypmod) ELSE 'unsupported:'||pg_catalog.format_type(a.atttypid,a.atttypmod) END,ic.character_maximum_length,
 	ic.numeric_precision,ic.numeric_scale,ic.datetime_precision,NOT a.attnotnull,false,
 	CASE WHEN a.attgenerated='' AND a.attidentity='' THEN pg_catalog.pg_get_expr(d.adbin,d.adrelid) END,
-	COALESCE(coll.collname,''),CASE WHEN a.attgenerated<>'' THEN COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'') ELSE '' END,
+	CASE WHEN coll.oid IS NULL THEN '' WHEN coll.collnamespace='pg_catalog'::pg_catalog.regnamespace AND coll.collname='C'
+	THEN 'pg_catalog.C' ELSE 'other:'||coll.collname END,CASE WHEN a.attgenerated<>'' THEN COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'') ELSE '' END,
 	a.attgenerated='s', CASE a.attidentity WHEN 'a' THEN 'always' WHEN 'd' THEN 'by_default' END,
 	ic.identity_start,ic.identity_increment,ic.identity_minimum,ic.identity_maximum,seq.seqcache::text,
 	COALESCE(ic.identity_cycle='YES',false)
 	FROM pg_catalog.pg_attribute a
 	JOIN pg_catalog.pg_class t ON t.oid=a.attrelid
+	JOIN pg_catalog.pg_type typ ON typ.oid=a.atttypid
 	JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
 	LEFT JOIN information_schema.columns ic ON ic.table_schema=n.nspname AND ic.table_name=t.relname AND ic.column_name=a.attname
 	LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum

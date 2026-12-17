@@ -2,6 +2,7 @@ package migration
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -139,7 +140,7 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 		pairActions(test.Actions.Source, test.Actions.Target).Digest != test.Actions.Digest {
 		return nil, fmt.Errorf("frozen scratch action evidence is invalid")
 	}
-	expected, err := compileFor(test.Case, s.names)
+	expected, err := compileFor(test.Case, s.names, s.catalog)
 	if err != nil {
 		return nil, err
 	}
@@ -235,12 +236,15 @@ func scratchArguments(params []Parameter, inserted map[int]map[string]Value) ([]
 		if param.Value.Kind == Reference {
 			row := inserted[param.Producer]
 			value, ok := row[param.Value.Column]
-			if !ok || value.Kind != Number || !validInteger(value.Text) {
-				return nil, fmt.Errorf("generated reference lacks an exact native integer observation")
+			if !ok || value.Kind == Null {
+				return nil, fmt.Errorf("reference lacks an exact typed observation")
 			}
-			param = Parameter{Value: Value{Kind: Int64, Text: value.Text}}
+			if value.Kind == Number {
+				value.Kind = Int64
+			}
+			param.Value = value
 		}
-		n, err := param.NativeInt64()
+		n, err := nativeValue(param.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -286,12 +290,21 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 	d := dialectFor(s.names.Profile.Engine)
 	for _, table := range s.catalog.Tables {
 		var cols []string
+		var kinds []ValueKind
 		for _, logical := range table.Columns {
 			col, ok := s.names.lookup("column", table.Name, logical)
 			if !ok {
 				return nil, fmt.Errorf("scratch snapshot column binding is missing")
 			}
-			cols = append(cols, d.QuoteIdentifier(col))
+			fact, _ := columnFact(table, logical)
+			shape, _ := columnTypedShape(s.catalog.Engine, fact)
+			projection := d.QuoteIdentifier(col)
+			switch shape.kind {
+			case Date, Time, LocalTimestamp:
+				projection = "CAST(" + projection + " AS pg_catalog.text)"
+			}
+			cols = append(cols, projection)
+			kinds = append(kinds, shape.kind)
 		}
 		name, ok := s.names.lookup("table", table.Name, table.Name)
 		if !ok {
@@ -303,7 +316,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 		if s.names.Profile.Engine == "mssql" {
 			query = "SELECT TOP (257) " + projection + " FROM " + base
 		}
-		rows, err := s.snapshotTable(ctx, query, table.Columns)
+		rows, err := s.snapshotTable(ctx, query, table.Columns, kinds)
 		if err != nil {
 			return nil, err
 		}
@@ -312,7 +325,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 	return out, nil
 }
 
-func (s *nativeScratchSession) snapshotTable(ctx context.Context, query string, columns []string) ([]map[string]Value, error) {
+func (s *nativeScratchSession) snapshotTable(ctx context.Context, query string, columns []string, kinds []ValueKind) ([]map[string]Value, error) {
 	ctx, cancel := s.operationContext(ctx)
 	defer cancel()
 	rows, err := s.writer.QueryContext(ctx, query)
@@ -334,6 +347,14 @@ func (s *nativeScratchSession) snapshotTable(ctx context.Context, query string, 
 		for i, col := range columns {
 			if raw[i] == nil {
 				row[col] = Value{Kind: Null}
+				continue
+			}
+			if kinds[i] != "" {
+				value, ok := typedObservation(kinds[i], raw[i])
+				if !ok {
+					return nil, fmt.Errorf("scratch driver returned unverified typed evidence")
+				}
+				row[col] = value
 				continue
 			}
 			var value string
@@ -497,4 +518,27 @@ func matchesNativeObject(table, name string, r nativeRejection, column bool) boo
 		}
 	}
 	return false
+}
+
+func typedObservation(kind ValueKind, raw any) (Value, bool) {
+	var text string
+	switch v := raw.(type) {
+	case []byte:
+		if kind == Bytes {
+			text = hex.EncodeToString(v)
+		} else {
+			text = string(v)
+		}
+	case string:
+		if kind == Bytes {
+			return Value{}, false
+		}
+		text = v
+	default:
+		return Value{}, false
+	}
+	if kind == LocalTimestamp && len(text) > 10 && text[10] == ' ' {
+		text = text[:10] + "T" + text[11:]
+	}
+	return canonicalTyped(Value{Kind: kind, Text: text}), typedLexical(kind, text)
 }

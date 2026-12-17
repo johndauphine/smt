@@ -199,13 +199,34 @@ func freeze(cases, controls []Case, catalog Catalog, scope []Operation) ([]Froze
 	return tests, excluded, nil
 }
 
-func suiteDigest(catalog Catalog, scope []Operation, tests []FrozenCase) string {
+func freezeHoldouts(cases []Case, tests []FrozenCase, catalog Catalog, required []Operation) ([]FrozenCase, error) {
+	if len(cases) > maxCases {
+		return nil, errors.New("holdout_case_count")
+	}
+	seenIDs, seenActions := make(map[string]bool), make(map[string]bool)
+	for _, test := range tests {
+		seenIDs[test.Case.ID], seenActions[test.Digest] = true, true
+	}
+	var frozen []FrozenCase
+	for _, c := range cases {
+		digest := jsonDigest(c.Steps)
+		if !caseIDPattern.MatchString(c.ID) || seenIDs[c.ID] || seenActions[digest] || !validCase(c, catalog, required) {
+			return nil, errors.New("invalid_or_overlapping_holdout")
+		}
+		seenIDs[c.ID], seenActions[digest] = true, true
+		frozen = append(frozen, FrozenCase{Case: cloneCase(c), Digest: digest})
+	}
+	return frozen, nil
+}
+
+func suiteDigest(catalog Catalog, scope []Operation, tests []FrozenCase, holdouts ...FrozenCase) string {
 	return jsonDigest(struct {
-		Version int
-		Catalog Catalog
-		Scope   []Operation
-		Cases   []FrozenCase
-	}{BundleVersion, catalog, scope, tests})
+		Version  int
+		Catalog  Catalog
+		Scope    []Operation
+		Cases    []FrozenCase
+		Holdouts []FrozenCase `json:",omitempty"`
+	}{BundleVersion, catalog, scope, tests, holdouts})
 }
 
 func validCase(c Case, catalog Catalog, scope []Operation) bool {
@@ -213,9 +234,10 @@ func validCase(c Case, catalog Catalog, scope []Operation) bool {
 		return false
 	}
 	insertCounts := make(map[string]int)
-	for _, action := range c.Steps {
+	for i, action := range c.Steps {
 		table, ok := catalog.table(action.Table)
-		if !ok || !slices.Contains(scope, action.Op) {
+		setupInsert := action.Op == Insert && i < len(c.Steps)-1
+		if !ok || (!setupInsert && !slices.Contains(scope, action.Op)) {
 			return false
 		}
 		switch action.Op {
@@ -234,7 +256,8 @@ func validCase(c Case, catalog Catalog, scope []Operation) bool {
 		}
 		for _, fields := range []map[string]Value{action.Values, action.Where} {
 			for column, value := range fields {
-				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) {
+				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) || !actionValueAllowed(catalog.Engine, table, column, value) ||
+					!referenceTypeAllowed(catalog, table, column, value) {
 					return false
 				}
 			}
@@ -255,6 +278,8 @@ func validInput(v Value, catalog Catalog, insertCounts map[string]int) bool {
 	case Int64:
 		_, err := strconv.ParseInt(v.Text, 10, 64)
 		return err == nil && validNumber(v.Text) && v.From == "" && v.Column == ""
+	case Text, Bytes, Date, Time, LocalTimestamp:
+		return v.From == "" && v.Column == "" && typedLexical(v.Kind, v.Text)
 	case Reference:
 		table, ok := catalog.table(v.From)
 		return v.Text == "" && ok && insertCounts[v.From] == 1 && slices.Contains(table.Columns, v.Column)
@@ -361,11 +386,12 @@ func decodeValues(raw []byte) (map[string]Value, error) {
 			}
 			if fields["bind"] != nil {
 				var kind string
-				value := Value{Kind: Int64}
-				if json.Unmarshal(fields["bind"], &kind) != nil || kind != "int64" ||
-					json.Unmarshal(fields["value"], &value.Text) != nil {
+				value := Value{}
+				if json.Unmarshal(fields["bind"], &kind) != nil || !boundKind(ValueKind(kind)) ||
+					!decodeBoundText(fields["value"], &value.Text) {
 					return nil, errors.New("binding_shape")
 				}
+				value.Kind = ValueKind(kind)
 				result[column] = value
 			} else {
 				value := Value{Kind: Reference}
@@ -420,4 +446,36 @@ func checkJSONValue(decoder *json.Decoder, depth int) error {
 		return fmt.Errorf("incomplete container: %w", err)
 	}
 	return nil
+}
+
+// encoding/json replaces unpaired surrogates with U+FFFD. Synthetic text
+// evidence must preserve the caller's exact Unicode sequence.
+func decodeBoundText(raw []byte, out *string) bool {
+	data := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(data, `"`) || json.Unmarshal(raw, out) != nil {
+		return false
+	}
+	for i := 1; i+1 < len(data); i++ {
+		if data[i] != 92 {
+			continue
+		}
+		i++
+		if data[i] != 'u' {
+			continue
+		}
+		first, _ := strconv.ParseUint(data[i+1:i+5], 16, 16)
+		i += 4
+		if first < 0xD800 || first > 0xDFFF {
+			continue
+		}
+		if first >= 0xDC00 || i+6 >= len(data) || data[i+1] != 92 || data[i+2] != 'u' {
+			return false
+		}
+		second, _ := strconv.ParseUint(data[i+3:i+7], 16, 16)
+		if second < 0xDC00 || second > 0xDFFF {
+			return false
+		}
+		i += 6
+	}
+	return true
 }

@@ -18,7 +18,7 @@ func modelDescription(c Catalog) (string, error) {
 		for j := range table.ColumnFacts {
 			col := &table.ColumnFacts[j]
 			var err error
-			col.NativeType, err = numericTypeSQL(c.Engine, *col)
+			col.NativeType, err = scratchTypeSQL(c.Engine, *col)
 			if err != nil {
 				return "", err
 			}
@@ -28,7 +28,10 @@ func modelDescription(c Catalog) (string, error) {
 					return "", err
 				}
 			}
-			col.Collation, col.Computed = "", ""
+			if col.Collation != "pg_catalog.C" {
+				col.Collation = ""
+			}
+			col.Computed = ""
 		}
 		for j := range table.Objects {
 			o := &table.Objects[j]
