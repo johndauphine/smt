@@ -306,3 +306,43 @@ without importing SMT internals. A custom dialect can additionally implement
 and advertise `EvolutionCapabilities`. These optional extensions are separate
 so existing custom dialects remain source compatible. Registries do not share
 mutable global state.
+
+## Experimental AI migration facade
+
+`github.com/johndauphine/smt/experimental/migration` exposes `Plan` and
+`Replay` using public value types. Callers supply the catalog reader, two
+stateless model roles, artifact store, and scratch factory for rehearsal.
+`Request.Scope.Required` selects required operations and defaults to inserts.
+`Request.Holdouts` runs independent cases against the selected script after
+correction. `ReplayDependencies` has no model or catalog field. The
+[standalone Go example](../examples/experimental-ai-migration/main.go)
+runs the full path with synthetic sessions and private file evidence.
+
+For native catalog reads, `NewNativeMetadataSource` requires explicit source
+metadata trust and a password. `ScopedCatalog` alternatively accepts a
+caller-owned metadata reader and resolves table scope before reading details.
+SQL Server, PostgreSQL and MySQL share a bounded subset of integer, decimal,
+Unicode text, binary, date and local timestamp domains. PostgreSQL self-pairs
+also admit bounded character and time-of-day values. The compiler freezes
+a name map and paired statement and parameter plans. Replay recompiles these
+from the frozen inputs. See the
+[versioned feature matrix](experimental-ai-feature-matrix.md).
+
+Native callers provide an independent protected inventory, native scratch
+trust, separate construction and writer passwords, and a private durable
+lease journal to `NewNativeScratch`. Call `Attest` and pass the returned lab
+identities in the plan preflight or replay dependencies. Only `Plan` and
+`Replay` dispatch native scratch execution. They validate exact candidate
+bytes, attest the restricted sessions, compare native read-back, and confirm
+cleanup. This facade has no deployment operation. The
+[feature matrix](experimental-ai-feature-matrix.md) records the scope of
+native qualification and tested versions.
+
+`NewHTTPModel` supplies separate OpenAI Responses and LM Studio clients with
+explicit per-origin and exact-endpoint consent. Its constructors use
+caller-supplied credentials. For a static draft, set `Request.Draft` and a
+supported target version. The default draft validator needs no scratch
+factory or credentials. `LoadEvidence` and `CheckReplayEvidence` validate
+portable recorded artifacts with independent trust. `VerifiedSQL` requires
+an in-scope verified verdict and matching fresh replay evidence. See the
+[operator guide](experimental-ai-migration.md) for file and lab prerequisites.

@@ -1,14 +1,23 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+## Experimental migration handoff
+
+The [AI-first design record](docs/ai-schema-verification-plan.md) captures
+the owner's decisions and original milestones. For the current experimental
+commands and constraints, use the [operator guide](docs/experimental-ai-migration.md),
+the [feature matrix](docs/experimental-ai-feature-matrix.md), and the
+[qualification contract](docs/live-acceptance.md#experimental-ai-scratch-acceptance).
+Resume implementation from the relevant topic branch and its verified
+checkpoint. The scratch-only policy below governs implementation.
 
 ## Branch and commit workflow
 
-Follow the repository's [agent guide](AGENTS.md). Always use a dedicated topic
-branch (`codex/` by default), never commit implementation directly to `main` or
-`master`, and commit completed work after relevant verification unless the user
-asks to leave it uncommitted. This standing local-commit preference does not
-authorize pushing, merging, publishing, or releasing.
+Follow the repository's [agent guide](AGENTS.md). Commit reviewed changes that
+only affect documentation directly on local `main`. Use a dedicated topic
+branch (`codex/` by default) for code, tests and documentation that accompanies
+implementation. Commit completed work after relevant verification unless the
+user asks to leave it uncommitted. This standing local-commit preference does
+not authorize pushing, merging, publishing, or releasing.
 Merging also requires a successful review of the current candidate, resolution
 of all blocking findings, and passing required checks. Re-review substantive
 changes made after approval; permission to merge does not bypass the review gate.
@@ -70,7 +79,7 @@ Optional phases (indexes, FKs, checks) are gated by `cfg.Migration.Create*` bool
 
 ### Philosophy: deterministic first, AI optional
 
-SMT must be able to generate schema DDL without an AI model. AI is an optional enhancement for review and diagnostics, not the source of executable DDL.
+SMT must be able to generate schema DDL without an AI model. The normal renderer permits optional AI review and diagnostics. The experimental migration path uses separate model roles and scratch-only candidate execution.
 
 Deterministic SMT code owns:
 
@@ -82,7 +91,23 @@ Deterministic SMT code owns:
 - Schema introspection (`ExtractSchema`, `LoadIndexes`, etc.) through catalog queries against `information_schema` / `sys.*`.
 - Structural diffing (`schemadiff.Compute`) and statement execution (`Writer.ExecRaw`).
 
-AI may still be used for optional review (`ai_review.enabled`) and diagnostics, but it must not generate or patch executable DDL.
+AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and production execution retain their deterministic DDL policy. The [experimental scratch policy](#experimental-ai-scratch-execution) defines the scratch-only exception for complete AI-authored candidate bytes.
+
+### Experimental AI scratch execution
+
+The experimental AI migration mode may submit only the exact bytes of a
+complete candidate parsed and validated for the chosen engine and namespace.
+Execution is confined to administrator-designated scratch environments, with
+independent attestation of identities, scoped privileges and isolation. The
+mode requires phase-specific preflight, consent before remote disclosure,
+restricted sessions, confirmed cleanup and model-free replay of a verified
+candidate. The normal deterministic DDL policy continues to govern production
+paths. AI migration has no deployment connection or apply operation.
+
+The experimental CLI and Go workflow enforce this reviewed boundary through
+independent administrator trust, verified transport, durable lease records
+and exact candidate validation. Qualify engine pairs with dedicated synthetic
+labs before making any support claim.
 
 ### AI infrastructure
 

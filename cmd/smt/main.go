@@ -144,6 +144,7 @@ func commands() []*cli.Command {
 	return []*cli.Command{
 		initCommand(),
 		createCommand(),
+		aiCommand(nil),
 		syncCommand(),
 		driftCommand(),
 		snapshotCommand(),

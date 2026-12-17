@@ -203,3 +203,39 @@ continues to report that unresolved behavior, and strict refuses it.
 `smt drift` is the only stable command that uses a non-error status for a
 domain result: `0` means no drift, `8` means drift detected. Other commands map
 errors through the shared exit-code classifier above.
+
+## Experimental AI migration
+
+`smt create --generation auto|ai|deterministic` selects the generation mode.
+When omitted, a well-formed `ai_migration` block selects AI. An explicit
+deterministic pin wins unless the CLI overrides it. The TUI always uses
+deterministic generation. Provider credentials and legacy review settings
+alone do not opt in.
+
+Set the independent trust path using `--lab-trust FILE` or
+`SMT_AI_LAB_TRUST`, then use ordinary `smt create`. The explicit flag wins.
+Normal rehearsal requires both attested scratch slots. A metadata-only
+`--draft-only` records inert evidence without scratch slots, scratch
+credentials, or checkpoint writes. All remote roles require per-invocation
+`--allow-cloud`. AI mode refuses apply, legacy AI review or fixes, opt-in
+fidelity, and lossy fallback. See the [operator guide](experimental-ai-migration.md)
+and [feature matrix](experimental-ai-feature-matrix.md).
+
+Ordinary AI create saves exact verified SQL under its private run directory.
+Use `--out FILE` for an explicit export after successful verification.
+Drafts, differences and errors preserve an existing file. Set
+`ai_migration.required_operations` to declare scope. Omission selects inserts.
+
+| Command | Inputs |
+|---|---|
+| `smt ai report` | `--run ID` with optional `--data-dir`, or `--bundle FILE_OR_DIRECTORY`. Use `--json` for machine-readable output. Optional `--digest` or `--verify-key` authenticates evidence. |
+| `smt ai replay` | The same evidence selector, plus an independent digest or verification key and the independent trust path for fresh scratch. Optional `--evidence-key` signs the new evidence. |
+
+Report ignores migration configuration, provider credentials and trust.
+Replay uses fresh scratch and the frozen bytes, scope and tests. It needs no
+provider credentials. Both commands default to `~/.smt` for `--run`, so pass
+a custom `--data-dir` explicitly when create used one. Report can inspect a
+recorded failure with exit 0. Create and replay return exit 4 for differences
+or insufficient evidence. A requested draft can exit 0 without a rehearsal
+verdict. An authenticated replay requires a previously selected script.
+See [operational exits](experimental-ai-migration.md#scope-exit-codes-and-handling-evidence).

@@ -95,3 +95,23 @@ source schema is the new intended baseline.
 
 Renderer version 21 introduces the opt-in fidelity path. Existing legacy SQL is
 preserved; the version distinguishes binaries that understand the new policy.
+
+## Experimental migration evidence
+
+The experimental AI workflow keeps a separate, versioned bundle. Its selection,
+scope, action compiler and replay evidence do not enter the deterministic
+renderer fingerprint or the legacy manifest. A model-free replay requires a
+trusted digest and revalidates the frozen inputs and observations before
+attempting a fresh scratch rehearsal. The v1 snapshot and manifest reader
+contracts continue to apply to their existing artifacts.
+
+
+Private AI run directories contain a canonical bundle and a manifest with
+SHA-256 hashes for each artifact, with an optional Ed25519 signature.
+An independently trusted digest or public key authenticates replay inputs.
+A verification claim in an editable report cannot authorize replay or
+create output. SQLite and file-backed history record only sanitized
+operation metadata and outcomes for rehearsed AI plans and replay. Drafts
+write only their private evidence. The experimental bundle, lease journal,
+and release-qualification matrix have independent versions. They carry no
+v1 renderer or snapshot compatibility claims.

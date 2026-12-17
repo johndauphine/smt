@@ -1,5 +1,15 @@
 # Repository Agent Guide
 
+## Experimental migration handoff
+
+The [AI-first design record](docs/ai-schema-verification-plan.md) captures
+the owner's decisions and original milestones. For the current experimental
+commands and constraints, use the [operator guide](docs/experimental-ai-migration.md),
+the [feature matrix](docs/experimental-ai-feature-matrix.md), and the
+[qualification contract](docs/live-acceptance.md#experimental-ai-scratch-acceptance).
+Resume implementation from the relevant topic branch and its verified
+checkpoint. The scratch-only policy below governs implementation.
+
 ## Project orientation
 
 SMT is a schema migration tool. It introspects a source database, renders
@@ -60,9 +70,10 @@ exercise. Update golden files only for an intentional, reviewed behavior change.
 
 ## Architecture guardrails
 
-- Executable DDL belongs to deterministic Go renderers. AI may parse or review
-  a completed plan and diagnose failures, but it must not author, patch, or
-  silently rewrite executable SQL.
+- Executable DDL for production and normal SMT paths belongs to deterministic
+  Go renderers. AI may parse or review a completed plan and diagnose failures.
+  The [experimental scratch policy](#experimental-ai-scratch-execution) defines
+  the scratch-only exception for complete AI-authored candidate bytes.
 - Keep preview and apply on the same rendered plan. Generated `schema.sql` and
   `migration.sql` are operational review artifacts, not alternate sources of
   renderer behavior.
@@ -84,13 +95,32 @@ When deterministic output changes for the same input, assess
 The v1 persistence policy in `docs/v1-compatibility.md` applies to state,
 snapshots, manifests, and renderer versions.
 
+### Experimental AI scratch execution
+
+The experimental AI migration mode may submit only the exact bytes of a
+complete candidate parsed and validated for the chosen engine and namespace.
+Execution is confined to administrator-designated scratch environments, with
+independent attestation of identities, scoped privileges and isolation. The
+mode requires phase-specific preflight, consent before remote disclosure,
+restricted sessions, confirmed cleanup and model-free replay of a verified
+candidate. The normal deterministic DDL policy continues to govern production
+paths. AI migration has no deployment connection or apply operation.
+
+The experimental CLI and Go workflow enforce this reviewed boundary through
+independent administrator trust, verified transport, durable lease records
+and exact candidate validation. Qualify engine pairs with dedicated synthetic
+labs before making any support claim.
+
 ## Contribution and safety principles
 
 - Always do implementation work on a dedicated topic branch, never directly on
   `main` or `master`. Reuse the appropriate current task branch, or create a
   descriptive `codex/` branch before editing. Do not switch away from unrelated
   work or overwrite it.
-- Commit completed, reviewed work on that branch after relevant verification.
+- Commit documentation-only changes directly on local `main`. Keep code and
+  tests, along with documentation that accompanies them, on the implementation
+  topic branch. Review and verify both kinds of changes before committing.
+- Commit completed, reviewed work on the appropriate branch after verification.
   This is the user's standing authorization for local commits unless the user
   explicitly asks to leave work uncommitted. Keep commits scoped and report the
   branch, commit, validation, and any remaining gates.

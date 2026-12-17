@@ -71,3 +71,13 @@ For manual release validation, run a small `create --apply` or `sync --apply`
 against a disposable target with an intentionally conflicting object, confirm
 the command stops at the failed statement, inspect the artifact SQL, fix or drop
 the conflicting object, and rerun.
+
+## Experimental AI migration
+
+AI create and replay rehearse only in scratch. For an unconfirmed cleanup or
+interrupted run, isolate the affected slot and preserve its durable lease
+record. An administrator must confirm the exact server, namespace, marker,
+remaining object identities, and absence of active ownership before reuse.
+Avoid broad cleanup when the owner of an object is uncertain. Use newly
+provisioned trust and a fresh run when the previous slot cannot be cleared
+safely. See [experimental recovery](experimental-ai-migration.md#recovery-and-local-verification).

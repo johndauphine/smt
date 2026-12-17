@@ -25,7 +25,7 @@ target:
   # password: ${PG_PASSWORD}
 
 schema_generation:
-  mode: deterministic                  # deterministic
+  # mode: auto                         # deterministic without ai_migration
   unknown_type_policy: fail            # fail | warn | text_fallback
   # fidelity_profile: legacy           # legacy (default) | checked | strict
                                        # checked/strict: MSSQL -> PostgreSQL only
@@ -75,3 +75,22 @@ slack:
   webhook_url: ${SLACK_WEBHOOK_URL}
   channel: "#data-engineering"
   username: smt
+
+# Experimental AI migration uses a separate configuration with a dedicated
+# metadata login and independent administrator trust. Use whole env or file
+# references for metadata and lab credentials.
+# Example YAML: docs/examples/ai-migration.yaml.example
+# Administrator template: docs/examples/ai-lab-trust.json
+# Preconfigure SMT_AI_LAB_TRUST, then use ordinary `smt create`.
+# Leave this block commented for deterministic generation. Keep deployment
+# connections, enabled ai_review, and opt-in fidelity out of AI YAML.
+# ai_migration:
+#   provider: local-migration
+#   target_version: "16.5"             # required for static drafts
+#   required_operations: [insert]      # omit for insert-only
+#   max_attempts: 3
+#   max_output_tokens: 8192
+#   ddl_policy: plain
+#   scratch: {source: mssql-lab, target: postgres-lab}  # full rehearsal only
+#
+# See docs/experimental-ai-migration.md for providers, trust, and replay.

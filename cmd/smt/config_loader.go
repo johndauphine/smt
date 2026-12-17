@@ -65,19 +65,17 @@ func configPathOf(c *cli.Context) (path string, explicit bool) {
 }
 
 func loadProfile(name string) (*config.Config, error) {
-	dataDir, err := config.DefaultDataDir()
-	if err != nil {
-		return nil, err
-	}
-	state, err := checkpoint.New(dataDir)
-	if err != nil {
-		return nil, err
-	}
-	defer state.Close()
-
-	blob, err := state.GetProfile(name)
+	blob, err := readProfile(name)
 	if err != nil {
 		return nil, err
 	}
 	return config.LoadBytes(blob)
+}
+
+func readProfile(name string) ([]byte, error) {
+	dataDir, err := config.DefaultDataDir()
+	if err != nil {
+		return nil, err
+	}
+	return checkpoint.ReadStoredProfile(dataDir, name)
 }

@@ -1,0 +1,474 @@
+package migration
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type numericShape struct {
+	bits, precision, scale int
+	unsigned               bool
+}
+
+func numericColumnShape(engine string, col ColumnFact) (numericShape, error) {
+	native := strings.ToLower(strings.TrimSpace(col.NativeType))
+	kind := native
+	if i := strings.IndexAny(kind, "( "); i >= 0 {
+		kind = kind[:i]
+	}
+	var shape numericShape
+	switch kind {
+	case "tinyint":
+		shape.bits = 8
+	case "smallint":
+		shape.bits = 16
+	case "mediumint":
+		shape.bits = 24
+	case "integer", "int":
+		shape.bits = 32
+	case "bigint":
+		shape.bits = 64
+	case "numeric", "decimal":
+		if col.Precision == nil || col.Scale == nil || *col.Precision < 1 || *col.Precision > 38 ||
+			*col.Scale < 0 || *col.Scale > *col.Precision {
+			return numericShape{}, fmt.Errorf("incomplete or unsupported decimal declaration")
+		}
+		shape.precision, shape.scale = int(*col.Precision), int(*col.Scale)
+	default:
+		return numericShape{}, fmt.Errorf("unsupported numeric declaration")
+	}
+	shape.unsigned = col.Unsigned || engine == "mssql" && kind == "tinyint"
+	return shape, nil
+}
+
+func numericTypeSQL(engine string, col ColumnFact) (string, error) {
+	shape, err := numericColumnShape(engine, col)
+	if err != nil {
+		return "", err
+	}
+	var name string
+	switch shape.bits {
+	case 0:
+		name = fmt.Sprintf("DECIMAL(%d,%d)", shape.precision, shape.scale)
+	case 8:
+		name = "TINYINT"
+	case 16:
+		name = "SMALLINT"
+	case 24:
+		name = "MEDIUMINT"
+	case 32:
+		name = "INT"
+	case 64:
+		name = "BIGINT"
+	}
+	if shape.unsigned && engine == "mysql" {
+		name += " UNSIGNED"
+	}
+	return name, nil
+}
+
+func identitySQL(engine string, id *IdentityFact) (string, error) {
+	if id == nil {
+		return "", nil
+	}
+	if !validInteger(id.Seed) || !validInteger(id.Increment) || canonicalNumber(id.Increment) == "0" || id.Cycle {
+		return "", fmt.Errorf("unsupported identity options")
+	}
+	switch engine {
+	case "mssql":
+		if id.Mode == "identity" {
+			return " IDENTITY(" + id.Seed + "," + id.Increment + ")", nil
+		}
+	case "postgres":
+		if (id.Mode == "always" || id.Mode == "by_default") && validInteger(id.Min) && validInteger(id.Max) && validInteger(id.Cache) {
+			mode := strings.ToUpper(strings.ReplaceAll(id.Mode, "_", " "))
+			return fmt.Sprintf(" GENERATED %s AS IDENTITY (START WITH %s INCREMENT BY %s MINVALUE %s MAXVALUE %s CACHE %s)",
+				mode, id.Seed, id.Increment, id.Min, id.Max, id.Cache), nil
+		}
+	}
+	return "", fmt.Errorf("identity semantics outside the source reproduction subset")
+}
+
+func renderSourceCopy(c Catalog, names NameMap) (string, error) {
+	if c.Version != CatalogVersion || len(c.Gaps) != 0 || len(assessFacts(c)) != 0 || names.Profile.Engine != c.Engine {
+		return "", fmt.Errorf("source reproduction requires a versioned complete supported catalog")
+	}
+	d := dialectFor(c.Engine)
+	var tableNames []string
+	for _, table := range c.Tables {
+		tableNames = append(tableNames, table.Name)
+	}
+	order, err := dependencyOrder(tableNames, func(n string) []string {
+		var refs []string
+		table, _ := c.table(n)
+		for _, o := range table.Objects {
+			if o.Kind == ForeignObject {
+				refs = append(refs, o.RefTable)
+			}
+		}
+		return refs
+	})
+	if err != nil {
+		return "", err
+	}
+	quote := func(kind, table, logical string) string {
+		physical, _ := names.lookup(kind, table, logical)
+		return d.QuoteIdentifier(physical)
+	}
+	columns := func(table string, cols []string, desc []bool) string {
+		var result []string
+		for i, name := range cols {
+			col := quote("column", table, name)
+			if i < len(desc) && desc[i] {
+				col += " DESC"
+			}
+			result = append(result, col)
+		}
+		return "(" + strings.Join(result, ", ") + ")"
+	}
+	var out, indexes []string
+	for _, name := range order {
+		table, _ := c.table(name)
+		var fields []string
+		for _, col := range table.ColumnFacts {
+			kind, err := scratchTypeSQL(c.Engine, col)
+			if err != nil {
+				return "", err
+			}
+			identity, err := identitySQL(c.Engine, col.Identity)
+			if err != nil {
+				return "", err
+			}
+			field := quote("column", name, col.Name) + " " + kind + identity
+			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text {
+				switch c.Engine {
+				case "mssql":
+					field += " COLLATE " + sqlServerTextCollation
+				case "mysql":
+					field += " CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation
+				case "postgres":
+					field += ` COLLATE pg_catalog."C"`
+				}
+			}
+			if !col.Nullable {
+				field += " NOT NULL"
+			} else {
+				field += " NULL"
+			}
+			if col.HasDefault {
+				value, err := normalizeDefault(c.Engine, col.Default)
+				if err != nil {
+					return "", err
+				}
+				field += " DEFAULT " + value
+			}
+			fields = append(fields, field)
+		}
+		for _, obj := range table.Objects {
+			object := "CONSTRAINT " + quote("constraint", name, obj.Name) + " "
+			switch obj.Kind {
+			case PrimaryObject:
+				// MySQL fixes the name of a primary key to PRIMARY. Using
+				// its bound name remains harmless, and read-back checks it.
+				object += "PRIMARY KEY " + scratchKeyStorage(c.Engine, obj) + columns(name, obj.Columns, obj.Desc)
+			case UniqueObject:
+				object += "UNIQUE " + scratchKeyStorage(c.Engine, obj) + columns(name, obj.Columns, obj.Desc)
+			case ForeignObject:
+				object += "FOREIGN KEY " + columns(name, obj.Columns, nil) + " REFERENCES " +
+					quote("table", obj.RefTable, obj.RefTable) + " " + columns(obj.RefTable, obj.RefColumns, nil)
+				object += " ON DELETE " + obj.OnDelete + " ON UPDATE " + obj.OnUpdate
+			case CheckObject:
+				check, err := parseCatalogCheck(c.Engine, table, obj.Definition)
+				if err != nil {
+					return "", err
+				}
+				var parts []string
+				for _, term := range check {
+					parts = append(parts, quote("column", name, term.column)+" "+term.op+" "+term.number)
+				}
+				object += "CHECK (" + strings.Join(parts, " AND ") + ")"
+			case IndexObject, UniqueIndexObject:
+				unique := ""
+				if obj.Kind == UniqueIndexObject {
+					unique = "UNIQUE "
+				}
+				indexes = append(indexes, "CREATE "+unique+scratchKeyStorage(c.Engine, obj)+"INDEX "+quote("index", name, obj.Name)+" ON "+
+					quote("table", name, name)+" "+columns(name, obj.Columns, obj.Desc)+";")
+				continue
+			default:
+				return "", fmt.Errorf("unsupported source side object")
+			}
+			fields = append(fields, object)
+		}
+		out = append(out, "CREATE TABLE "+quote("table", name, name)+" ("+strings.Join(fields, ", ")+");")
+	}
+	out = append(out, indexes...)
+	return strings.Join(out, "\n"), nil
+}
+
+func scratchKeyStorage(engine string, obj CatalogObject) string {
+	if engine == "mssql" && (obj.Definition == "CLUSTERED" || obj.Definition == "NONCLUSTERED") {
+		return obj.Definition + " "
+	}
+	return ""
+}
+
+type checkTerm struct{ column, op, number string }
+
+// Check constraints currently use a conjunction of local column/numeric
+// comparisons. Read-back uses the same tokenizer and handles engine-added
+// parentheses without treating stored SQL as executable.
+func parseCatalogCheck(engine string, table Table, definition string) ([]checkTerm, error) {
+	tokens, err := lexScratchDDL(engine, definition)
+	if err != nil {
+		return nil, err
+	}
+	p := scratchParser{tokens: tokens, engine: engine}
+	p.take("CHECK")
+	terms, err := p.readCheckTerms(table.Columns, 0)
+	if err != nil || p.i != len(tokens) {
+		return nil, fmt.Errorf("unsupported native check expression")
+	}
+	return terms, nil
+}
+
+func (p *scratchParser) readCheckTerms(columns []string, depth int) ([]checkTerm, error) {
+	if depth >= maxDDLDepth {
+		return nil, p.invalid("check expression depth exceeded")
+	}
+	var terms []checkTerm
+	for {
+		if p.take("(") {
+			part, err := p.readCheckTerms(columns, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			if err := p.expect(")"); err != nil {
+				return nil, err
+			}
+			terms = append(terms, part...)
+		} else {
+			column, err := p.identifier()
+			if err != nil || !slices.Contains(columns, column) {
+				return nil, p.invalid("check column is missing")
+			}
+			var op string
+			for _, candidate := range []string{"=", "<>", "<", ">", "<=", ">="} {
+				if p.take(candidate) {
+					op = candidate
+					break
+				}
+			}
+			value, err := p.numericOperand(depth + 1)
+			if err != nil || op == "" || value == "null" {
+				return nil, p.invalid("unsupported check comparison")
+			}
+			terms = append(terms, checkTerm{column, op, value})
+		}
+		if !p.take("AND") {
+			return terms, nil
+		}
+	}
+}
+
+func normalizeDefault(engine, raw string) (string, error) {
+	tokens, err := lexScratchDDL(engine, raw)
+	if err != nil {
+		return "", err
+	}
+	p := scratchParser{tokens: tokens, engine: engine}
+	value, err := p.numericOperand(0)
+	if err != nil || p.i != len(tokens) {
+		return "", fmt.Errorf("unsupported default expression")
+	}
+	return value, nil
+}
+
+type comparisonColumn struct {
+	Name, Default          string
+	TypedDeclaration       string `json:",omitempty"`
+	Nullable, HasDefault   bool
+	Bits, Precision, Scale int
+	Unsigned               bool
+	Identity               nativeIdentity
+}
+
+type nativeIdentity struct {
+	Mode, Seed, Increment, Min, Max, Cache string
+}
+
+type comparisonObject struct {
+	Name, Kind, RefTable, OnUpdate, OnDelete string
+	Columns, RefColumns, Checks              []string
+	Descending                               []bool
+	Enabled, Trusted, Deferred               bool
+	Clustered                                bool
+}
+
+type comparisonTable struct {
+	Name    string
+	Columns []comparisonColumn
+	Objects []comparisonObject
+}
+
+func comparisonShape(c Catalog, project func(kind, table, name string) (string, bool), paired bool) ([]comparisonTable, error) {
+	var result []comparisonTable
+	for _, t := range c.Tables {
+		physical, ok := project("table", t.Name, t.Name)
+		if !ok {
+			return nil, fmt.Errorf("scratch table has no name binding")
+		}
+		table := comparisonTable{Name: physical}
+		for _, col := range t.ColumnFacts {
+			n, ok := project("column", t.Name, col.Name)
+			if !ok {
+				return nil, fmt.Errorf("scratch column has no name binding")
+			}
+			var shape numericShape
+			var err error
+			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault}
+			if domain, typed := columnTypedShape(c.Engine, col); typed {
+				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
+				if paired {
+					// Compare the allowlisted storage domain, preserving temporal
+					// precision. Unknown collations never become typed shapes.
+					v.TypedDeclaration = fmt.Sprintf("%s(%d,%d)", domain.kind, domain.length, domain.timeScale)
+				}
+			} else {
+				shape, err = numericColumnShape(c.Engine, col)
+				v.Bits, v.Precision, v.Scale, v.Unsigned = shape.bits, shape.precision, shape.scale, shape.unsigned
+			}
+			if err != nil {
+				return nil, err
+			}
+			if col.HasDefault {
+				v.Default, err = normalizeDefault(c.Engine, col.Default)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if id := col.Identity; id != nil {
+				v.Identity = nativeIdentity{id.Mode, canonicalNumber(id.Seed), canonicalNumber(id.Increment), id.Min, id.Max, id.Cache}
+				if paired && (c.Engine == "mssql" || c.Engine == "postgres") {
+					if c.Engine == "mssql" && id.Mode == "identity" {
+						v.Identity.Mode = "always"
+					}
+					lo, hi := identityLimits(shape.bits, strings.HasPrefix(v.Identity.Increment, "-"))
+					if c.Engine == "mssql" || (v.Identity.Min == lo && v.Identity.Max == hi && v.Identity.Cache == "1") {
+						v.Identity.Min, v.Identity.Max, v.Identity.Cache = "", "", ""
+					}
+				}
+			}
+			table.Columns = append(table.Columns, v)
+		}
+		for _, obj := range t.Objects {
+			kind := "constraint"
+			if obj.Kind == IndexObject || obj.Kind == UniqueIndexObject {
+				kind = "index"
+			}
+			name, ok := project(kind, t.Name, obj.Name)
+			if !ok {
+				return nil, fmt.Errorf("scratch side object has no name binding")
+			}
+			v := comparisonObject{Name: name, Kind: string(obj.Kind), OnUpdate: obj.OnUpdate, OnDelete: obj.OnDelete,
+				Enabled: obj.Enabled, Trusted: obj.Trusted, Deferred: obj.Deferrable}
+			if !paired {
+				v.Clustered = c.Engine == "mssql" && obj.Definition == "CLUSTERED"
+			}
+			for i, col := range obj.Columns {
+				n, ok := project("column", t.Name, col)
+				if !ok {
+					return nil, fmt.Errorf("scratch side object column has no binding")
+				}
+				v.Columns = append(v.Columns, n)
+				v.Descending = append(v.Descending, i < len(obj.Desc) && obj.Desc[i])
+			}
+			if obj.Kind == ForeignObject {
+				if obj.RefSchema != c.Profile.Namespace {
+					return nil, fmt.Errorf("scratch foreign key points outside its namespace")
+				}
+				v.RefTable, ok = project("table", obj.RefTable, obj.RefTable)
+				if !ok {
+					return nil, fmt.Errorf("scratch foreign table has no binding")
+				}
+				for _, col := range obj.RefColumns {
+					n, ok := project("column", obj.RefTable, col)
+					if !ok {
+						return nil, fmt.Errorf("scratch foreign key column has no binding")
+					}
+					v.RefColumns = append(v.RefColumns, n)
+				}
+				// The subset has immediate foreign keys. MySQL reports the
+				// equivalent immediate rule as RESTRICT in some versions.
+				if paired {
+					if v.OnUpdate == "RESTRICT" {
+						v.OnUpdate = "NO ACTION"
+					}
+					if v.OnDelete == "RESTRICT" {
+						v.OnDelete = "NO ACTION"
+					}
+				}
+			}
+			if obj.Kind == CheckObject {
+				terms, err := parseCatalogCheck(c.Engine, t, obj.Definition)
+				if err != nil {
+					return nil, err
+				}
+				for _, term := range terms {
+					n, ok := project("column", t.Name, term.column)
+					if !ok {
+						return nil, fmt.Errorf("scratch check column has no binding")
+					}
+					v.Checks = append(v.Checks, n+term.op+term.number)
+				}
+				slices.Sort(v.Checks)
+			}
+			table.Objects = append(table.Objects, v)
+		}
+		slices.SortFunc(table.Objects, func(a, b comparisonObject) int { return strings.Compare(a.Kind+" "+a.Name, b.Kind+" "+b.Name) })
+		result = append(result, table)
+	}
+	slices.SortFunc(result, func(a, b comparisonTable) int { return strings.Compare(a.Name, b.Name) })
+	return result, nil
+}
+
+func identityLimits(bits int, negative bool) (string, string) {
+	if bits < 2 || bits > 64 {
+		return "", ""
+	}
+	limit := uint64(1) << (bits - 1)
+	if negative {
+		return "-" + strconv.FormatUint(limit, 10), "-1"
+	}
+	return "1", strconv.FormatUint(limit-1, 10)
+}
+
+func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool) (Build, error) {
+	key := jsonDigest(actual)
+	if len(actual.Gaps) > 0 {
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target catalog contains unsupported metadata"}, nil
+	}
+	if !paired && (source.Profile.Version != actual.Profile.Version || !slices.Equal(source.Settings, actual.Settings)) {
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target environment or version differs"}, nil
+	}
+	want, err := comparisonShape(source, names.lookup, paired)
+	if err != nil {
+		return Build{}, err
+	}
+	got, err := comparisonShape(actual, func(kind, table, physical string) (string, bool) {
+		ok := slices.ContainsFunc(names.Names, func(n NameBinding) bool {
+			t, _ := names.lookup("table", n.Table, n.Table)
+			return n.Kind == kind && t == table && n.Physical == physical
+		})
+		return physical, ok
+	}, paired)
+	if err != nil {
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
+	}
+	if jsonDigest(want) != jsonDigest(got) {
+		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil
+	}
+	return Build{Fidelity: FidelityPass, CatalogKey: key}, nil
+}

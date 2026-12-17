@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/johndauphine/smt/internal/logging"
@@ -53,8 +56,35 @@ func (s *State) SaveProfile(name, description string, config []byte) error {
 
 // GetProfile returns the decrypted config for a profile.
 func (s *State) GetProfile(name string) ([]byte, error) {
+	return getProfile(s.db, name)
+}
+
+// ReadStoredProfile opens an existing DB in read-only mode. It does not
+// initialize the state directory, migrate the schema, or update run history.
+func ReadStoredProfile(dataDir, name string) ([]byte, error) {
+	path, err := filepath.Abs(filepath.Join(dataDir, "migrate.db"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	path = filepath.ToSlash(path)
+	if runtime.GOOS == "windows" && filepath.VolumeName(path) != "" && path[0] != '/' {
+		path = "/" + path
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(30000)"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return getProfile(db, name)
+}
+
+func getProfile(db *sql.DB, name string) ([]byte, error) {
 	var enc []byte
-	err := s.db.QueryRow(`SELECT config_enc FROM profiles WHERE name = ?`, name).Scan(&enc)
+	err := db.QueryRow(`SELECT config_enc FROM profiles WHERE name = ?`, name).Scan(&enc)
 	if err != nil {
 		return nil, err
 	}

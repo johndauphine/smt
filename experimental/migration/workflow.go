@@ -1,0 +1,835 @@
+package migration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
+Use the exact physical names supplied for all tables, columns, constraints and indexes. Resolve each logical name by table and object kind. Physical names take precedence even when they differ from source names. Keep object names unqualified. End each statement with a semicolon.
+Preserve column order. Declare nullability explicitly for every ordinary column, including columns with defaults. Preserve identity generation mode, seed and increment and all foreign key column pairs and actions. Compare the whole replacement to the source again after a correction.
+Use CREATE TABLE, ALTER TABLE ADD CONSTRAINT, and CREATE [UNIQUE] INDEX on named columns. Declare primary, unique, foreign and check constraints as named table-level CONSTRAINT clauses. Define referenced tables before their foreign keys. Checks may join column-to-numeric-literal comparisons with AND.
+Use the target's integer types or DECIMAL/NUMERIC with explicit precision and scale. Defaults may be numeric literals or NULL. Preserve column and object semantics. Omit comments, Markdown, batch separators and session commands. No data statements, functions, triggers or schema creation.`
+
+const testAuthorInstructions = `Return raw JSON only: {"cases":[{"id":"example_case","steps":[...]}]}. Use 1 to %d cases with unique IDs matching [a-z][a-z0-9_]{0,63}, 1 to %d steps each, and at most %d KiB of UTF-8 JSON. Use exact source table and column names.
+Each step has "op" and "table". "insert" takes "values". "update" needs nonempty "values" and "where". "delete" needs only a nonempty "where". Predicates combine equality comparisons with AND.
+Values can be null, plain decimal JSON numbers (no exponent), tagged signed 64-bit integers such as {"bind":"int64","value":"9007199254740993"}, or {"from":"SOURCE_TABLE","column":"SOURCE_COLUMN"} to read a column from exactly one earlier insert into that table in the same case.
+Cover each required operation successfully on every source table. Start with a checklist of every table and required operation. Include direct successful updates and deletes on EACH table when requested. A cascade is not a direct write. Use predicates that match an existing row and change an ordinary column to a different value on updates.
+Every case starts empty. Insert prerequisite parents in the same case, even when insert is outside the required scope. Supply all required ordinary fields without defaults. Omit generated identity columns during setup and positive inserts. Use references to the actual inserted keys, including every component of composite relationships. Never guess generated values. Keep the setup valid. Put each intentional rejection at the final step of a separate case. Include boundary and rejection probes after positive coverage. Supply neither SQL nor expected results. On repair return a complete new suite.`
+
+const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
+const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
+
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit. Use a small set of complete cases covering direct writes on every table first, then targeted rejection cases that violate just one rule at the final step.`
+
+func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
+	if req.Draft && deps.Scratch == nil {
+		deps.Scratch = DraftValidator{}
+	}
+	if req.Scope.Required == nil {
+		req.Scope.Required = []Operation{Insert}
+	}
+	req.Scope.Required = slices.Clone(req.Scope.Required)
+	req.TargetOverrides = slices.Clone(req.TargetOverrides)
+	holdouts := make([]Case, 0, len(req.Holdouts))
+	for _, holdout := range req.Holdouts {
+		holdouts = append(holdouts, cloneCase(holdout))
+	}
+	req.Holdouts = holdouts
+	controls := make([]Case, 0, len(req.Controls))
+	for _, control := range req.Controls {
+		controls = append(controls, cloneCase(control))
+	}
+	if req.MaxOutputTokens == 0 {
+		req.MaxOutputTokens = 8192
+	}
+	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
+		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
+	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil && !req.Draft}
+	switch req.DDLPolicy {
+	case "", PlainDDL:
+	case LocalRowExpression:
+		return finish(ctx, nil, b, &RunError{StagePreflight, "routine_execution_capability_unavailable"})
+	default:
+		return finish(ctx, nil, b, &RunError{StagePreflight, "unknown_ddl_policy"})
+	}
+	if protected, ok := deps.Scratch.(interface{ ProtectionDigest() string }); ok {
+		b.ProtectionDigest = protected.ProtectionDigest()
+		if !digestHex(b.ProtectionDigest) || req.Preflight == nil || req.Draft {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_attested_protection"})
+		}
+	}
+	_, sourceOK := EngineCapabilities(req.SourceEngine)
+	_, targetOK := EngineCapabilities(req.TargetEngine)
+	if req.MaxAttempts == 0 {
+		req.MaxAttempts = 3
+	}
+	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
+		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
+		req.MaxTestRepairs < 0 || req.MaxTestRepairs > 2 ||
+		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
+		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
+	}
+	if req.Preflight != nil {
+		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
+		}
+		if !req.Preflight.matchesModels(deps.Translator, deps.TestAuthor) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "model_route_disagrees_with_preflight"})
+		}
+		if !req.Draft {
+			b.ScratchLeaseDigests = scratchLeaseDigests(req.Preflight.SourceScratch, req.Preflight.TargetScratch)
+		}
+	}
+	if native, ok := deps.Scratch.(interface {
+		ProtectsSource(ResourceIdentity, string) bool
+	}); ok {
+		source, ok := deps.Source.(interface {
+			SourceProtection() (ResourceIdentity, string)
+		})
+		if !ok {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "source_protection_unverified"})
+		}
+		resource, address := source.SourceProtection()
+		if !native.ProtectsSource(resource, address) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "source_omitted_from_protection_inventory"})
+		}
+	}
+	if native, ok := deps.Scratch.(*NativeScratch); ok &&
+		(req.Preflight == nil || !native.checkAttestedPair(ScratchPair{req.Preflight.SourceScratch, req.Preflight.TargetScratch})) {
+		return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_verified_run_attestation"})
+	}
+
+	err := runPlan(ctx, &b, deps, controls, req)
+	return finish(ctx, deps.Artifacts, b, err)
+}
+
+func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := &b.Report
+	catalog, err := deps.Source.ReadCatalog(ctx)
+	if err != nil {
+		return dependencyError(ctx, StagePreflight, "catalog_unavailable")
+	}
+	if !validCatalog(catalog, r.SourceEngine) {
+		return &RunError{StagePreflight, "invalid_catalog"}
+	}
+	r.Tables = catalogTableNames(catalog)
+	r.CatalogGaps = slices.Clone(catalog.Gaps)
+	if catalog.Version == CatalogVersion {
+		for _, gap := range assessFacts(catalog) {
+			if !slices.Contains(r.CatalogGaps, gap) {
+				r.CatalogGaps = append(r.CatalogGaps, gap)
+			}
+		}
+	}
+	if len(r.CatalogGaps) != 0 {
+		return &RunError{StagePreflight, "catalog_capability_gap"}
+	}
+	if !typedPairAllowed(catalog, r.TargetEngine) {
+		return &RunError{StagePreflight, "typed_catalog_target_adapter_unavailable"}
+	}
+	if _, err := modelDescription(catalog); err != nil {
+		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
+	}
+	b.Catalog = cloneCatalog(catalog)
+
+	sourceProfile := b.Catalog.Profile
+	sourceProfile.Engine, sourceProfile.Namespace = r.SourceEngine, ""
+	targetProfile := req.TargetProfile
+	if targetProfile.Engine != "" && targetProfile.Engine != r.TargetEngine {
+		return &RunError{StagePreflight, "target_compiler_engine_mismatch"}
+	}
+	if b.Catalog.Version != 0 && targetProfile.Version == "" {
+		return &RunError{StagePreflight, "target_compiler_version_unverified"}
+	}
+	if b.Catalog.Version == CatalogVersion && req.Draft && !SupportedTargetVersion(r.TargetEngine, targetProfile.Version) {
+		return &RunError{StagePreflight, "draft_target_version_unsupported"}
+	}
+	targetProfile.Engine, targetProfile.Namespace = r.TargetEngine, ""
+	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
+	if err != nil {
+		return &RunError{StagePreflight, "source_name_binding_invalid"}
+	}
+	b.TargetNames, err = FreezeNames(b.Catalog, targetProfile, req.TargetOverrides)
+	if err != nil {
+		return &RunError{StagePreflight, "target_name_binding_invalid"}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	// The test author runs first. The initial translator request is built from
+	// the same catalog and its own instructions, independently of the reply.
+	cases, err := proposeTests(ctx, b, deps.TestAuthor, req.MaxTestRepairs)
+	if err != nil {
+		return err
+	}
+	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
+	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
+	if err != nil {
+		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "case_compilation_failed"}
+	}
+	b.Holdouts, err = freezeHoldouts(req.Holdouts, b.Tests, b.Catalog, r.Required)
+	if err != nil {
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "holdout_compilation_failed"}
+	}
+	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...)
+	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
+	if req.Draft {
+		return planDraft(ctx, b, deps)
+	}
+	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests)
+	if err != nil {
+		return err
+	}
+	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
+	r.SourceCoverage = summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)
+	r.Counts = countCases(b.Tests, b.Source, nil, len(r.Excluded))
+
+	var feedback *Correction
+	seen := make(map[string]bool)
+	r.Stop = "budget_exhausted"
+	for range req.MaxAttempts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r.DDLCalls++
+		candidate, err := callModel(ctx, r, deps.Translator, modelRequest(*b, Translator, feedback))
+		if err != nil {
+			r.Attempts = append(r.Attempts, Attempt{Stage: StageProvider, Issue: "translator_failed"})
+			return providerRunError(ctx, Translator, err)
+		}
+		script := candidate.Content
+		digest := sha(script)
+		if len(script) > maxScriptBytes || !utf8.ValidString(script) {
+			r.Attempts = append(r.Attempts, Attempt{ScriptSHA: digest, Stage: StagePolicy, Issue: "script_size_or_encoding"})
+			r.Stop = "script_size_or_encoding"
+			break
+		}
+		if seen[digest] {
+			r.Attempts = append(r.Attempts, Attempt{Script: script, ScriptSHA: digest, Stage: StagePolicy, Issue: "repeated_script"})
+			r.Stop = "repeated_script"
+			break
+		}
+		seen[digest] = true
+
+		attempt, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
+		attempt.Counts = countCases(b.Tests, b.Source, attempt.Cases, len(r.Excluded))
+		r.Attempts = append(r.Attempts, attempt)
+		if err != nil {
+			return err
+		}
+		if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
+			(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
+			i := len(r.Attempts) - 1
+			r.Selected = &i
+			r.Counts = attempt.Counts
+		}
+		if attemptOutcome(*r) == VerifiedForSuite {
+			r.Stop = "suite_matched"
+			break
+		}
+		feedback = correction(attempt, b.Source, b.Tests)
+		if feedback != nil {
+			feedback.Detail = correctionDetail(deps.Scratch, attempt, b.Catalog, b.TargetNames)
+		}
+		if feedback == nil {
+			r.Stop = "no_correctable_evidence"
+			break
+		}
+	}
+	if r.Selected != nil {
+		if err := rehearseSelection(ctx, b, deps.Scratch); err != nil {
+			return err
+		}
+		if err := rehearseHoldouts(ctx, b, deps.Scratch, false); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	latest, err := deps.Source.ReadCatalog(ctx)
+	if err != nil {
+		return dependencyError(ctx, StageReference, "catalog_recheck_failed")
+	}
+	if jsonDigest(latest) != jsonDigest(b.Catalog) {
+		return &RunError{StageReference, "source_catalog_changed"}
+	}
+	r.Outcome = attemptOutcome(*r)
+	if r.Holdout != nil {
+		switch {
+		case r.Holdout.Counts.Different > 0:
+			r.Stop = "holdout_differences"
+		case r.Holdout.Counts.Unverified > 0:
+			r.Stop = "holdout_evidence_incomplete"
+		}
+	}
+	return nil
+}
+
+// A draft runs both model roles and static validation only. It has no
+// selected executable artifact or behavioral score.
+func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := &b.Report
+	r.DDLCalls++
+	candidate, err := callModel(ctx, r, deps.Translator, modelRequest(*b, Translator, nil))
+	if err != nil {
+		return providerRunError(ctx, Translator, err)
+	}
+	script := candidate.Content
+	if len(script) > maxScriptBytes || !utf8.ValidString(script) || strings.TrimSpace(script) == "" {
+		return &RunError{StagePolicy, "script_size_or_encoding"}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	valid, err := deps.Scratch.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(b.Catalog), Names: cloneNames(b.TargetNames), Script: script})
+	if err != nil {
+		return dependencyError(ctx, StagePolicy, "validation_unavailable")
+	}
+	if !valid {
+		r.Attempts = append(r.Attempts, Attempt{Script: script, ScriptSHA: sha(script), Stage: StagePolicy, Issue: "script_refused"})
+		return &RunError{StagePolicy, "script_refused"}
+	}
+	b.DraftScript = script
+	r.Stop, r.Outcome = "rehearsal_not_run", DraftOnly
+	return nil
+}
+
+func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
+	description, _ := modelDescription(b.Catalog)
+	r := ModelRequest{ProtocolVersion: modelProtocolVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
+		TargetEngine: b.Report.TargetEngine}
+	if role == TestAuthor {
+		r.Instructions = fmt.Sprintf(testAuthorInstructions, maxCases, maxSteps, maxProposalBytes>>10)
+		r.RequiredActions = slices.Clone(b.Report.Required)
+		if hasTypedColumns(b.Catalog) {
+			r.Instructions += typedAuthorInstructions
+		}
+	} else {
+		r.Instructions = fmt.Sprintf("%s Stay within %d KiB of SQL and %d lexical tokens.",
+			translatorInstructions, maxScriptBytes>>10, maxDDLTokens)
+		switch r.TargetEngine {
+		case "mssql":
+			r.Instructions += " Quote identifiers with brackets and declare identity as IDENTITY(seed, increment)."
+		case "postgres":
+			r.Instructions += " Double-quote identifiers. Use GENERATED ALWAYS or GENERATED BY DEFAULT AS IDENTITY, with explicit source-equivalent options."
+		case "mysql":
+			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. AUTO_INCREMENT and standalone indexes are outside this DDL subset."
+		}
+		if hasTypedColumns(b.Catalog) {
+			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text, binary and local timestamps use exactly these target declarations respectively: "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE.`
+			case "mysql":
+				r.Instructions += "LONGTEXT CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation + ", LONGBLOB, DATETIME(p)."
+			case "mssql":
+				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p)."
+			}
+		}
+		r.TargetNames = slices.Clone(b.TargetNames.Names)
+		r.TargetProfile = b.TargetNames.Profile
+		r.Correction = feedback
+	}
+	return r
+}
+
+func callModel(ctx context.Context, report *Report, model Model, request ModelRequest) (ModelResponse, error) {
+	response, err := model.Generate(ctx, request)
+	// Hosted clients provide safe fixed fields. Caller-injected clients
+	// contribute only bounded labels, the role and numerical accounting.
+	call := response.Call
+	call.Role = request.Role
+	if !modelIdentifier.MatchString(call.Model) {
+		call.Model = ""
+	}
+	if !modelIdentifier.MatchString(call.ReportedModel) {
+		call.ReportedModel = ""
+	}
+	failure := call.Failure
+	switch call.Finish {
+	case "", "completed", "stop":
+	case "incomplete", "length":
+		if failure == "" {
+			failure = ProviderTruncated
+		}
+	default:
+		call.Finish = ""
+		if failure == "" {
+			failure = ProviderInvalidReply
+		}
+	}
+	var provider *ProviderError
+	switch {
+	case errors.As(err, &provider) && provider != nil:
+		call.Failure = checkedProviderFailure(provider.Kind)
+		err = &ProviderError{Kind: call.Failure, Status: provider.Status}
+	case err != nil:
+		call.Failure = ProviderUnavailable
+	case failure != "":
+		call.Failure = checkedProviderFailure(failure)
+		err = &ProviderError{Kind: call.Failure}
+	}
+	report.ModelCalls = append(report.ModelCalls, call)
+	return response, err
+}
+
+func checkedProviderFailure(failure ProviderFailure) ProviderFailure {
+	switch failure {
+	case ProviderPolicy, ProviderCredential, ProviderRateLimited, ProviderBilling, ProviderUnavailable,
+		ProviderCancelled, ProviderTimeout, ProviderTruncated, ProviderRefused, ProviderInvalidReply:
+		return failure
+	default:
+		return ProviderInvalidReply
+	}
+}
+
+func providerRunError(ctx context.Context, role Role, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var provider *ProviderError
+	if errors.As(err, &provider) && provider != nil {
+		return &RunError{StageProvider, string(role) + "_" + string(provider.Kind)}
+	}
+	return &RunError{StageProvider, string(role) + "_failed"}
+}
+
+func correction(attempt Attempt, refs []ReferenceResult, tests []FrozenCase) *Correction {
+	msg := &Correction{PreviousScript: attempt.Script, Stage: attempt.Stage, Issue: attempt.Issue}
+	switch attempt.Stage {
+	case StagePolicy, StageBuild:
+		return msg
+	case StageStructure, StageBehavior:
+		for i, c := range attempt.Cases {
+			if c.Control || matched(c.Verdict) || c.Verdict == Unverified {
+				continue
+			}
+			msg.CaseID, msg.Step, msg.Verdict = c.ID, c.Step, c.Verdict
+			action := cloneCase(tests[i].Case).Steps[c.Step-1]
+			// Share input details for one step unless it is the only step in
+			// the model-authored suite.
+			if len(tests[i].Case.Steps) > 1 || slices.ContainsFunc(tests, func(t FrozenCase) bool {
+				return !t.Control && t.Case.ID != c.ID
+			}) {
+				msg.Action = &action
+			}
+			msg.Source = feedbackStep(refs[i].First[c.Step-1], action.Table)
+			msg.Target = feedbackStep(c.Target[c.Step-1], action.Table)
+			if raw, _ := json.Marshal([]any{msg.Action, msg.Source, msg.Target}); len(raw) > 4096 {
+				msg.Action = nil
+				msg.Source.Tables, msg.Target.Tables = nil, nil
+			}
+			return msg
+		}
+		if attempt.Stage == StageStructure {
+			return msg
+		}
+	}
+	return nil
+}
+
+func feedbackStep(step StepObservation, table string) *StepObservation {
+	index := slices.IndexFunc(step.Tables, func(s TableSnapshot) bool { return s.Table == table })
+	if index >= 0 {
+		step.Tables = step.Tables[index : index+1]
+	}
+	return cloneStep(step)
+}
+
+func catalogTableNames(catalog Catalog) []string {
+	result := make([]string, 0, len(catalog.Tables))
+	for _, table := range catalog.Tables {
+		result = append(result, table.Name)
+	}
+	return result
+}
+
+func cloneStep(step StepObservation) *StepObservation {
+	raw, _ := json.Marshal(step)
+	var copied StepObservation
+	_ = json.Unmarshal(raw, &copied)
+	return &copied
+}
+
+func matched(v Verdict) bool { return v == MatchedAcceptance || v == MatchedRejection }
+
+// improves enforces monotonic case-level improvement on the same suite.
+// A new lost valid write or new unverified case always disqualifies a retry.
+func improves(best, next Attempt) bool {
+	if len(best.Cases) != len(next.Cases) {
+		return false
+	}
+	moreMatches, fewerLost := false, false
+	for i, prev := range best.Cases {
+		new := next.Cases[i]
+		if prev.ID != new.ID || prev.Digest != new.Digest || prev.Control != new.Control {
+			return false
+		}
+		if matched(prev.Verdict) && !matched(new.Verdict) ||
+			prev.Verdict != LostValidWrite && new.Verdict == LostValidWrite ||
+			prev.Verdict != Unverified && new.Verdict == Unverified {
+			return false
+		}
+		moreMatches = moreMatches || (!matched(prev.Verdict) && matched(new.Verdict))
+		fewerLost = fewerLost || (prev.Verdict == LostValidWrite && new.Verdict != LostValidWrite)
+	}
+	return moreMatches || fewerLost
+}
+
+func attemptOutcome(r Report) Outcome {
+	if r.Selected == nil {
+		if slices.ContainsFunc(r.Attempts, func(a Attempt) bool { return a.Stage == StageStructure }) {
+			return Differences
+		}
+		return Blocked
+	}
+	incomplete := len(r.CoverageGaps) > 0
+	different := false
+	for _, attempt := range []*Attempt{&r.Attempts[*r.Selected], r.Holdout} {
+		if attempt == nil {
+			continue
+		}
+		for _, c := range attempt.Cases {
+			incomplete = incomplete || c.Verdict == Unverified
+			different = different || (!matched(c.Verdict) && c.Verdict != Unverified)
+		}
+	}
+	switch {
+	case different:
+		return Differences
+	case incomplete:
+		return Incomplete
+	default:
+		return VerifiedForSuite
+	}
+}
+
+func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) error {
+	r := &b.Report
+	reference, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Tests)
+	b.ReplaySource, b.ReplayBuild = reference, build
+	if err != nil {
+		return err
+	}
+	if build != b.SourceBuild || jsonDigest(reference) != jsonDigest(b.Source) {
+		return &RunError{StageReplay, "source_observations_changed"}
+	}
+	selected := r.Attempts[*r.Selected]
+	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script)
+	a.Counts = countCases(b.Tests, reference, a.Cases, len(r.Excluded))
+	r.Replay = &a
+	if err != nil {
+		return err
+	}
+	if jsonDigest(a) != jsonDigest(selected) {
+		return &RunError{StageReplay, "target_observations_changed"}
+	}
+	return nil
+}
+
+func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, replay bool) error {
+	if len(b.Holdouts) == 0 {
+		return nil
+	}
+	source, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Holdouts)
+	if err != nil {
+		return err
+	}
+	if build != b.SourceBuild || replay && jsonDigest(source) != jsonDigest(b.HoldoutSource) {
+		return &RunError{StageReplay, "holdout_source_observations_changed"}
+	}
+	selected := b.Report.Attempts[*b.Report.Selected]
+	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script)
+	if err != nil {
+		return err
+	}
+	attempt.Counts = countCases(b.Holdouts, source, attempt.Cases, 0)
+	if attempt.Stage != StageBehavior || attempt.Build != selected.Build || replay && jsonDigest(attempt) != jsonDigest(b.Report.Holdout) {
+		return &RunError{StageReplay, "holdout_target_observations_changed"}
+	}
+	b.HoldoutSource, b.Report.Holdout = source, &attempt
+	return nil
+}
+
+// Replay revalidates the frozen suite and exact selected script and obtains
+// fresh source and target observations. The caller supplies a trusted digest
+// obtained separately from the bundle. Replay has no dependency on a model or
+// a live catalog reader.
+func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest string, deps ReplayDependencies) (Result, error) {
+	b := Bundle{Version: BundleVersion, Report: Report{RunID: runID, Outcome: Blocked}}
+	if !runIDPattern.MatchString(runID) || runID == saved.Report.RunID || deps.Scratch == nil || deps.Artifacts == nil {
+		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_replay_request"})
+	}
+	raw, _ := json.Marshal(saved)
+	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || !supportedBundleVersion(saved.Version) {
+		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_digest_or_version_invalid"})
+	}
+	if !validReplayBundle(saved) || !matchingPriorReplay(saved) {
+		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
+	}
+
+	if saved.ProtectionDigest != "" {
+		protected, ok := deps.Scratch.(interface{ ProtectionDigest() string })
+		if !ok || protected.ProtectionDigest() != saved.ProtectionDigest {
+			return finish(ctx, nil, b, &RunError{StageReplay, "replay_protection_inventory_changed"})
+		}
+	}
+	if saved.RequireAttestedReplay {
+		if deps.Labs == nil || CheckLabPair(deps.Labs.Source, deps.Labs.Target, saved.Report.SourceEngine, saved.Report.TargetEngine) != nil {
+			return finish(ctx, nil, b, &RunError{StageReplay, "scratch_replay_attestation_required"})
+		}
+		fresh := scratchLeaseDigests(deps.Labs.Source, deps.Labs.Target)
+		for _, lease := range fresh {
+			if slices.Contains(saved.ScratchLeaseDigests[:], lease) {
+				return finish(ctx, nil, b, &RunError{StageReplay, "scratch_replay_requires_fresh_leases"})
+			}
+		}
+	}
+
+	if native, ok := deps.Scratch.(*NativeScratch); ok &&
+		(saved.ProtectionDigest == "" || !saved.RequireAttestedReplay || deps.Labs == nil || !native.checkAttestedPair(*deps.Labs)) {
+		return finish(ctx, nil, b, &RunError{StageReplay, "native_replay_requires_verified_run_attestation"})
+	}
+
+	// Detach all mutable data from the caller before invoking any dependency.
+	_ = json.Unmarshal(raw, &b)
+	b.Version = BundleVersion
+	b.ParentDigest = strings.ToLower(trustedDigest)
+	if b.RequireAttestedReplay {
+		b.ScratchLeaseDigests = scratchLeaseDigests(deps.Labs.Source, deps.Labs.Target)
+	}
+	b.ReplaySource, b.ReplayBuild = nil, Build{}
+	b.Report.RunID = runID
+	b.Report.TestCalls, b.Report.DDLCalls, b.Report.ModelCalls = 0, 0, nil
+	b.Report.Stop, b.Report.Replay = "replay", nil
+	b.Report.Outcome = Blocked
+	err := rehearseSelection(ctx, &b, deps.Scratch)
+	if err == nil {
+		err = rehearseHoldouts(ctx, &b, deps.Scratch, true)
+	}
+	if err == nil {
+		b.Report.Outcome = attemptOutcome(b.Report)
+	}
+	return finish(ctx, deps.Artifacts, b, err)
+}
+
+func scratchLeaseDigests(source, target LabIdentity) [2]string {
+	return [2]string{sha(source.Lease), sha(target.Lease)}
+}
+
+func validReplayBundle(b Bundle) bool {
+	r := b.Report
+	if !validCatalog(b.Catalog, r.SourceEngine) || !validScope(r.Required) || r.TargetEngine == "" ||
+		r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
+		return false
+	}
+	selected := r.Attempts[*r.Selected]
+	if b.SourceBuild.Fidelity != FidelityPass || b.SourceBuild.CatalogKey == "" {
+		return false
+	}
+	if r.Outcome != VerifiedForSuite && r.Outcome != Differences && r.Outcome != Incomplete {
+		return false
+	}
+	if selected.Stage != StageBehavior || selected.Build.Fidelity != FidelityPass || selected.Build.CatalogKey == "" ||
+		selected.ScriptSHA != sha(selected.Script) || !utf8.ValidString(selected.Script) || len(b.Source) != len(b.Tests) || len(selected.Cases) != len(b.Tests) {
+		return false
+	}
+	var cases, controls []Case
+	for _, test := range b.Tests {
+		if test.Control {
+			controls = append(controls, test.Case)
+		} else {
+			cases = append(cases, test.Case)
+		}
+	}
+	frozen, _, err := freeze(cases, controls, b.Catalog, r.Required)
+	if err != nil || !validSavedBindings(b) ||
+		compileFrozen(frozen, b.Catalog, b.SourceNames, b.TargetNames, r.Required) != nil ||
+		!validHoldoutEvidence(b, frozen, selected) ||
+		!slices.Equal(untested(r.Required), r.Untested) || !slices.Equal(catalogTableNames(b.Catalog), r.Tables) {
+		return false
+	}
+	for i, test := range b.Tests {
+		if !validSavedEvidence(b.Catalog, test, b.Source[i], selected.Cases[i]) {
+			return false
+		}
+	}
+	return r.Counts == countCases(b.Tests, b.Source, selected.Cases, len(r.Excluded)) && selected.Counts == r.Counts &&
+		slices.Equal(coverage(b.Catalog, r.Required, b.Tests, b.Source), r.CoverageGaps) &&
+		(len(r.SourceCoverage) == 0 || jsonDigest(summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)) == jsonDigest(r.SourceCoverage)) &&
+		attemptOutcome(r) == r.Outcome
+}
+
+func validHoldoutEvidence(b Bundle, frozen []FrozenCase, selected Attempt) bool {
+	r := b.Report
+	if len(b.Holdouts) == 0 {
+		return r.Holdout == nil && len(b.HoldoutSource) == 0 &&
+			suiteDigest(b.Catalog, r.Required, frozen) == r.SuiteSHA && suiteDigest(b.Catalog, r.Required, b.Tests) == r.SuiteSHA
+	}
+	attempt := r.Holdout
+	if attempt == nil || attempt.Script != selected.Script || attempt.ScriptSHA != selected.ScriptSHA ||
+		attempt.Stage != StageBehavior || attempt.Build != selected.Build ||
+		len(attempt.Cases) != len(b.Holdouts) || len(b.HoldoutSource) != len(b.Holdouts) {
+		return false
+	}
+	cases := make([]Case, 0, len(b.Holdouts))
+	for i, test := range b.Holdouts {
+		if !validSavedEvidence(b.Catalog, test, b.HoldoutSource[i], attempt.Cases[i]) {
+			return false
+		}
+		cases = append(cases, test.Case)
+	}
+	holdouts, err := freezeHoldouts(cases, frozen, b.Catalog, r.Required)
+	return err == nil && compileFrozen(holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required) == nil &&
+		suiteDigest(b.Catalog, r.Required, frozen, holdouts...) == r.SuiteSHA &&
+		suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...) == r.SuiteSHA &&
+		attempt.Counts == countCases(b.Holdouts, b.HoldoutSource, attempt.Cases, 0)
+}
+
+func validSavedBindings(b Bundle) bool {
+	if b.SourceNames.Profile.Engine != b.Report.SourceEngine || b.TargetNames.Profile.Engine != b.Report.TargetEngine ||
+		b.SourceNames.Profile.Namespace != "" || b.TargetNames.Profile.Namespace != "" {
+		return false
+	}
+	source, sourceErr := FreezeNames(b.Catalog, b.SourceNames.Profile, nil)
+	target, targetErr := FreezeNames(b.Catalog, b.TargetNames.Profile, b.TargetNames.Names)
+	return sourceErr == nil && targetErr == nil && jsonDigest(source) == jsonDigest(b.SourceNames) &&
+		jsonDigest(target) == jsonDigest(b.TargetNames)
+}
+
+func countCases(tests []FrozenCase, source []ReferenceResult, results []CaseResult, excluded int) CaseCounts {
+	counts := CaseCounts{Excluded: excluded, Proposed: excluded}
+	for i, test := range tests {
+		if test.Control {
+			continue
+		}
+		counts.Proposed++
+		counts.Eligible++
+		if i < len(source) && source[i].Issue == "" && len(source[i].First) > 0 {
+			counts.VerifiedSource++
+		}
+		if i >= len(results) || results[i].Verdict == Unverified {
+			counts.Unverified++
+		} else {
+			counts.Scored++
+			if matched(results[i].Verdict) {
+				counts.Matched++
+			} else {
+				counts.Different++
+			}
+		}
+	}
+	return counts
+}
+
+func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult, target CaseResult) bool {
+	if test.Case.ID != source.ID || test.Case.ID != target.ID ||
+		test.Digest != source.Digest || test.Digest != target.Digest || test.Control != target.Control ||
+		!canonicalEvidencePrefix(catalog, test.Case, source.First) ||
+		!canonicalEvidencePrefix(catalog, test.Case, source.Second) ||
+		!canonicalEvidencePrefix(catalog, test.Case, target.Target) {
+		return false
+	}
+	issue := referenceIssue(test.Case, source.First, source.Second, "", "")
+	if source.Issue == "source_observation_incomplete" {
+		// A missing/invalid step or a disagreeing fresh setup can leave only
+		// a canonical prefix. Replay must reproduce the exact saved outcome.
+		return target.Verdict == Unverified && target.Issue == source.Issue && target.Step == 0
+	}
+	if issue != source.Issue {
+		return false
+	}
+	if issue != "" {
+		return target.Verdict == Unverified && target.Issue == issue && target.Step == 0
+	}
+	if target.Verdict == Unverified && target.Step == 0 {
+		return knownObservationIssue(target.Issue)
+	}
+	if len(target.Target) == 0 {
+		return false
+	}
+	verdict, step := compareCase(source.First, target.Target)
+	issue = ""
+	if verdict == Unverified {
+		issue = "unclassified_observable_effect"
+	}
+	return target.Verdict == verdict && target.Step == step && target.Issue == issue
+}
+
+func canonicalEvidencePrefix(catalog Catalog, c Case, steps []StepObservation) bool {
+	if len(steps) == 0 {
+		return true
+	}
+	if len(steps) > len(c.Steps) {
+		return false
+	}
+	c.Steps = c.Steps[:len(steps)]
+	normalized, issue := normalizeObservation(catalog, c, steps)
+	return issue == "" && jsonDigest(normalized) == jsonDigest(steps)
+}
+
+func knownObservationIssue(issue string) bool {
+	switch issue {
+	case "missing_or_extra_steps", "missing_step_or_affected_count", "write_effect_unconfirmed", "rejection_unconfirmed",
+		"unknown_step_outcome", "table_observation_incomplete", "inserted_row_unconfirmed", "missing_final_step",
+		"prefix_observations_disagree":
+		return true
+	default:
+		return false
+	}
+}
+
+func dependencyError(ctx context.Context, stage Stage, code string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return &RunError{stage, code}
+}
+
+func finish(ctx context.Context, artifacts ArtifactStore, b Bundle, err error) (Result, error) {
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		b.Report.Outcome = Blocked
+		var runErr *RunError
+		switch {
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			b.Report.Outcome, b.Report.Stop = Cancelled, "context_cancelled"
+		case errors.As(err, &runErr):
+			b.Report.Stop = runErr.Code
+		}
+	}
+	raw, _ := json.Marshal(b)
+	if artifacts != nil {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if artifacts.Save(saveCtx, b.Report.RunID, string(raw)) != nil {
+			b.Report.Outcome, b.Report.Stop = Blocked, "artifact_save_failed"
+			return Result{Bundle: b}, errors.Join(err, &RunError{StageArtifact, "artifact_save_failed"})
+		}
+	}
+	return Result{Bundle: b, Digest: sha(string(raw))}, err
+}

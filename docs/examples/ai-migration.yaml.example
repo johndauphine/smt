@@ -1,0 +1,19 @@
+source:
+  type: mssql
+  host: source.example.invalid
+  port: 1433
+  database: sourcecatalog
+  schema: dbo
+  user: metadatalogin
+  password: "${env:SMT_SOURCE_SCHEMA_PASSWORD}"
+target: {type: postgres, schema: public}
+migration:
+  include_tables: [route, stop]
+ai_migration:
+  provider: local-migration
+  target_version: "16.5"
+  required_operations: [insert]
+  # max_test_repairs: 1  # Optional extra author calls before freezing the suite.
+  max_attempts: 3
+  max_output_tokens: 8192
+  scratch: {source: mssql-lab, target: postgres-lab}

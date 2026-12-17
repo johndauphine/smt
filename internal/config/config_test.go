@@ -767,7 +767,7 @@ target:
 		t.Fatalf("LoadBytes failed: %v", err)
 	}
 
-	if cfg.SchemaGeneration.Mode != "deterministic" {
+	if cfg.SchemaGeneration.Mode != "" {
 		t.Fatalf("SchemaGeneration.Mode = %q", cfg.SchemaGeneration.Mode)
 	}
 	if cfg.SchemaGeneration.UnknownTypePolicy != "fail" {
@@ -805,7 +805,7 @@ schema_generation:
 	if err == nil {
 		t.Fatal("expected schema_generation.mode: ai to be rejected")
 	}
-	if !strings.Contains(err.Error(), "schema_generation.mode must be 'deterministic'") {
+	if !strings.Contains(err.Error(), "schema_generation.mode ai requires ai_migration") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

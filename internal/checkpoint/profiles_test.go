@@ -454,3 +454,35 @@ func TestDatabasePath(t *testing.T) {
 		t.Errorf("database file not created at %s", dbPath)
 	}
 }
+
+func TestReadStoredProfileLeavesHistoryAndMissingDirectoriesAlone(t *testing.T) {
+	defer setupTestMasterKey(t)()
+	base := t.TempDir()
+	missing := filepath.Join(base, "absent")
+	if _, err := ReadStoredProfile(missing, "fixture"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected error for missing profile store: %v", err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("read-only lookup created a state directory")
+	}
+	dir := filepath.Join(base, "profiles")
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SaveProfile("fixture", "test", []byte("configuration")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO runs (id, kind, started_at, source_schema, target_schema) VALUES ('stale', 'apply', '2001-01-01 00:00:00', '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	content, err := ReadStoredProfile(dir, "fixture")
+	if err != nil || string(content) != "configuration" {
+		t.Fatalf("read-only lookup failed: %q / %v", content, err)
+	}
+	var status string
+	if err := s.db.QueryRow(`SELECT status FROM runs WHERE id='stale'`).Scan(&status); err != nil || status != "running" {
+		t.Fatalf("profile lookup reconciled history: %q / %v", status, err)
+	}
+}

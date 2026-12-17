@@ -1,0 +1,778 @@
+package migration
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// StatementSpan is a half-open byte interval in the original SQL string.
+// Neither parsing nor rehearsal regenerates candidate bytes.
+type StatementSpan struct {
+	Start, End int
+}
+
+type ddlToken struct {
+	text       string
+	start, end int
+	kind       byte
+}
+
+const (
+	sqlWord      = 'w'
+	sqlName      = 'i'
+	sqlNumber    = 'n'
+	sqlMark      = 'p'
+	maxDDLTokens = 20000
+	maxDDLDepth  = 12
+)
+
+func lexScratchDDL(engine, sql string) ([]ddlToken, error) {
+	if len(sql) == 0 || len(sql) > maxScriptBytes || !utf8.ValidString(sql) {
+		return nil, fmt.Errorf("candidate size or encoding is outside the supported subset")
+	}
+	var out []ddlToken
+	for i := 0; i < len(sql); {
+		start := i
+		ch := sql[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			i++
+			continue
+		}
+		if len(out) == maxDDLTokens {
+			return nil, fmt.Errorf("candidate token limit exceeded")
+		}
+		token := ddlToken{start: start}
+		switch {
+		case ddlLetter(ch):
+			i++
+			for i < len(sql) && (ddlLetter(sql[i]) || ddlDigit(sql[i])) {
+				i++
+			}
+			token.kind, token.text = sqlWord, sql[start:i]
+		case ddlDigit(ch) || ch == '-' && i+1 < len(sql) && ddlDigit(sql[i+1]):
+			i++
+			for i < len(sql) && (ddlDigit(sql[i]) || sql[i] == '.') {
+				i++
+			}
+			if !validNumber(sql[start:i]) {
+				return nil, fmt.Errorf("invalid numeric literal at byte %d", start)
+			}
+			token.kind, token.text = sqlNumber, sql[start:i]
+		case ch == '"' && engine != "mysql", ch == '[' && engine == "mssql", ch == 96 && engine == "mysql":
+			closeQuote := ch
+			if ch == '[' {
+				closeQuote = ']'
+			}
+			var ident strings.Builder
+			i++
+			for {
+				if i >= len(sql) || sql[i] < ' ' || sql[i] == 127 || ident.Len() > 512 {
+					return nil, fmt.Errorf("invalid quoted identifier at byte %d", start)
+				}
+				c := sql[i]
+				i++
+				if c == closeQuote {
+					if i >= len(sql) || sql[i] != closeQuote {
+						break
+					}
+					i++
+				}
+				ident.WriteByte(c)
+			}
+			if ident.Len() == 0 {
+				return nil, fmt.Errorf("empty quoted identifier at byte %d", start)
+			}
+			token.kind, token.text = sqlName, ident.String()
+		case strings.ContainsRune("(),;=<>.", rune(ch)):
+			i++
+			if i < len(sql) && ((ch == '<' || ch == '>') && sql[i] == '=' || ch == '<' && sql[i] == '>') {
+				i++
+			}
+			token.kind, token.text = sqlMark, sql[start:i]
+		default:
+			return nil, fmt.Errorf("token outside the DDL subset at byte %d", start)
+		}
+		token.end = i
+		out = append(out, token)
+	}
+	return out, nil
+}
+
+func ddlLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' }
+func ddlDigit(b byte) bool  { return b >= '0' && b <= '9' }
+
+type parsedDDL struct {
+	spans    []StatementSpan
+	tables   map[string]*ddlTable
+	createAt map[int]string // statement index -> physical table created
+	order    []string       // dependencies first, for cleanup in reverse
+}
+
+type ddlTable struct {
+	columns      map[string]bool
+	objects      map[string]bool
+	dependencies []string
+}
+
+type scratchParser struct {
+	tokens  []ddlToken
+	i       int
+	engine  string
+	catalog Catalog
+	names   NameMap
+	result  parsedDDL
+}
+
+// ParseScratchDDL recognizes the complete positive DDL subset. A caller
+// cannot select individual spans or skip surrounding text for validation.
+func ParseScratchDDL(req ValidationRequest) ([]StatementSpan, error) {
+	parsed, err := parseScratchDDL(req)
+	return parsed.spans, err
+}
+
+func parseScratchDDL(req ValidationRequest) (parsedDDL, error) {
+	profile := req.Names.Profile
+	if !validCatalog(req.Catalog, req.Catalog.Engine) || profile.Namespace != "" || dialectFor(profile.Engine) == nil ||
+		!typedPairAllowed(req.Catalog, profile.Engine) {
+		return parsedDDL{}, fmt.Errorf("invalid catalog or unqualified name map")
+	}
+	expected, err := FreezeNames(req.Catalog, profile, req.Names.Names)
+	if err != nil || jsonDigest(expected) != jsonDigest(req.Names) {
+		return parsedDDL{}, fmt.Errorf("invalid frozen physical bindings")
+	}
+	tokens, err := lexScratchDDL(profile.Engine, req.Script)
+	if err != nil {
+		return parsedDDL{}, err
+	}
+	p := scratchParser{tokens: tokens, engine: profile.Engine, catalog: req.Catalog, names: req.Names,
+		result: parsedDDL{tables: make(map[string]*ddlTable), createAt: make(map[int]string)}}
+	for p.i < len(tokens) {
+		start := tokens[p.i].start
+		if len(p.result.spans) >= 1024 {
+			return parsedDDL{}, fmt.Errorf("candidate statement limit exceeded")
+		}
+		if err := p.statement(); err != nil {
+			return parsedDDL{}, err
+		}
+		if !p.take(";") && p.i < len(tokens) {
+			return parsedDDL{}, p.invalid("expected statement terminator")
+		}
+		p.result.spans = append(p.result.spans, StatementSpan{start, tokens[p.i-1].end})
+	}
+	if len(p.result.tables) != len(req.Catalog.Tables) {
+		return parsedDDL{}, fmt.Errorf("candidate is missing required tables")
+	}
+	var tableNames []string
+	typedPostgres := profile.Engine == "postgres" && hasTypedColumns(req.Catalog)
+	for _, table := range req.Catalog.Tables {
+		name, _ := req.Names.lookup("table", table.Name, table.Name)
+		if typedPostgres && slices.Contains(postgresTypeNames, name) {
+			return parsedDDL{}, fmt.Errorf("candidate table name can shadow an allowlisted type")
+		}
+		tableNames = append(tableNames, name)
+		created := p.result.tables[name]
+		if created == nil || len(created.columns) != len(table.Columns) {
+			return parsedDDL{}, fmt.Errorf("candidate is missing required columns")
+		}
+	}
+	order, err := dependencyOrder(tableNames, func(name string) []string { return p.result.tables[name].dependencies })
+	if err != nil {
+		return parsedDDL{}, err
+	}
+	p.result.order = order
+	return p.result, nil
+}
+
+func dependencyOrder(names []string, dependencies func(string) []string) ([]string, error) {
+	remaining := slices.Clone(names)
+	order := make([]string, 0, len(names))
+	for len(remaining) > 0 {
+		next := slices.IndexFunc(remaining, func(n string) bool {
+			return !slices.ContainsFunc(dependencies(n), func(dep string) bool {
+				return n != dep && !slices.Contains(order, dep)
+			})
+		})
+		if next < 0 {
+			return nil, fmt.Errorf("cyclic or missing foreign dependency")
+		}
+		order = append(order, remaining[next])
+		remaining = slices.Delete(remaining, next, next+1)
+	}
+	return order, nil
+}
+
+// Only parser-owned descriptions and positions, never a driver message or
+// arbitrary identifier, can be used as a model diagnostic.
+type syntaxFinding struct {
+	statement, offset int
+	reason            string
+}
+
+func (s *syntaxFinding) Error() string {
+	return fmt.Sprintf("statement %d, %s at byte %d", s.statement, s.reason, s.offset)
+}
+
+func (p *scratchParser) invalid(reason string) error {
+	at := 0
+	if p.i < len(p.tokens) {
+		at = p.tokens[p.i].start
+	} else if len(p.tokens) > 0 {
+		at = p.tokens[len(p.tokens)-1].end
+	}
+	return &syntaxFinding{len(p.result.spans) + 1, at, reason}
+}
+
+func (p *scratchParser) take(word string) bool {
+	if p.i < len(p.tokens) {
+		t := p.tokens[p.i]
+		if (t.kind == sqlWord || t.kind == sqlMark) && strings.EqualFold(t.text, word) {
+			p.i++
+			return true
+		}
+	}
+	return false
+}
+
+func (p *scratchParser) expect(words ...string) error {
+	for _, word := range words {
+		if !p.take(word) {
+			return p.invalid("expected " + word)
+		}
+	}
+	return nil
+}
+
+func (p *scratchParser) identifier() (string, error) {
+	if p.i == len(p.tokens) || (p.tokens[p.i].kind != sqlWord && p.tokens[p.i].kind != sqlName) {
+		return "", p.invalid("expected a local identifier")
+	}
+	t := p.tokens[p.i]
+	p.i++
+	if t.kind == sqlWord && p.engine == "postgres" {
+		return strings.ToLower(t.text), nil
+	}
+	return t.text, nil
+}
+
+func (p *scratchParser) number(integer bool) (string, error) {
+	if p.i == len(p.tokens) || p.tokens[p.i].kind != sqlNumber || (integer && !validInteger(p.tokens[p.i].text)) {
+		return "", p.invalid("expected a bounded numeric literal")
+	}
+	t := p.tokens[p.i].text
+	p.i++
+	return t, nil
+}
+
+func (p *scratchParser) tableName() (physical, logical string, err error) {
+	physical, err = p.identifier()
+	if err != nil {
+		return "", "", err
+	}
+	for _, n := range p.names.Names {
+		if n.Kind == "table" && n.Physical == physical {
+			return physical, n.Logical, nil
+		}
+	}
+	return "", "", p.invalid("table is outside the frozen name map")
+}
+
+func (p *scratchParser) bound(kind, table string) (string, error) {
+	name, err := p.identifier()
+	if err != nil {
+		return "", err
+	}
+	for _, n := range p.names.Names {
+		if n.Kind == kind && n.Table == table && n.Physical == name {
+			return name, nil
+		}
+	}
+	return "", &syntaxFinding{len(p.result.spans) + 1, p.tokens[p.i-1].start, kind + " is outside the frozen physical name map"}
+}
+
+func (p *scratchParser) statement() error {
+	switch {
+	case p.take("CREATE"):
+		if p.take("TABLE") {
+			return p.createTable()
+		}
+		p.take("UNIQUE")
+		p.sqlServerKeyStorage()
+		if err := p.expect("INDEX"); err != nil {
+			return p.invalid("only CREATE TABLE or scoped CREATE INDEX is supported")
+		}
+		return p.index()
+	case p.take("ALTER"):
+		if err := p.expect("TABLE"); err != nil {
+			return err
+		}
+		physical, logical, err := p.tableName()
+		if err != nil {
+			return err
+		}
+		t := p.result.tables[physical]
+		if t == nil {
+			return p.invalid("constraint owner has not been created")
+		}
+		if err := p.expect("ADD", "CONSTRAINT"); err != nil {
+			return err
+		}
+		return p.constraint(t, logical)
+	default:
+		return p.invalid("statement outside the DDL subset")
+	}
+}
+
+func (p *scratchParser) createTable() error {
+	physical, logical, err := p.tableName()
+	if err != nil {
+		return err
+	}
+	if p.result.tables[physical] != nil {
+		return p.invalid("duplicate table")
+	}
+	t := &ddlTable{columns: make(map[string]bool), objects: make(map[string]bool)}
+	p.result.tables[physical] = t
+	p.result.createAt[len(p.result.spans)] = physical
+	if err := p.expect("("); err != nil {
+		return err
+	}
+	for {
+		if p.take("CONSTRAINT") {
+			err = p.constraint(t, logical)
+		} else {
+			err = p.column(t, logical)
+		}
+		if err != nil {
+			return err
+		}
+		if !p.take(",") {
+			break
+		}
+	}
+	return p.expect(")")
+}
+
+func (p *scratchParser) column(t *ddlTable, table string) error {
+	name, err := p.bound("column", table)
+	if err != nil {
+		return err
+	}
+	if t.columns[name] {
+		return p.invalid("duplicate column")
+	}
+	t.columns[name] = true
+	kind, err := p.columnType()
+	if err != nil {
+		return err
+	}
+	logical := ""
+	for _, b := range p.names.Names {
+		if b.Kind == "column" && b.Table == table && b.Physical == name {
+			logical = b.Logical
+			break
+		}
+	}
+	facts, _ := p.catalog.table(table)
+	col, _ := columnFact(facts, logical)
+	shape, typed := columnTypedShape(p.catalog.Engine, col)
+	if typed && kind != string(shape.kind) || !typed && !numericType(kind) {
+		return p.invalid("candidate column domain differs from the frozen action domain")
+	}
+	seen := make(map[string]bool)
+	identityAllowed := kind == "bigint" || kind == "int" || kind == "integer" || kind == "smallint"
+	for {
+		var clause string
+		switch {
+		case p.take("NOT"):
+			clause, err = "null", p.expect("NULL")
+		case p.take("NULL"):
+			clause = "null"
+		case p.take("DEFAULT"):
+			if typed {
+				return p.invalid("typed defaults require a separate expression adapter")
+			}
+			clause = "default"
+			_, err = p.numericOperand(0)
+		case p.engine == "mssql" && p.take("IDENTITY"):
+			clause = "identity"
+			if err = p.expect("("); err == nil {
+				_, err = p.number(true)
+			}
+			if err == nil {
+				err = p.expect(",")
+			}
+			if err == nil {
+				err = p.nonzeroNumber()
+			}
+			if err == nil {
+				err = p.expect(")")
+			}
+		case p.engine == "postgres" && p.take("GENERATED"):
+			clause, err = "identity", p.pgIdentity()
+		case p.engine == "mysql" && p.take("AUTO_INCREMENT"):
+			clause, err = "identity", p.invalid("MySQL identity needs a separately verified declared seed and session increment")
+		default:
+			if seen["identity"] && (seen["default"] || !identityAllowed) {
+				return p.invalid("incompatible identity declaration")
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if seen[clause] {
+			return p.invalid("duplicate column clause")
+		}
+		seen[clause] = true
+	}
+}
+
+func (p *scratchParser) columnType() (string, error) {
+	if p.i == len(p.tokens) || p.tokens[p.i].kind != sqlWord {
+		return "", p.invalid("expected an allowlisted column type")
+	}
+	kind := strings.ToLower(p.tokens[p.i].text)
+	p.i++
+	switch kind {
+	case "smallint", "int", "integer", "bigint":
+	case "tinyint", "mediumint":
+		if p.engine == "postgres" || kind == "mediumint" && p.engine == "mssql" {
+			return "", p.invalid("numeric type is unsupported for this engine")
+		}
+	case "numeric", "decimal":
+		if err := p.expect("("); err != nil {
+			return "", err
+		}
+		prec, err := p.number(true)
+		if err != nil {
+			return "", err
+		}
+		if err := p.expect(","); err != nil {
+			return "", err
+		}
+		scale, err := p.number(true)
+		if err != nil {
+			return "", err
+		}
+		n, ne := strconv.Atoi(prec)
+		s, se := strconv.Atoi(scale)
+		if ne != nil || se != nil || n < 1 || n > 38 || s < 0 || s > n || p.engine == "mysql" && s > 30 {
+			return "", p.invalid("precision or scale is outside the shared numeric subset")
+		}
+		if err := p.expect(")"); err != nil {
+			return "", err
+		}
+	case "nvarchar", "varbinary":
+		if p.engine != "mssql" {
+			return "", p.invalid("expected SQL Server large-value column")
+		}
+		if err := p.expect("(", "MAX", ")"); err != nil {
+			return "", err
+		}
+		if kind == "varbinary" {
+			return string(Bytes), nil
+		}
+		return string(Text), p.expect("COLLATE", sqlServerTextCollation)
+	case "longtext", "longblob":
+		if p.engine != "mysql" {
+			return "", p.invalid("expected MySQL large-value column")
+		}
+		if kind == "longblob" {
+			return string(Bytes), nil
+		}
+		return string(Text), p.expect("CHARACTER", "SET", "utf8mb4", "COLLATE", mysqlTextCollation)
+	case "datetime", "datetime2":
+		if kind == "datetime" && p.engine != "mysql" || kind == "datetime2" && p.engine != "mssql" {
+			return "", p.invalid("unsupported local timestamp declaration")
+		}
+		if p.i == len(p.tokens) || p.tokens[p.i].text != "(" {
+			return "", p.invalid("explicit fractional precision required")
+		}
+		return string(LocalTimestamp), p.optionalTypeLength(0, 6)
+	case "text", "varchar", "character":
+		if p.engine != "postgres" || kind != "text" && p.catalog.Engine != "postgres" {
+			return "", p.invalid("typed text requires the PostgreSQL adapter")
+		}
+		if kind == "character" {
+			if err := p.expect("VARYING"); err != nil {
+				return "", err
+			}
+		}
+		if kind != "text" {
+			if err := p.optionalTypeLength(1, maxTypedValueBytes); err != nil {
+				return "", err
+			}
+		}
+		if err := p.expect("COLLATE", "pg_catalog", "."); err != nil {
+			return "", err
+		}
+		collation, err := p.identifier()
+		if err != nil || collation != "C" {
+			return "", p.invalid("text requires the pinned pg_catalog C collation")
+		}
+		return string(Text), nil
+	case "date":
+		return string(Date), nil
+	case "bytea", "time", "timestamp":
+		if p.engine != "postgres" {
+			return "", p.invalid("typed binary or temporal column requires the PostgreSQL adapter")
+		}
+		switch kind {
+		case "bytea":
+			return string(Bytes), nil
+		}
+		if err := p.optionalTypeLength(0, 6); err != nil {
+			return "", err
+		}
+		if p.take("WITHOUT") {
+			if err := p.expect("TIME", "ZONE"); err != nil {
+				return "", err
+			}
+		}
+		if kind == "time" {
+			return string(Time), nil
+		}
+		return string(LocalTimestamp), nil
+	default:
+		return "", p.invalid("unrecognized column type")
+	}
+	if p.engine == "mysql" {
+		p.take("UNSIGNED")
+	}
+	return kind, nil
+}
+
+func (p *scratchParser) nonzeroNumber() error {
+	n, err := p.number(true)
+	if err == nil && canonicalNumber(n) == "0" {
+		return p.invalid("identity increment must be nonzero")
+	}
+	return err
+}
+
+func (p *scratchParser) pgIdentity() error {
+	if !p.take("ALWAYS") {
+		if err := p.expect("BY", "DEFAULT"); err != nil {
+			return err
+		}
+	}
+	if err := p.expect("AS", "IDENTITY"); err != nil || !p.take("(") {
+		return err
+	}
+	seen := make(map[string]bool)
+	for !p.take(")") {
+		var key string
+		var err error
+		switch {
+		case p.take("START"):
+			key, err = "start", p.expect("WITH")
+		case p.take("INCREMENT"):
+			key = "increment"
+			p.take("BY")
+		case p.take("MINVALUE"):
+			key = "min"
+		case p.take("MAXVALUE"):
+			key = "max"
+		case p.take("CACHE"):
+			key = "cache"
+		default:
+			return p.invalid("unsupported identity option")
+		}
+		if err != nil || seen[key] {
+			return p.invalid("invalid or repeated identity option")
+		}
+		seen[key] = true
+		if key == "increment" {
+			err = p.nonzeroNumber()
+		} else {
+			_, err = p.number(true)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *scratchParser) numericOperand(depth int) (string, error) {
+	if depth >= maxDDLDepth {
+		return "", p.invalid("expression depth exceeded")
+	}
+	if p.take("(") {
+		value, err := p.numericOperand(depth + 1)
+		if err != nil {
+			return "", err
+		}
+		return value, p.expect(")")
+	}
+	if p.take("NULL") {
+		return "null", nil
+	}
+	n, err := p.number(false)
+	return canonicalNumber(n), err
+}
+
+func (p *scratchParser) constraint(t *ddlTable, table string) error {
+	name, err := p.bound("constraint", table)
+	if err != nil {
+		return err
+	}
+	if t.objects[name] {
+		return p.invalid("duplicate constraint")
+	}
+	t.objects[name] = true
+	switch {
+	case p.take("PRIMARY"):
+		if err := p.expect("KEY"); err != nil {
+			return err
+		}
+		p.sqlServerKeyStorage()
+		_, err = p.columnList(table, p.engine != "postgres")
+	case p.take("UNIQUE"):
+		p.sqlServerKeyStorage()
+		_, err = p.columnList(table, p.engine != "postgres")
+	case p.take("FOREIGN"):
+		err = p.foreign(t, table)
+	case p.take("CHECK"):
+		if err = p.expect("("); err == nil {
+			var columns []string
+			for _, binding := range p.names.Names {
+				if binding.Kind == "column" && binding.Table == table {
+					columns = append(columns, binding.Physical)
+				}
+			}
+			_, err = p.readCheckTerms(columns, 0)
+		}
+		if err == nil {
+			err = p.expect(")")
+		}
+	default:
+		err = p.invalid("unsupported constraint")
+	}
+	return err
+}
+
+func (p *scratchParser) foreign(t *ddlTable, table string) error {
+	if err := p.expect("KEY"); err != nil {
+		return err
+	}
+	left, err := p.columnList(table, false)
+	if err != nil {
+		return err
+	}
+	if err := p.expect("REFERENCES"); err != nil {
+		return err
+	}
+	physical, logical, err := p.tableName()
+	if err != nil || p.result.tables[physical] == nil {
+		return p.invalid("referenced table has not been created")
+	}
+	right, err := p.columnList(logical, false)
+	if err != nil || left != right {
+		return p.invalid("foreign key arity is invalid")
+	}
+	t.dependencies = append(t.dependencies, physical)
+	seen := make(map[string]bool)
+	for p.take("ON") {
+		action := "update"
+		if p.take("DELETE") {
+			action = "delete"
+		} else if err := p.expect("UPDATE"); err != nil {
+			return err
+		}
+		if seen[action] {
+			return p.invalid("repeated referential action")
+		}
+		seen[action] = true
+		switch {
+		case p.take("CASCADE"):
+		case p.take("RESTRICT") && p.engine != "mssql":
+		case p.take("NO"):
+			err = p.expect("ACTION")
+		case p.take("SET"):
+			if !p.take("NULL") {
+				if p.engine == "mysql" {
+					return p.invalid("unsupported MySQL referential action")
+				}
+				err = p.expect("DEFAULT")
+			}
+		default:
+			err = p.invalid("unsupported referential action")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *scratchParser) columnList(table string, directions bool) (int, error) {
+	if err := p.expect("("); err != nil {
+		return 0, err
+	}
+	seen := make(map[string]bool)
+	for {
+		col, err := p.bound("column", table)
+		if err != nil || seen[col] {
+			return 0, p.invalid("duplicate or unbound key column")
+		}
+		seen[col] = true
+		if directions && !p.take("ASC") {
+			p.take("DESC")
+		}
+		if !p.take(",") {
+			break
+		}
+	}
+	return len(seen), p.expect(")")
+}
+
+func (p *scratchParser) sqlServerKeyStorage() {
+	if p.engine == "mssql" && !p.take("CLUSTERED") {
+		p.take("NONCLUSTERED")
+	}
+}
+
+func (p *scratchParser) index() error {
+	name, err := p.identifier()
+	if err != nil {
+		return err
+	}
+	if err := p.expect("ON"); err != nil {
+		return err
+	}
+	physical, logical, err := p.tableName()
+	if err != nil {
+		return err
+	}
+	t := p.result.tables[physical]
+	if t == nil || t.objects[name] {
+		return p.invalid("duplicate index or uncreated table")
+	}
+	if !slices.ContainsFunc(p.names.Names, func(n NameBinding) bool {
+		return n.Kind == "index" && n.Table == logical && n.Physical == name
+	}) {
+		return p.invalid("index is outside the frozen name map")
+	}
+	t.objects[name] = true
+	_, err = p.columnList(logical, true)
+	return err
+}
+
+func (p *scratchParser) optionalTypeLength(minimum, maximum int) error {
+	if !p.take("(") {
+		return nil
+	}
+	value, err := p.number(true)
+	if err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < minimum || n > maximum {
+		return p.invalid("column length or precision is outside the typed subset")
+	}
+	return p.expect(")")
+}

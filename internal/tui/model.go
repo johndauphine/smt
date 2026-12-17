@@ -21,7 +21,6 @@ import (
 	"github.com/johndauphine/smt/internal/logging"
 	"github.com/johndauphine/smt/internal/orchestrator"
 	"github.com/johndauphine/smt/internal/version"
-	"gopkg.in/yaml.v3"
 )
 
 // maxContentLines limits output retained in memory to prevent unbounded growth
@@ -930,6 +929,9 @@ func (m Model) runSMTCommandCmd(commandName string, parts []string) tea.Cmd {
 			p.Send(OutputMsg(fmt.Sprintf("Running smt %s\n", strings.Join(args, " "))))
 
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			if commandName == "create" {
+				cmd.Env = append(os.Environ(), "SMT_CREATE_FROM_TUI=1")
+			}
 			r, w, pipeErr := os.Pipe()
 			if pipeErr != nil {
 				p.Send(MigrationDoneMsg{Status: "failed", Message: fmt.Sprintf("Error creating pipe: %v", pipeErr)})
@@ -1055,7 +1057,7 @@ func (m Model) profileSaveCmd(name, configFile string) tea.Cmd {
 				}
 			}()
 
-			cfg, err := config.Load(configFile)
+			cfg, payload, err := config.ReadProfileInput(configFile)
 			if err != nil {
 				p.Send(OutputMsg(fmt.Sprintf("Error loading config: %v\n", err)))
 				return
@@ -1067,11 +1069,6 @@ func (m Model) profileSaveCmd(name, configFile string) tea.Cmd {
 					base := filepath.Base(configFile)
 					name = strings.TrimSuffix(base, filepath.Ext(base))
 				}
-			}
-			payload, err := yaml.Marshal(cfg)
-			if err != nil {
-				p.Send(OutputMsg(fmt.Sprintf("Error encoding config: %v\n", err)))
-				return
 			}
 
 			dataDir, err := config.DefaultDataDir()
