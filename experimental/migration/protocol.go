@@ -1,0 +1,374 @@
+package migration
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxProposalBytes = 64 << 10
+	maxScriptBytes   = 256 << 10
+	maxCases         = 40
+	maxSteps         = 6
+	maxNumberBytes   = 128
+)
+
+var (
+	runIDPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+	caseIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	numberPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+)
+
+func validNumber(s string) bool {
+	return len(s) <= maxNumberBytes && numberPattern.MatchString(s)
+}
+
+func sha(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(sum[:])
+}
+
+func jsonDigest(value any) string {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(err) // this package hashes only its concrete JSON value types
+	}
+	return sha(string(data))
+}
+
+func cloneCatalog(catalog Catalog) Catalog {
+	catalog.Tables = slices.Clone(catalog.Tables)
+	for i := range catalog.Tables {
+		table := &catalog.Tables[i]
+		table.Columns = slices.Clone(table.Columns)
+		table.Constraints = slices.Clone(table.Constraints)
+	}
+	return catalog
+}
+
+func (c Catalog) table(name string) (Table, bool) {
+	for _, table := range c.Tables {
+		if table.Name == name {
+			return table, true
+		}
+	}
+	return Table{}, false
+}
+
+func validCatalog(c Catalog, engine string) bool {
+	if c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
+		return false
+	}
+	tables := make(map[string]bool, len(c.Tables))
+	for _, table := range c.Tables {
+		if !validText(table.Name) || tables[table.Name] || !validNames(table.Columns) || len(table.Columns) == 0 || !validNames(table.Constraints) {
+			return false
+		}
+		tables[table.Name] = true
+	}
+	return true
+}
+
+func validText(s string) bool {
+	return s != "" && utf8.ValidString(s)
+}
+
+func validNames(values []string) bool {
+	seen := make(map[string]bool, len(values))
+	for _, name := range values {
+		if !validText(name) || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
+
+func cloneCase(c Case) Case {
+	c.Steps = slices.Clone(c.Steps)
+	for i := range c.Steps {
+		c.Steps[i].Values = maps.Clone(c.Steps[i].Values)
+		c.Steps[i].Where = maps.Clone(c.Steps[i].Where)
+	}
+	return c
+}
+
+func operationKnown(op Operation) bool { return op == Insert || op == Update || op == Delete }
+
+func validScope(ops []Operation) bool {
+	if len(ops) == 0 {
+		return false
+	}
+	seen := make(map[Operation]bool)
+	for _, op := range ops {
+		if !operationKnown(op) || seen[op] {
+			return false
+		}
+		seen[op] = true
+	}
+	return true
+}
+
+func untested(ops []Operation) []Operation {
+	var result []Operation
+	for _, op := range []Operation{Insert, Update, Delete} {
+		if !slices.Contains(ops, op) {
+			result = append(result, op)
+		}
+	}
+	return result
+}
+
+func freeze(cases, controls []Case, catalog Catalog, scope []Operation) ([]FrozenCase, []string, error) {
+	if len(cases) < 1 || len(cases) > maxCases || len(controls) > maxCases {
+		return nil, nil, errors.New("case_count")
+	}
+	var tests []FrozenCase
+	var excluded []string
+	seenIDs := make(map[string]bool)
+	seenActions := make(map[string]bool)
+	add := func(c Case, control bool) error {
+		if !caseIDPattern.MatchString(c.ID) || seenIDs[c.ID] || !validCase(c, catalog, scope) {
+			return errors.New("invalid_case")
+		}
+		seenIDs[c.ID] = true
+		actionDigest := jsonDigest(c.Steps)
+		if !control && seenActions[actionDigest] {
+			excluded = append(excluded, c.ID)
+			return nil
+		}
+		seenActions[actionDigest] = true
+		tests = append(tests, FrozenCase{Case: cloneCase(c), Digest: actionDigest, Control: control})
+		return nil
+	}
+	for _, c := range cases {
+		if err := add(c, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, c := range controls {
+		if err := add(c, true); err != nil {
+			return nil, nil, err
+		}
+	}
+	return tests, excluded, nil
+}
+
+func suiteDigest(catalog Catalog, scope []Operation, tests []FrozenCase) string {
+	return jsonDigest(struct {
+		Version int
+		Catalog Catalog
+		Scope   []Operation
+		Cases   []FrozenCase
+	}{BundleVersion, catalog, scope, tests})
+}
+
+func validCase(c Case, catalog Catalog, scope []Operation) bool {
+	if len(c.Steps) == 0 || len(c.Steps) > maxSteps {
+		return false
+	}
+	insertCounts := make(map[string]int)
+	for _, action := range c.Steps {
+		table, ok := catalog.table(action.Table)
+		if !ok || !slices.Contains(scope, action.Op) {
+			return false
+		}
+		switch action.Op {
+		case Insert:
+			if action.Values == nil || action.Where != nil {
+				return false
+			}
+		case Update:
+			if len(action.Values) == 0 || len(action.Where) == 0 {
+				return false
+			}
+		case Delete:
+			if action.Values != nil || len(action.Where) == 0 {
+				return false
+			}
+		}
+		for _, fields := range []map[string]Value{action.Values, action.Where} {
+			for column, value := range fields {
+				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) {
+					return false
+				}
+			}
+		}
+		if action.Op == Insert {
+			insertCounts[action.Table]++
+		}
+	}
+	return true
+}
+
+func validInput(v Value, catalog Catalog, insertCounts map[string]int) bool {
+	switch v.Kind {
+	case Null:
+		return v.Text == "" && v.From == "" && v.Column == ""
+	case Number:
+		return validNumber(v.Text) && v.From == "" && v.Column == ""
+	case Reference:
+		table, ok := catalog.table(v.From)
+		return v.Text == "" && ok && insertCounts[v.From] == 1 && slices.Contains(table.Columns, v.Column)
+	default:
+		return false
+	}
+}
+
+func decodeProposal(raw string) ([]Case, error) {
+	if len(raw) > maxProposalBytes || !utf8.ValidString(raw) {
+		return nil, errors.New("proposal_size_or_encoding")
+	}
+	// Go's normal JSON decoder accepts duplicate keys. Walk the tokens first
+	// with a depth bound, then decode the allowed fields and exact numbers.
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if err := checkJSONValue(decoder, 0); err != nil {
+		return nil, errors.New("invalid_json")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("invalid_json")
+	}
+
+	envelope, err := object([]byte(raw), "cases")
+	if err != nil {
+		return nil, err
+	}
+	var cases []json.RawMessage
+	if err := json.Unmarshal(envelope["cases"], &cases); err != nil || len(cases) < 1 || len(cases) > maxCases {
+		return nil, errors.New("case_count_or_shape")
+	}
+	result := make([]Case, 0, len(cases))
+	for _, rawCase := range cases {
+		fields, err := object(rawCase, "id", "steps")
+		if err != nil {
+			return nil, err
+		}
+		var c Case
+		var steps []json.RawMessage
+		if json.Unmarshal(fields["id"], &c.ID) != nil || json.Unmarshal(fields["steps"], &steps) != nil || len(steps) < 1 || len(steps) > maxSteps {
+			return nil, errors.New("case_shape")
+		}
+		for _, rawAction := range steps {
+			action, err := decodeAction(rawAction)
+			if err != nil {
+				return nil, err
+			}
+			c.Steps = append(c.Steps, action)
+		}
+		result = append(result, c)
+	}
+	return result, nil
+}
+
+func object(raw []byte, names ...string) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, errors.New("expected_object")
+	}
+	for name := range fields {
+		if !slices.Contains(names, name) {
+			return nil, errors.New("unknown_field")
+		}
+	}
+	return fields, nil
+}
+
+func decodeAction(raw []byte) (Action, error) {
+	fields, err := object(raw, "op", "table", "values", "where")
+	if err != nil {
+		return Action{}, err
+	}
+	var a Action
+	if json.Unmarshal(fields["op"], &a.Op) != nil || json.Unmarshal(fields["table"], &a.Table) != nil {
+		return a, errors.New("action_shape")
+	}
+	if a.Values, err = decodeValues(fields["values"]); err != nil {
+		return a, err
+	}
+	a.Where, err = decodeValues(fields["where"])
+	return a, err
+}
+
+func decodeValues(raw []byte) (map[string]Value, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, errors.New("expected_values_object")
+	}
+	result := make(map[string]Value, len(fields))
+	for column, rawValue := range fields {
+		text := strings.TrimSpace(string(rawValue))
+		switch {
+		case text == "null":
+			result[column] = Value{Kind: Null}
+		case validNumber(text):
+			result[column] = Value{Kind: Number, Text: text}
+		case strings.HasPrefix(text, "{"):
+			reference, err := object(rawValue, "from", "column")
+			if err != nil {
+				return nil, err
+			}
+			value := Value{Kind: Reference}
+			if json.Unmarshal(reference["from"], &value.From) != nil || json.Unmarshal(reference["column"], &value.Column) != nil {
+				return nil, errors.New("reference_shape")
+			}
+			result[column] = value
+		default:
+			return nil, errors.New("unsupported_value")
+		}
+	}
+	return result, nil
+}
+
+func checkJSONValue(decoder *json.Decoder, depth int) error {
+	if depth > 12 {
+		return errors.New("excessive JSON depth")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+
+	if token == json.Delim('{') {
+		keys := make(map[string]bool)
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok || keys[name] {
+				return errors.New("duplicate or invalid key")
+			}
+			keys[name] = true
+			if err := checkJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+	} else {
+		for decoder.More() {
+			if err := checkJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("incomplete container: %w", err)
+	}
+	return nil
+}

@@ -1,0 +1,368 @@
+// Package migration provides the experimental, dependency-injected workflow for
+// evaluating a schema migration proposal. This milestone supports simulated
+// rehearsals. It ships no database adapter, SQL validator, or model transport.
+package migration
+
+import (
+	"context"
+	"errors"
+	"sync"
+)
+
+const BundleVersion = 1
+
+type Operation string
+
+const (
+	Insert Operation = "insert"
+	Update Operation = "update"
+	Delete Operation = "delete"
+)
+
+// Scope lists required operations. Every required operation must have a
+// successful source case on every catalog table. Other operations are untested.
+type Scope struct {
+	Required []Operation
+}
+
+type Request struct {
+	RunID        string
+	SourceEngine string
+	TargetEngine string
+	Scope        Scope
+	// Controls are supplied by the caller, stay separate from the model
+	// proposal, and are never disclosed to either model.
+	Controls    []Case
+	MaxAttempts int // zero defaults to 3, including the first response
+}
+
+type Catalog struct {
+	Engine      string
+	Provenance  string
+	Description string // immutable source-native description for both roles
+	Tables      []Table
+}
+
+type Table struct {
+	Name        string
+	Columns     []string
+	Constraints []string
+}
+
+type CatalogReader interface {
+	ReadCatalog(context.Context) (Catalog, error)
+}
+
+type Role string
+
+const (
+	Translator Role = "translator"
+	TestAuthor Role = "test_author"
+)
+
+// ModelRequest is a standalone call. TargetEngine is the only target
+// environment information shared with the test author.
+type ModelRequest struct {
+	Role              Role
+	ProtocolVersion   int
+	Instructions      string
+	SourceDescription string
+	TargetEngine      string
+	RequiredActions   []Operation
+	Correction        *Correction
+}
+
+type Correction struct {
+	PreviousScript string
+	Issue          string
+	Action         *Action
+	Stage          Stage
+	CaseID         string
+	Step           int // one-based when a specific step is available
+	Verdict        Verdict
+	Source         *StepObservation
+	Target         *StepObservation
+}
+
+type ModelResponse struct {
+	// Content holds the complete response, as SQL text or a JSON proposal.
+	Content string
+}
+
+type Model interface {
+	Generate(context.Context, ModelRequest) (ModelResponse, error)
+}
+
+type ValueKind string
+
+const (
+	Number    ValueKind = "number"
+	Null      ValueKind = "null"
+	Reference ValueKind = "reference"
+)
+
+// Value preserves exact numeric input spelling. A reference resolves against
+// exactly one earlier inserted row of From and reads Column from that row.
+type Value struct {
+	Kind   ValueKind
+	Text   string `json:",omitempty"`
+	From   string `json:",omitempty"`
+	Column string `json:",omitempty"`
+}
+
+type Action struct {
+	Op     Operation
+	Table  string
+	Values map[string]Value
+	Where  map[string]Value
+}
+
+type Case struct {
+	ID    string
+	Steps []Action
+}
+
+type FrozenCase struct {
+	Case    Case
+	Digest  string
+	Control bool
+}
+
+type Side string
+
+const (
+	SourceSide Side = "source"
+	TargetSide Side = "target"
+)
+
+// ScratchFactory supplies independent, pristine simulated sessions. Validate
+// screens the complete candidate before any target session receives its bytes.
+// Open for a target must apply the exact script and report the build and
+// catalog read-back. Each Open is a new case or prefix, including on replay.
+type ScratchFactory interface {
+	Validate(context.Context, Catalog, string, string) (bool, error)
+	Open(context.Context, ScratchRequest) (ScratchSession, Build, error)
+}
+
+type ScratchRequest struct {
+	Side          Side
+	Engine        string
+	SourceCatalog Catalog
+	Script        string // empty on the source side
+}
+
+type Build struct {
+	Fidelity   Fidelity
+	CatalogKey string // fingerprint of the logical catalog read back from scratch
+}
+
+type Fidelity string
+
+const (
+	FidelityPass       Fidelity = "pass"
+	FidelityDifference Fidelity = "difference"
+	BuildRejected      Fidelity = "build_rejected"
+)
+
+type ScratchSession interface {
+	// Observe returns the sequential outcome of each attempted step and stops
+	// at the first rejection. Each step must include a complete snapshot of
+	// the scoped tables. The workflow also observes prefixes on fresh sessions.
+	Observe(context.Context, FrozenCase) ([]StepObservation, error)
+	// Close confirms cleanup. It must tolerate cancellation of the run.
+	Close(context.Context) error
+}
+
+type ObservationKind string
+
+const (
+	Accepted ObservationKind = "accepted"
+	Rejected ObservationKind = "rejected"
+)
+
+type RejectionCategory string
+
+const (
+	RejectIdentity   RejectionCategory = "identity"
+	RejectForeignKey RejectionCategory = "foreign_key"
+	RejectUnique     RejectionCategory = "unique"
+	RejectNull       RejectionCategory = "null"
+	RejectRange      RejectionCategory = "range"
+	RejectCheck      RejectionCategory = "check"
+)
+
+type Reason struct {
+	Category RejectionCategory
+	Table    string
+	Object   string // logical column or constraint, according to the category
+}
+
+type StepObservation struct {
+	Step     int
+	Kind     ObservationKind
+	Affected *int64
+	Reason   *Reason `json:",omitempty"`
+	Tables   []TableSnapshot
+}
+
+type TableSnapshot struct {
+	Table string
+	Rows  []map[string]Value // an empty slice represents an observed empty table
+}
+
+type Verdict string
+
+const (
+	MatchedAcceptance Verdict = "matched_acceptance"
+	MatchedRejection  Verdict = "matched_rejection"
+	LostValidWrite    Verdict = "lost_valid_write"
+	InvalidWrite      Verdict = "invalid_write_admitted"
+	EffectMismatch    Verdict = "effect_mismatch"
+	ReasonMismatch    Verdict = "rejection_mismatch"
+	Unverified        Verdict = "unverified"
+)
+
+type Stage string
+
+const (
+	StagePreflight Stage = "preflight"
+	StageProposal  Stage = "proposal"
+	StagePolicy    Stage = "policy"
+	StageReference Stage = "reference"
+	StageBuild     Stage = "build"
+	StageStructure Stage = "structure"
+	StageBehavior  Stage = "behavior"
+	StageProvider  Stage = "provider"
+	StageCleanup   Stage = "cleanup"
+	StageReplay    Stage = "replay"
+	StageArtifact  Stage = "artifact"
+)
+
+type Outcome string
+
+const (
+	VerifiedForSuite Outcome = "verified_for_suite"
+	Differences      Outcome = "differences"
+	Incomplete       Outcome = "incomplete"
+	Blocked          Outcome = "blocked"
+	Cancelled        Outcome = "cancelled"
+)
+
+type CaseResult struct {
+	ID      string
+	Digest  string
+	Control bool
+	Verdict Verdict
+	Step    int
+	Issue   string
+	Target  []StepObservation
+}
+
+type ReferenceResult struct {
+	ID     string
+	Digest string
+	First  []StepObservation
+	Second []StepObservation
+	Issue  string
+}
+
+type Attempt struct {
+	Script    string
+	ScriptSHA string
+	Stage     Stage
+	Issue     string
+	Build     Build
+	Cases     []CaseResult
+}
+
+type Report struct {
+	RunID        string
+	SourceEngine string
+	TargetEngine string
+	Tables       []string
+	Outcome      Outcome
+	Required     []Operation
+	Untested     []Operation
+	CoverageGaps []string
+	Excluded     []string
+	SuiteSHA     string
+	Attempts     []Attempt
+	Selected     *int // zero-based
+	Replay       *Attempt
+	Stop         string
+	DDLCalls     int
+	TestCalls    int
+}
+
+type Bundle struct {
+	ParentDigest string `json:",omitempty"`
+	SourceBuild  Build
+	ReplayBuild  Build
+	ReplaySource []ReferenceResult `json:",omitempty"`
+	Version      int
+	Catalog      Catalog
+	Tests        []FrozenCase
+	Source       []ReferenceResult
+	Report       Report
+}
+
+type Result struct {
+	Bundle Bundle
+	Digest string // SHA-256 of the bundle's JSON representation
+}
+
+// ArtifactStore stores a whole immutable JSON bundle under a caller-owned run
+// ID. An existing ID must never be overwritten.
+type ArtifactStore interface {
+	Save(context.Context, string, string) error
+}
+
+type Dependencies struct {
+	Translator Model
+	TestAuthor Model
+	Source     CatalogReader
+	Scratch    ScratchFactory
+	Artifacts  ArtifactStore
+}
+
+type ReplayDependencies struct {
+	Scratch   ScratchFactory
+	Artifacts ArtifactStore
+}
+
+type RunError struct {
+	Stage Stage
+	Code  string
+}
+
+func (e *RunError) Error() string { return string(e.Stage) + ": " + e.Code }
+
+// MemoryArtifacts is an in-memory ArtifactStore for scripted and offline tests.
+// Its zero value is usable.
+type MemoryArtifacts struct {
+	mu      sync.Mutex
+	bundles map[string]string
+}
+
+func (m *MemoryArtifacts) Save(ctx context.Context, id, bundle string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.bundles[id]; exists {
+		return errors.New("run artifact already exists")
+	}
+	if m.bundles == nil {
+		m.bundles = make(map[string]string)
+	}
+	m.bundles[id] = bundle
+	return nil
+}
+
+func (m *MemoryArtifacts) Get(id string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bundle, ok := m.bundles[id]
+	return bundle, ok
+}
