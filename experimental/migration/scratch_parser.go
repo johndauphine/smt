@@ -135,7 +135,8 @@ func ParseScratchDDL(req ValidationRequest) ([]StatementSpan, error) {
 
 func parseScratchDDL(req ValidationRequest) (parsedDDL, error) {
 	profile := req.Names.Profile
-	if !validCatalog(req.Catalog, req.Catalog.Engine) || profile.Namespace != "" || dialectFor(profile.Engine) == nil {
+	if !validCatalog(req.Catalog, req.Catalog.Engine) || profile.Namespace != "" || dialectFor(profile.Engine) == nil ||
+		!typedPairAllowed(req.Catalog, profile.Engine) {
 		return parsedDDL{}, fmt.Errorf("invalid catalog or unqualified name map")
 	}
 	expected, err := FreezeNames(req.Catalog, profile, req.Names.Names)
@@ -464,8 +465,35 @@ func (p *scratchParser) columnType() (string, error) {
 		if err := p.expect(")"); err != nil {
 			return "", err
 		}
+	case "nvarchar", "varbinary":
+		if p.engine != "mssql" {
+			return "", p.invalid("expected SQL Server large-value column")
+		}
+		if err := p.expect("(", "MAX", ")"); err != nil {
+			return "", err
+		}
+		if kind == "varbinary" {
+			return string(Bytes), nil
+		}
+		return string(Text), p.expect("COLLATE", sqlServerTextCollation)
+	case "longtext", "longblob":
+		if p.engine != "mysql" {
+			return "", p.invalid("expected MySQL large-value column")
+		}
+		if kind == "longblob" {
+			return string(Bytes), nil
+		}
+		return string(Text), p.expect("CHARACTER", "SET", "utf8mb4", "COLLATE", mysqlTextCollation)
+	case "datetime", "datetime2":
+		if kind == "datetime" && p.engine != "mysql" || kind == "datetime2" && p.engine != "mssql" {
+			return "", p.invalid("unsupported local timestamp declaration")
+		}
+		if p.i == len(p.tokens) || p.tokens[p.i].text != "(" {
+			return "", p.invalid("explicit fractional precision required")
+		}
+		return string(LocalTimestamp), p.optionalTypeLength(0, 6)
 	case "text", "varchar", "character":
-		if p.engine != "postgres" {
+		if p.engine != "postgres" || kind != "text" && p.catalog.Engine != "postgres" {
 			return "", p.invalid("typed text requires the PostgreSQL adapter")
 		}
 		if kind == "character" {
@@ -486,15 +514,15 @@ func (p *scratchParser) columnType() (string, error) {
 			return "", p.invalid("text requires the pinned pg_catalog C collation")
 		}
 		return string(Text), nil
-	case "bytea", "date", "time", "timestamp":
+	case "date":
+		return string(Date), nil
+	case "bytea", "time", "timestamp":
 		if p.engine != "postgres" {
 			return "", p.invalid("typed binary or temporal column requires the PostgreSQL adapter")
 		}
 		switch kind {
 		case "bytea":
 			return string(Bytes), nil
-		case "date":
-			return string(Date), nil
 		}
 		if err := p.optionalTypeLength(0, 6); err != nil {
 			return "", err

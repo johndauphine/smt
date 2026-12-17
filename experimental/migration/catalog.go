@@ -231,7 +231,7 @@ func assessFacts(c Catalog) []CatalogGap {
 			if typed && (col.HasDefault || col.Identity != nil) {
 				add(col.Name, "typed_default_or_identity_requires_adapter")
 			}
-			if typed && shape.kind == Text && !slices.Contains(c.Settings, Setting{"server_encoding", "UTF8"}) {
+			if typed && shape.kind == Text && c.Engine == "postgres" && !slices.Contains(c.Settings, Setting{"server_encoding", "UTF8"}) {
 				add(col.Name, "text_encoding_unverified")
 			}
 			if numericType(col.NativeType) && (col.Precision == nil || col.Scale == nil || *col.Precision < 1 || *col.Scale < 0) {

@@ -99,8 +99,9 @@ independent translator and test author. SMT rehearses the proposal and frozen
 synthetic writes in administrator-designated scratch labs. The reviewed SQL,
 scoped verdict, and offline replay evidence go into a private run directory.
 This mode has no deployment operation. All nine ordered directions passed
-the scoped native numeric suite. See the [feature matrix](docs/experimental-ai-feature-matrix.md)
-for tested versions and limits.
+the native numeric suite and a four-table CRM suite with mixed data types.
+See the [feature matrix](docs/experimental-ai-feature-matrix.md) for tested
+versions and limits.
 
 Start with the [operator guide](docs/experimental-ai-migration.md), the
 [migration YAML](docs/examples/ai-migration.yaml.example), and the independent

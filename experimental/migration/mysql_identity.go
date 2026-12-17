@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"maps"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -28,6 +29,10 @@ func innodbID(text string) bool {
 func mysqlIdentityView(namespace string) string {
 	return "`smtguard`.`identity" + namespace + "`"
 }
+
+// Table names are quoted for DDL and compared by exact identity. They
+// never enter the database-level GRANT pattern, where '_' is a wildcard.
+var mysqlTableName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 
 // A second restricted connection reads the independently attested projection
 // while the builder holds real metadata locks for removal. No client needs PROCESS.
@@ -62,7 +67,7 @@ func readMySQLIdentities(ctx context.Context, conn *sql.Conn, slot scratchSlotTr
 			sentinel = true
 			continue
 		}
-		if !slotName(name) || ids[name] != "" {
+		if !mysqlTableName.MatchString(name) || ids[name] != "" {
 			return nil, fmt.Errorf("unexpected InnoDB identity name")
 		}
 		ids[name] = id
@@ -134,7 +139,7 @@ func allowedMySQLProgram(p parsedDDL) bool {
 	for i := range p.spans {
 		// Separate CREATE INDEX could rebuild a table, changing its identity.
 		// Inline index-backed key constraints are created with the table.
-		if !slotName(p.createAt[i]) {
+		if !mysqlTableName.MatchString(p.createAt[i]) {
 			return false
 		}
 	}

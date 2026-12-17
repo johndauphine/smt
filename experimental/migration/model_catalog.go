@@ -17,6 +17,9 @@ func modelDescription(c Catalog) (string, error) {
 		table := &copy.Tables[i]
 		for j := range table.ColumnFacts {
 			col := &table.ColumnFacts[j]
+			if shape, ok := columnTypedShape(c.Engine, *col); !ok || shape.kind != Text {
+				col.Collation = ""
+			}
 			var err error
 			col.NativeType, err = scratchTypeSQL(c.Engine, *col)
 			if err != nil {
@@ -27,9 +30,6 @@ func modelDescription(c Catalog) (string, error) {
 				if err != nil {
 					return "", err
 				}
-			}
-			if col.Collation != "pg_catalog.C" {
-				col.Collation = ""
 			}
 			col.Computed = ""
 		}

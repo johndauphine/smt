@@ -321,10 +321,11 @@ runs the full path with synthetic sessions and private file evidence.
 For native catalog reads, `NewNativeMetadataSource` requires explicit source
 metadata trust and a password. `ScopedCatalog` alternatively accepts a
 caller-owned metadata reader and resolves table scope before reading details.
-The bounded numeric subset covers SQL Server, PostgreSQL and MySQL.
-PostgreSQL same-engine rehearsals also admit the specified text, binary and
-local temporal types. The compiler freezes a name map and paired statement
-and parameter plans. Replay recompiles these from the frozen inputs. See the
+SQL Server, PostgreSQL and MySQL share a bounded subset of integer, decimal,
+Unicode text, binary, date and local timestamp domains. PostgreSQL self-pairs
+also admit bounded character and time-of-day values. The compiler freezes
+a name map and paired statement and parameter plans. Replay recompiles these
+from the frozen inputs. See the
 [versioned feature matrix](experimental-ai-feature-matrix.md).
 
 Native callers provide an independent protected inventory, native scratch
@@ -334,8 +335,8 @@ identities in the plan preflight or replay dependencies. Only `Plan` and
 `Replay` dispatch native scratch execution. They validate exact candidate
 bytes, attest the restricted sessions, compare native read-back, and confirm
 cleanup. This facade has no deployment operation. The
-[feature matrix](experimental-ai-feature-matrix.md) records the completed
-native numeric qualification and tested versions.
+[feature matrix](experimental-ai-feature-matrix.md) records the scope of
+native qualification and tested versions.
 
 `NewHTTPModel` supplies separate OpenAI Responses and LM Studio clients with
 explicit per-origin and exact-endpoint consent. Its constructors use

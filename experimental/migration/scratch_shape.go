@@ -143,7 +143,14 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 			}
 			field := quote("column", name, col.Name) + " " + kind + identity
 			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text {
-				field += ` COLLATE pg_catalog."C"`
+				switch c.Engine {
+				case "mssql":
+					field += " COLLATE " + sqlServerTextCollation
+				case "mysql":
+					field += " CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation
+				case "postgres":
+					field += ` COLLATE pg_catalog."C"`
+				}
 			}
 			if !col.Nullable {
 				field += " NOT NULL"
@@ -322,8 +329,13 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			var shape numericShape
 			var err error
 			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault}
-			if _, typed := columnTypedShape(c.Engine, col); typed {
+			if domain, typed := columnTypedShape(c.Engine, col); typed {
 				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
+				if paired {
+					// Compare the allowlisted storage domain, preserving temporal
+					// precision. Unknown collations never become typed shapes.
+					v.TypedDeclaration = fmt.Sprintf("%s(%d,%d)", domain.kind, domain.length, domain.timeScale)
+				}
 			} else {
 				shape, err = numericColumnShape(c.Engine, col)
 				v.Bits, v.Precision, v.Scale, v.Unsigned = shape.bits, shape.precision, shape.scale, shape.unsigned

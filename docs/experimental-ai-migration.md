@@ -6,8 +6,9 @@ their effects on independently attested source and target scratch copies.
 The intended deployment database stays outside this workflow.
 
 All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
-coverage and passed the scoped native numeric suite on the versions in
-the [feature matrix](experimental-ai-feature-matrix.md).
+coverage and passed native tests for numeric schemas and a four-table CRM
+schema with mixed data types. See the
+[feature matrix](experimental-ai-feature-matrix.md) for versions and scope.
 
 ## Configure ordinary create
 
@@ -194,10 +195,10 @@ Rejections match only when the step, verified logical reason and object,
 affected rows, and resulting observations agree.
 
 When SQL Server or PostgreSQL reports a numeric overflow without naming
-the column, SMT can check the operands in the same scratch session. It
+the column, SMT can check numeric operands in the same scratch session. It
 performs read-only casts to the types observed in the scratch catalog.
 Exactly one assignment must reproduce the native range code and all
-predicate casts must succeed. Ambiguous errors remain unverified. These
+numeric predicate casts must succeed. Ambiguous errors remain unverified. These
 checks leave the original values and observed table contents unchanged.
 
 MySQL can hide a foreign key name from a restricted writer. For a child

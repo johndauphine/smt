@@ -323,7 +323,14 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 			projection := d.QuoteIdentifier(col)
 			switch shape.kind {
 			case Date, Time, LocalTimestamp:
-				projection = "CAST(" + projection + " AS pg_catalog.text)"
+				switch s.names.Profile.Engine {
+				case "postgres":
+					projection = "CAST(" + projection + " AS pg_catalog.text)"
+				case "mssql":
+					projection = "CONVERT(varchar(33), " + projection + ", 126)"
+				case "mysql":
+					projection = "CAST(" + projection + " AS CHAR)"
+				}
 			}
 			cols = append(cols, projection)
 			kinds = append(kinds, shape.kind)

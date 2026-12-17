@@ -26,7 +26,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} or the tags bytes (lowercase hex), date (YYYY-MM-DD), time (HH:MM:SS with up to six fractional digits), and local_timestamp (YYYY-MM-DDTHH:MM:SS with up to six fractional digits). All tagged values are JSON strings.`
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit. Use a small set of complete cases covering direct writes on every table first, then targeted rejection cases that violate just one rule at the final step.`
 
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if req.Draft && deps.Scratch == nil {
@@ -338,7 +338,15 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. AUTO_INCREMENT and standalone indexes are outside this DDL subset."
 		}
 		if hasTypedColumns(b.Catalog) {
-			r.Instructions += ` PostgreSQL also supports BYTEA, DATE, TIME and TIMESTAMP without time zones, and TEXT or VARCHAR with COLLATE pg_catalog."C". Preserve character bounds and fractional precision. Typed defaults are outside the subset.`
+			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text, binary and local timestamps use exactly these target declarations respectively: "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE.`
+			case "mysql":
+				r.Instructions += "LONGTEXT CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation + ", LONGBLOB, DATETIME(p)."
+			case "mssql":
+				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p)."
+			}
 		}
 		r.TargetNames = slices.Clone(b.TargetNames.Names)
 		r.TargetProfile = b.TargetNames.Profile

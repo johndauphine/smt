@@ -3,6 +3,7 @@ package migration
 import (
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -73,12 +74,50 @@ type typedShape struct {
 	length, timeScale int64
 }
 
+const (
+	sqlServerTextCollation = "Latin1_General_100_BIN2"
+	mysqlTextCollation     = "utf8mb4_0900_bin"
+)
+
 func columnTypedShape(engine string, col ColumnFact) (typedShape, bool) {
-	// These are built-in PostgreSQL types and one explicitly attested collation.
+	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
 	if engine != "postgres" {
+		// SQL Server exposes the base type and byte width separately. MySQL
+		// exposes COLUMN_TYPE including the fractional precision.
+		switch engine {
+		case "mssql":
+			if col.Length != nil && *col.Length == -1 {
+				switch {
+				case typ == "nvarchar" && col.Collation == sqlServerTextCollation:
+					return typedShape{kind: Text, length: -1}, true
+				case typ == "varbinary" && col.Collation == "":
+					return typedShape{kind: Bytes}, true
+				}
+			}
+		case "mysql":
+			switch {
+			case typ == "longtext" && col.Collation == mysqlTextCollation:
+				return typedShape{kind: Text, length: -1}, true
+			case typ == "longblob" && col.Collation == "":
+				return typedShape{kind: Bytes}, true
+			}
+		default:
+			return typedShape{}, false
+		}
+		if col.Collation == "" {
+			if typ == "date" {
+				return typedShape{kind: Date}, true
+			}
+			if col.TimeScale != nil && *col.TimeScale >= 0 && *col.TimeScale <= 6 {
+				n := *col.TimeScale
+				if engine == "mssql" && typ == "datetime2" ||
+					engine == "mysql" && (typ == fmt.Sprintf("datetime(%d)", n) || n == 0 && typ == "datetime") {
+					return typedShape{kind: LocalTimestamp, timeScale: n}, true
+				}
+			}
+		}
 		return typedShape{}, false
 	}
-	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
 	base, detail, mod := strings.Cut(typ, "(")
 	base = strings.TrimSpace(base)
 	if mod {
@@ -133,6 +172,12 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 	}
 	switch shape.kind {
 	case Text:
+		switch engine {
+		case "mssql":
+			return "NVARCHAR(MAX)", nil
+		case "mysql":
+			return "LONGTEXT", nil
+		}
 		if shape.length == -1 {
 			if strings.EqualFold(col.NativeType, "text") {
 				return "TEXT", nil
@@ -141,12 +186,24 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 		}
 		return "VARCHAR(" + strconv.FormatInt(shape.length, 10) + ")", nil
 	case Bytes:
+		switch engine {
+		case "mssql":
+			return "VARBINARY(MAX)", nil
+		case "mysql":
+			return "LONGBLOB", nil
+		}
 		return "BYTEA", nil
 	case Date:
 		return "DATE", nil
 	case Time:
 		return fmt.Sprintf("TIME(%d) WITHOUT TIME ZONE", shape.timeScale), nil
 	case LocalTimestamp:
+		switch engine {
+		case "mssql":
+			return fmt.Sprintf("DATETIME2(%d)", shape.timeScale), nil
+		case "mysql":
+			return fmt.Sprintf("DATETIME(%d)", shape.timeScale), nil
+		}
 		return fmt.Sprintf("TIMESTAMP(%d) WITHOUT TIME ZONE", shape.timeScale), nil
 	default:
 		panic("unexpected typed domain")
@@ -220,7 +277,31 @@ func temporalCast(placeholder string, kind ValueKind) string {
 }
 
 func typedPairAllowed(c Catalog, target string) bool {
-	return c.Engine == target || !hasTypedColumns(c)
+	if c.Engine == target {
+		return true
+	}
+	for _, t := range c.Tables {
+		for _, col := range t.ColumnFacts {
+			shape, ok := columnTypedShape(c.Engine, col)
+			if !ok {
+				continue
+			}
+			// Only the large-value text domain is portable. In particular,
+			// VARCHAR(n) does not have a shared unit of length across engines.
+			if shape.kind == Time || shape.kind == Text && (shape.length != -1 ||
+				c.Engine == "postgres" && !strings.EqualFold(col.NativeType, "text")) {
+				return false
+			}
+			if shape.kind == Text || shape.kind == Bytes {
+				for _, obj := range t.Objects {
+					if slices.Contains(obj.Columns, col.Name) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 func hasTypedColumns(c Catalog) bool {

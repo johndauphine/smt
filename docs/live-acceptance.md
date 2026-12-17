@@ -164,8 +164,8 @@ Artifact:
 The hermetic scratch tests use scripted SQL connections and require neither a
 database nor a model. They exercise exact candidate bytes, typed parameters,
 identity reset, privilege refusals, cancellation and cleanup quarantine.
-The separately authorized nine-direction native run passed the numeric
-fixtures and model-free replay on the versions in the
+Both the numeric and mixed CRM suites passed all nine directions and
+model-free replay on the versions in the
 [feature matrix](experimental-ai-feature-matrix.md).
 
 The opt-in `smt_scratch_integration` suite takes a private, explicitly named
@@ -202,6 +202,38 @@ delete coverage on every table, matching behavior on the frozen suite, and
 an authenticated replay on fresh sessions with zero further model calls.
 Keep the printed digests separately from the private evidence directory.
 
+### Mixed CRM acceptance
+
+This suite uses a synthetic order and payment schema adapted from
+`testdata/crm`. Its four tables use explicit keys, exact decimals, Unicode,
+binary receipts, dates, local timestamps, numeric defaults and named
+constraints. Use the same isolated nine-pair lab manifest as above.
+
+```sh
+GOWORK=off go test -tags smt_scratch_integration -count=1 -timeout=75m -v \
+  ./experimental/migration -run '^TestNativeMixedScratchAcceptance$'
+```
+
+This gate uses fixed proposals. For fresh test cases and DDL, explicitly
+set `SMT_AI_OPENAI_ACCEPTANCE_MODEL`, `SMT_AI_OPENAI_ACCEPTANCE_KEY` and
+`SMT_AI_MIXED_ACCEPTANCE_DIR` in the test process environment. Use a new
+absolute directory under a private parent. The live gate spends provider
+credits and requires the same lab and remote disclosure approval as the
+numeric gate. Run one gate at a time on each lab.
+
+```sh
+GOWORK=off go test -tags smt_scratch_integration -count=1 -timeout=75m -v \
+  ./experimental/migration -run '^TestOpenAIMixedScratchAcceptance$'
+```
+
+Both gates require direct inserts, updates and deletes on each table.
+Two fixed controls independently check updates and deletes cascading
+through composite keys, exact stored values and rejection of zero quantity
+by the named check constraint. Controls do not contribute to generated
+case counts or satisfy the direct write requirement.
+
+### Scratch lab provisioning
+
 Each slot uses a dedicated database and an administrator-provisioned
 namespace, a read-only `lab_slot` marker in the separate administrator
 schema, verified TLS with an independent CA and server key pin, and distinct
@@ -216,11 +248,11 @@ designated schema so its newly created tables have the expected owner. Use
 slot-local rights for validation and remove inherited grants that exceed
 the scratch privilege allowlist.
 
-The matrix exercises bounded integers and exact decimals, numeric defaults,
+The numeric suite exercises bounded integers and exact decimals, numeric defaults,
 primary and unique constraints, composite foreign keys, and referential
 actions. MySQL directions run the same common cases with explicit parent IDs.
 Generated identity gets its own probe in the four PostgreSQL and SQL Server
-directions.
+directions. The mixed CRM suite uses explicit IDs in every direction.
 
 For MySQL, provision an exclusive scratch database, one builder principal,
 one writer principal, and a slot-specific read-only definer view named

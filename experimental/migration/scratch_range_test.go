@@ -82,6 +82,41 @@ func TestRangeAttributionRequiresUniqueNativeReproduction(t *testing.T) {
 	}
 }
 
+func TestMixedRangeChecksOnlyNumericAssignments(t *testing.T) {
+	for _, engine := range []string{"postgres", "mssql"} {
+		t.Run(engine, func(t *testing.T) {
+			c := commerceCatalog(engine, "lab")
+			names, err := FreezeNames(c, c.Profile, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := nativeScratchSession{readbackCatalog: c, names: names}
+			var overflow error = &pgconn.PgError{Code: "22003"}
+			if engine == "mssql" {
+				overflow = gomssql.Error{Number: 8115}
+			}
+			rejection, ok := classifyScratchError(engine, overflow)
+			if !ok {
+				t.Fatal("unrecognized overflow")
+			}
+			text := Value{Kind: Text, Text: "café"}
+			step := Action{Op: Insert, Table: "customers", Values: map[string]Value{
+				"credit_limit": {Kind: Number, Text: "10000000000000.00"},
+				"display_name": text,
+			}}
+			got, err := s.rangeReason([]Action{step}, []Parameter{{Value: text}}, []any{text.Text}, rejection, func(q string, args ...any) error {
+				if q != "SELECT CAST(10000000000000.00 AS DECIMAL(15,2))" || len(args) != 0 {
+					t.Fatalf("unexpected numeric probe %q", q)
+				}
+				return overflow
+			})
+			if err != nil || got == nil || *got != (Reason{RejectRange, "customers", "credit_limit"}) {
+				t.Fatalf("missing mixed range evidence: %+v / %v", got, err)
+			}
+		})
+	}
+}
+
 func TestSQLServerSmallintRangeAttribution(t *testing.T) {
 	catalog := matrixCatalog("mssql", "example", true)
 	names, err := FreezeNames(catalog, catalog.Profile, nil)

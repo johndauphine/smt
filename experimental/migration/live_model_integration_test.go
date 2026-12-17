@@ -14,6 +14,19 @@ import (
 // This opt-in gate is independent of the recorded qualification scenarios.
 // Use only the explicit test credential and a new private evidence directory.
 func TestOpenAIScratchAcceptance(t *testing.T) {
+	runOpenAIQualification(t, os.Getenv("SMT_AI_OPENAI_ACCEPTANCE_DIR"), false)
+}
+
+func TestOpenAIMixedScratchAcceptance(t *testing.T) {
+	dir := os.Getenv("SMT_AI_MIXED_ACCEPTANCE_DIR")
+	if dir == "" {
+		t.Skip("requires a separate explicit mixed acceptance directory")
+	}
+	runOpenAIQualification(t, dir, true)
+}
+
+func runOpenAIQualification(t *testing.T, dir string, mixed bool) {
+	t.Helper()
 	model := os.Getenv("SMT_AI_OPENAI_ACCEPTANCE_MODEL")
 	if model == "" {
 		t.Skip("live OpenAI acceptance requires explicit model selection")
@@ -21,7 +34,6 @@ func TestOpenAIScratchAcceptance(t *testing.T) {
 	if os.Getenv("SMT_AI_OPENAI_ACCEPTANCE_KEY") == "" || os.Getenv("SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST") == "" {
 		t.Fatal("explicit live credential and synthetic lab manifest required")
 	}
-	dir := os.Getenv("SMT_AI_OPENAI_ACCEPTANCE_DIR")
 	if !filepath.IsAbs(dir) {
 		t.Fatal("provide a fresh absolute evidence directory")
 	}
@@ -37,8 +49,8 @@ func TestOpenAIScratchAcceptance(t *testing.T) {
 		route:   ProviderRoute{Kind: OpenAIResponses, Model: model, Endpoint: origin},
 		consent: Disclosure{AllowedOrigins: []string{origin}, AllowedEndpoints: []string{origin + "/v1/responses"}},
 	}
-	t.Logf("Synthetic numeric matrix, both roles use %q at %s/v1/responses with low reasoning", model, origin)
-	runScratchMatrix(t, run)
+	t.Logf("Synthetic matrix mixed=%t, both roles use %q at %s/v1/responses with low reasoning", mixed, model, origin)
+	runScratchMatrix(t, run, mixed)
 }
 
 type liveAcceptance struct {
@@ -137,5 +149,8 @@ func (a *liveAcceptance) run(t *testing.T, req Request, opts NativeScratchOption
 	}
 	if _, err := VerifiedSQL(replayed.Bundle); err != nil {
 		t.Fatal(err)
+	}
+	if len(req.Controls) > 0 && req.Controls[0].ID == "smt_mixed_cascade" {
+		assertCommerceControls(t, rr.Replay.Cases)
 	}
 }

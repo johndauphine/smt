@@ -59,7 +59,7 @@ func scratchDialectSQL(slot scratchSlotTrust) scratchSQL {
 				UNION ALL SELECT EVENT_NAME FROM information_schema.EVENTS WHERE BINARY EVENT_SCHEMA=BINARY ? ORDER BY 1`,
 			lock:   `SELECT GET_LOCK(?,0)`,
 			unlock: `SELECT RELEASE_LOCK(?)`,
-			setup: []string{"SET SESSION default_storage_engine = 'InnoDB'", "SET SESSION lock_wait_timeout = 2",
+			setup: []string{"SET NAMES utf8mb4", "SET SESSION default_storage_engine = 'InnoDB'", "SET SESSION lock_wait_timeout = 2",
 				"SET SESSION innodb_lock_wait_timeout = 2", "SET SESSION foreign_key_checks = 1", "SET SESSION autocommit = 1"},
 		}
 	}
