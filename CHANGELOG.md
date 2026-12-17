@@ -6,6 +6,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
+SMT 1.5 adds source fidelity checks and an experimental way to test
+AI-generated schemas against source database behavior. Existing configurations
+keep deterministic SQL generation and the legacy fidelity profile by default.
+
+### Added
+
+- **SQL Server to PostgreSQL fidelity checks** ([#254](https://github.com/johndauphine/smt/pull/254)).
+  Use `--fidelity checked` with `create`, `drift` or `sync` to assess
+  supported source restrictions. SMT can preserve the SQL Server `tinyint`
+  range, bounded `varbinary` lengths and literal binary defaults. Use
+  `--fidelity strict` to block plans with unresolved findings. Existing
+  tables have a narrower comparison scope. See the
+  [CLI contract](https://github.com/johndauphine/smt/blob/v1.5.0/docs/cli.md#opt-in-fidelity-profiles).
+- **Opt-in Go API.** [`schema.NewFidelityRenderer`](https://github.com/johndauphine/smt/blob/v1.5.0/docs/public-fidelity-api.md)
+  returns deterministic SQL alongside structured fidelity findings. Existing
+  `schema.NewRenderer` callers and custom dialects remain compatible.
+- **Experimental AI migration** ([#255](https://github.com/johndauphine/smt/pull/255)).
+  Configure `ai_migration` to have an independent test author propose
+  synthetic writes before translation. SMT freezes the tests and compares
+  actual source and target behavior, including affected rows, rejection
+  reasons and resulting data. The verdict covers only the declared scope.
+  Unchecked operations are listed in the report.
+- **Drafts, reports and replay.** Use `smt create --draft-only` for static
+  checks, `smt ai report` to inspect saved evidence offline, and
+  `smt ai replay` to repeat a run in fresh scratch databases without model
+  calls. The [operator guide](https://github.com/johndauphine/smt/blob/v1.5.0/docs/experimental-ai-migration.md)
+  covers LM Studio, OpenAI, evidence authentication and lab setup.
+
+### Upgrade notes
+
+- The deterministic renderer version advances from 20 to 21. Regenerate
+  and review saved plans before applying them. Existing snapshots remain
+  readable. Opt-in fidelity manifests carry additional optional fields.
+- Experimental AI generation refuses `--apply`. Execution is restricted to
+  administrator-designated scratch databases, and cloud requests require
+  explicit `--allow-cloud` consent. Keep deterministic generation for
+  deployment. The [feature matrix](https://github.com/johndauphine/smt/blob/v1.5.0/docs/experimental-ai-feature-matrix.md)
+  distinguishes supported operations from fixture-specific test coverage.
+
 ## [1.4.0] - 2026-07-26
 
 ### Added
@@ -303,6 +344,7 @@ Releases before 0.10.0 are listed on the
 history since v0.9.0:
 [`v0.9.0...v0.10.0`](https://github.com/johndauphine/smt/compare/v0.9.0...v0.10.0).
 
+[1.5.0]: https://github.com/johndauphine/smt/releases/tag/v1.5.0
 [1.4.0]: https://github.com/johndauphine/smt/releases/tag/v1.4.0
 [1.0.0]: https://github.com/johndauphine/smt/releases/tag/v1.0.0
 [0.12.1]: https://github.com/johndauphine/smt/releases/tag/v0.12.1

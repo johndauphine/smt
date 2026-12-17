@@ -1,8 +1,8 @@
 # First fidelity milestone: implementation and evidence
 
 Local validation completed 2026-10-19 on `codex/fidelity-opt-in`, based on SMT
-revision `1ac253ecec69e099831d5fe315c14a11f2b80e1f`. The completed work is saved
-on the feature branch and is unreleased. Go builds, tests, database clients and SMT execution ran as native
+revision `1ac253ecec69e099831d5fe315c14a11f2b80e1f`. SMT v1.5.0 includes the
+work from this milestone. Go builds, tests, database clients and SMT execution ran as native
 Linux programs under WSL. Windows security settings were not changed.
 
 ## What changed
@@ -120,16 +120,16 @@ has been performed.
 
 ## Local evidence
 
-These files are ignored acceptance artifacts, not files to commit:
+The original validation run stored these reports locally. They are excluded from the release.
 
-- [Full unit/vet/build report](../.acceptance-artifacts/full-verification-final/report.json)
-- [Tested candidate file hashes](../.acceptance-artifacts/full-verification-final/source-files.json)
-- [DMT final consumer outcomes](../.acceptance-artifacts/dmt-consumer/20261019T215933Z/outcomes.txt)
-- [Checked 66-case report](../.acceptance-artifacts/behavior/checked-target-final/report.json)
-- [Behavioral repeatability comparison](../.acceptance-artifacts/behavior/repeat-comparison.json)
-- [Final candidate identity and cleanup](../.acceptance-artifacts/behavior/final-verification.json)
-- [Live lifecycle report](../.acceptance-artifacts/behavior/lifecycle-final-2/report.json)
-- [CRM regression report](../.acceptance-artifacts/crm-fidelity-final/report.json)
+- Full unit/vet/build report — `.acceptance-artifacts/full-verification-final/report.json`
+- Tested candidate file hashes — `.acceptance-artifacts/full-verification-final/source-files.json`
+- DMT final consumer outcomes — `.acceptance-artifacts/dmt-consumer/20261019T215933Z/outcomes.txt`
+- Checked 66-case report — `.acceptance-artifacts/behavior/checked-target-final/report.json`
+- Behavioral repeatability comparison — `.acceptance-artifacts/behavior/repeat-comparison.json`
+- Final candidate identity and cleanup — `.acceptance-artifacts/behavior/final-verification.json`
+- Live lifecycle report — `.acceptance-artifacts/behavior/lifecycle-final-2/report.json`
+- CRM regression report — `.acceptance-artifacts/crm-fidelity-final/report.json`
 
 The versioned test inputs and repeatable commands belong to
 [behavioral acceptance](behavioral-acceptance.md). All temporary database

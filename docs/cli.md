@@ -39,7 +39,7 @@ change in any 1.x release.
 
 ### Opt-in fidelity profiles
 
-The unreleased `--fidelity legacy|checked|strict` flag is available on `create`,
+The `--fidelity legacy|checked|strict` flag is available on `create`,
 `drift`, and `sync`. It overrides `schema_generation.fidelity_profile` only when
 explicitly supplied. An omitted or empty setting preserves legacy SQL and
 behavior. Existing configuration and saved profiles continue to load.

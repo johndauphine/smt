@@ -6,15 +6,12 @@ SMT is the schema-only counterpart to [DMT](https://github.com/johndauphine/dmt)
 
 ## Release Status
 
-SMT v1.4.0 is published as a
-[stable GitHub Release](https://github.com/johndauphine/smt/releases/tag/v1.4.0).
-Its annotated tag points to release commit
-`3f1e459189e0c90fee0c5d7a42069798064d2994`, whose required CI and acceptance
-gates passed. Linux, macOS, and Windows artifacts are published with verified
-SHA-256 checksums. See
-[docs/release-checklist.md](docs/release-checklist.md#current-release-status)
-for the published status, validation gates, and asset list, and
-[CHANGELOG.md](CHANGELOG.md#140---2026-07-26) for the release notes.
+[SMT v1.5.0](https://github.com/johndauphine/smt/releases/tag/v1.5.0)
+adds SQL Server to PostgreSQL fidelity checks and an experimental AI
+migration workflow. Both are opt-in. The release includes binaries for
+Linux x86-64, macOS Apple silicon and Windows x86-64 with SHA-256 checksums.
+See the [release notes](CHANGELOG.md#150---2026-12-17) and
+[release checklist](docs/release-checklist.md#current-release-status).
 
 ## Supported databases
 
@@ -49,15 +46,18 @@ make build
 ```
 
 Run `./smt` with no arguments to launch the TUI. See `./smt --help` for command
-help and [docs/cli.md](docs/cli.md) for the v1.4 CLI surface contract.
+help and [docs/cli.md](docs/cli.md) for the v1.5 CLI surface contract.
 
 ## Commands
 
 | command | what it does |
 |---------|--------------|
 | `smt init` | build a `config.yaml` with a guided wizard (`--non-interactive` + per-field flags for scripting; `--print` to stdout) |
-| `smt create` | extract source schema and emit CREATE TABLE / CREATE INDEX / etc to `schema.sql` |
-| `smt create --apply` | also execute the generated DDL against the configured target |
+| `smt create` | generate `schema.sql` by default, or rehearse a translation when AI migration is configured |
+| `smt create --apply` | execute the deterministic plan against the configured target |
+| `smt create --draft-only` | check an experimental AI proposal without executing it |
+| `smt ai report` | inspect saved AI migration evidence offline |
+| `smt ai replay` | repeat a saved experiment in fresh scratch databases without model calls |
 | `smt drift` | report read-only drift between the source-derived schema and the live target |
 | `smt snapshot` | save the current source schema as a baseline for future diffing |
 | `smt snapshot list` | list stored snapshots (id, source, schema, table count, captured-at); `--limit N` |
@@ -86,13 +86,13 @@ ai_review:
 
 PostgreSQL, SQL Server, and MySQL target `smt create` and `smt sync` do not require LM Studio, Ollama, OpenAI, Anthropic, Google, or any other AI provider. SMT introspects source schema metadata, maps source types to target types through deterministic rules, renders target DDL, and writes SQL artifacts under `migration.data_dir`. Use `--apply` to execute generated SQL against a live target.
 
-The unreleased opt-in fidelity profiles add source restrictions and diagnostics
+The opt-in fidelity profiles add source restrictions and diagnostics
 for SQL Server to PostgreSQL while preserving existing default output and public
 APIs. See [the CLI fidelity contract](docs/cli.md#opt-in-fidelity-profiles),
 [the separate public API](docs/public-fidelity-api.md), and
 [source-backed behavioral acceptance](docs/behavioral-acceptance.md).
 
-## Unreleased experimental AI migration
+## Experimental AI migration
 
 An explicit `ai_migration` block lets ordinary `smt create` select an
 independent translator and test author. SMT rehearses the proposal and frozen
