@@ -24,11 +24,6 @@ import (
 	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
-// liveScratchReviewed is the single production connector gate. Change it only
-// after separate review of this adapter and explicit live-test authorization.
-// The CLI does not construct this factory.
-const liveScratchReviewed = false
-
 type scratchLogin struct {
 	User, Password string
 }
@@ -66,13 +61,6 @@ func (p *pinnedScratch) close() error {
 }
 
 type scratchConnector func(context.Context, scratchSlotTrust, bool) (*pinnedScratch, error)
-
-func newNativeScratch(config nativeScratchConfig) (*nativeScratch, error) {
-	if !liveScratchReviewed {
-		return nil, fmt.Errorf("native scratch connections are disabled pending execution review")
-	}
-	return newScratchWithConnector(config, connectVerifiedScratch)
-}
 
 func validateScratchConfig(config nativeScratchConfig) error {
 	protectedIPs := make(map[netip.AddrPort]bool, len(config.ProtectedAddresses))

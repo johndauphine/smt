@@ -475,8 +475,8 @@ func TestNativeScratchRejectsUnsafeLeaseAndSurvivesCancellation(t *testing.T) {
 func TestNativeScratchTransportAndMySQLGrantBounds(t *testing.T) {
 	f, _, _, config := scratchFixture(t, "mssql", "postgres", true)
 	_ = f
-	if _, err := newNativeScratch(config); err == nil {
-		t.Fatal("live factory was enabled before review")
+	if _, err := NewNativeScratch(NativeScratchOptions{}); err == nil {
+		t.Fatal("native factory accepted missing independent trust")
 	}
 	allowed := []string{"GRANT USAGE ON *.* TO `fixture`@`localhost`",
 		"GRANT SELECT ON `smtguard`.`lab_slot` TO `fixture`@`localhost`",
@@ -505,7 +505,7 @@ func TestScratchNativeSameReverseAndMySQLPairs(t *testing.T) {
 		source, target string
 		identity       bool
 	}{
-		{"postgres", "postgres", true}, {"postgres", "mssql", true}, {"postgres", "mysql", false},
+		{"postgres", "postgres", true}, {"postgres", "mssql", true},
 	} {
 		t.Run(tt.source+"_"+tt.target, func(t *testing.T) {
 			factory, a, b, _ := scratchFixture(t, tt.source, tt.target, tt.identity)

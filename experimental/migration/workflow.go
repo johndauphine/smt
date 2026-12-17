@@ -27,6 +27,12 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
 	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil}
+	if protected, ok := deps.Scratch.(interface{ ProtectionDigest() string }); ok {
+		b.ProtectionDigest = protected.ProtectionDigest()
+		if !digestHex(b.ProtectionDigest) || req.Preflight == nil || req.Draft {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_attested_protection"})
+		}
+	}
 	_, sourceOK := EngineCapabilities(req.SourceEngine)
 	_, targetOK := EngineCapabilities(req.TargetEngine)
 	if req.MaxAttempts == 0 {
@@ -37,6 +43,20 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
+	if native, ok := deps.Scratch.(interface {
+		ProtectsSource(ResourceIdentity, string) bool
+	}); ok {
+		source, ok := deps.Source.(interface {
+			SourceProtection() (ResourceIdentity, string)
+		})
+		if !ok {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "source_protection_unverified"})
+		}
+		resource, address := source.SourceProtection()
+		if !native.ProtectsSource(resource, address) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "source_omitted_from_protection_inventory"})
+		}
+	}
 	if req.Preflight != nil {
 		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
 			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
@@ -45,6 +65,11 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 			b.ScratchLeaseDigests = scratchLeaseDigests(req.Preflight.SourceScratch, req.Preflight.TargetScratch)
 		}
 	}
+	if native, ok := deps.Scratch.(*NativeScratch); ok &&
+		(req.Preflight == nil || !native.checkAttestedPair(ScratchPair{req.Preflight.SourceScratch, req.Preflight.TargetScratch})) {
+		return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_verified_run_attestation"})
+	}
+
 	err := runPlan(ctx, &b, deps, controls, req)
 	return finish(ctx, deps.Artifacts, b, err)
 }
@@ -61,9 +86,8 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if !validCatalog(catalog, r.SourceEngine) {
 		return &RunError{StagePreflight, "invalid_catalog"}
 	}
-	b.Catalog = cloneCatalog(catalog)
-	r.Tables = catalogTableNames(b.Catalog)
-	r.CatalogGaps = slices.Clone(b.Catalog.Gaps)
+	r.Tables = catalogTableNames(catalog)
+	r.CatalogGaps = slices.Clone(catalog.Gaps)
 	if catalog.Version == CatalogVersion {
 		for _, gap := range assessFacts(catalog) {
 			if !slices.Contains(r.CatalogGaps, gap) {
@@ -74,6 +98,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
+	if _, err := modelDescription(catalog); err != nil {
+		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
+	}
+	b.Catalog = cloneCatalog(catalog)
+
 	sourceProfile := b.Catalog.Profile
 	sourceProfile.Engine, sourceProfile.Namespace = r.SourceEngine, ""
 	targetProfile := req.TargetProfile
@@ -99,9 +128,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	// The test author runs first. The initial translator request is built from
 	// the same catalog and its own instructions, independently of the reply.
 	r.TestCalls++
-	proposal, err := deps.TestAuthor.Generate(ctx, modelRequest(*b, TestAuthor, nil))
+	proposal, err := callModel(ctx, r, deps.TestAuthor, modelRequest(*b, TestAuthor, nil))
 	if err != nil {
-		return dependencyError(ctx, StageProvider, "test_author_failed")
+		return providerRunError(ctx, TestAuthor, err)
 	}
 	cases, err := decodeProposal(proposal.Content)
 	if err != nil {
@@ -134,10 +163,10 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return err
 		}
 		r.DDLCalls++
-		candidate, err := deps.Translator.Generate(ctx, modelRequest(*b, Translator, feedback))
+		candidate, err := callModel(ctx, r, deps.Translator, modelRequest(*b, Translator, feedback))
 		if err != nil {
 			r.Attempts = append(r.Attempts, Attempt{Stage: StageProvider, Issue: "translator_failed"})
-			return dependencyError(ctx, StageProvider, "translator_failed")
+			return providerRunError(ctx, Translator, err)
 		}
 		script := candidate.Content
 		digest := sha(script)
@@ -202,9 +231,9 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 	}
 	r := &b.Report
 	r.DDLCalls++
-	candidate, err := deps.Translator.Generate(ctx, modelRequest(*b, Translator, nil))
+	candidate, err := callModel(ctx, r, deps.Translator, modelRequest(*b, Translator, nil))
 	if err != nil {
-		return dependencyError(ctx, StageProvider, "translator_failed")
+		return providerRunError(ctx, Translator, err)
 	}
 	script := candidate.Content
 	if len(script) > maxScriptBytes || !utf8.ValidString(script) || strings.TrimSpace(script) == "" {
@@ -227,7 +256,8 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 }
 
 func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
-	r := ModelRequest{ProtocolVersion: BundleVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: b.Catalog.Description,
+	description, _ := modelDescription(b.Catalog)
+	r := ModelRequest{ProtocolVersion: BundleVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
 		r.Instructions = testAuthorInstructions
@@ -235,9 +265,47 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 	} else {
 		r.Instructions = translatorInstructions
 		r.TargetNames = slices.Clone(b.TargetNames.Names)
+		r.TargetProfile = b.TargetNames.Profile
 		r.Correction = feedback
 	}
 	return r
+}
+
+func callModel(ctx context.Context, report *Report, model Model, request ModelRequest) (ModelResponse, error) {
+	response, err := model.Generate(ctx, request)
+	// Hosted clients provide safe fixed fields. Caller-injected clients
+	// contribute only bounded labels, the role and numerical accounting.
+	call := response.Call
+	call.Role = request.Role
+	if len(call.Model) > 128 || strings.ContainsAny(call.Model, "\r\n\x00") {
+		call.Model = ""
+	}
+	switch call.Finish {
+	case "completed", "stop", "incomplete", "length":
+	default:
+		call.Finish = ""
+	}
+	if err != nil {
+		var provider *ProviderError
+		if errors.As(err, &provider) {
+			call.Failure = provider.Kind
+		} else {
+			call.Failure = ProviderUnavailable
+		}
+	}
+	report.ModelCalls = append(report.ModelCalls, call)
+	return response, err
+}
+
+func providerRunError(ctx context.Context, role Role, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var provider *ProviderError
+	if errors.As(err, &provider) {
+		return &RunError{StageProvider, string(role) + "_" + string(provider.Kind)}
+	}
+	return &RunError{StageProvider, string(role) + "_failed"}
 }
 
 func correction(attempt Attempt, refs []ReferenceResult, tests []FrozenCase) *Correction {
@@ -382,6 +450,12 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
 	}
 
+	if saved.ProtectionDigest != "" {
+		protected, ok := deps.Scratch.(interface{ ProtectionDigest() string })
+		if !ok || protected.ProtectionDigest() != saved.ProtectionDigest {
+			return finish(ctx, nil, b, &RunError{StageReplay, "replay_protection_inventory_changed"})
+		}
+	}
 	if saved.RequireAttestedReplay {
 		if deps.Labs == nil || CheckLabPair(deps.Labs.Source, deps.Labs.Target, saved.Report.SourceEngine, saved.Report.TargetEngine) != nil {
 			return finish(ctx, nil, b, &RunError{StageReplay, "scratch_replay_attestation_required"})
@@ -394,6 +468,11 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 		}
 	}
 
+	if native, ok := deps.Scratch.(*NativeScratch); ok &&
+		(saved.ProtectionDigest == "" || !saved.RequireAttestedReplay || deps.Labs == nil || !native.checkAttestedPair(*deps.Labs)) {
+		return finish(ctx, nil, b, &RunError{StageReplay, "native_replay_requires_verified_run_attestation"})
+	}
+
 	// Detach all mutable data from the caller before invoking any dependency.
 	_ = json.Unmarshal(raw, &b)
 	b.ParentDigest = trustedDigest
@@ -402,7 +481,7 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 	}
 	b.ReplaySource, b.ReplayBuild = nil, Build{}
 	b.Report.RunID = runID
-	b.Report.TestCalls, b.Report.DDLCalls = 0, 0
+	b.Report.TestCalls, b.Report.DDLCalls, b.Report.ModelCalls = 0, 0, nil
 	b.Report.Stop, b.Report.Replay = "replay", nil
 	b.Report.Outcome = Blocked
 	err := rehearseSelection(ctx, &b, deps.Scratch)

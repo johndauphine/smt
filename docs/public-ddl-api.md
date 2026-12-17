@@ -313,7 +313,8 @@ mutable global state.
 stable schema API. Its Go caller supplies the model roles, catalog reader,
 artifact store and scratch contracts. The public workflow supports scripted
 sessions and can compile typed test actions without a database connection.
-The release checkpoint ships no live AI or scratch execution adapters.
+The guarded native workflow is experimental. Engine pairs remain unqualified
+until native synthetic acceptance passes.
 
 Any future live adapter requires a reviewed scratch-only policy. The adapter
 must validate the complete exact candidate bytes for its engine and namespace,
@@ -342,6 +343,11 @@ opening either restricted session. It validates administrator trust against
 actual database and namespace identities, takes a database advisory lease,
 builds in an empty namespace, and compares the native read-back with the
 source catalog. The observer recompiles frozen test actions and executes
-only those statements under separate test privileges. The native connector
-remains gated pending execution review, and the production CLI supplies no
-native factory at this checkpoint.
+only those statements under separate test privileges. The caller supplies the protected inventory, independent scratch trust,
+credential values and a private durable lease journal to `NewNativeScratch`.
+Native sessions can be opened only by `Plan` or `Replay` after attestation.
+`NewNativeMetadataSource` opens a separately pinned source for catalog-only
+reads. `NewHTTPModel` provides stateless OpenAI Responses and LM Studio
+clients with per-origin and exact-endpoint consent. None of these Go
+constructors loads ambient credentials. See the
+[operator guide](experimental-ai-migration.md) for the initial support limits.

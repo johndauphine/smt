@@ -105,9 +105,10 @@ restricted sessions, confirmed cleanup and model-free replay of a verified
 candidate. The normal deterministic DDL policy continues to govern production
 paths. AI migration has no deployment connection or apply operation.
 
-The selection and compiler checkpoint keeps provider access and generated SQL
-execution disabled. Enabling scratch execution requires review of this policy
-and of the actual execution safeguards.
+The experimental CLI and Go workflow enforce this reviewed boundary through
+independent administrator trust, verified transport, durable lease records
+and exact candidate validation. Qualify engine pairs with dedicated synthetic
+labs before making any support claim.
 
 ## Contribution and safety principles
 

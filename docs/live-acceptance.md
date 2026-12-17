@@ -161,20 +161,18 @@ Artifact:
 
 ## Experimental AI scratch acceptance
 
-The native scratch connector stays disabled pending separate execution review.
 The hermetic scratch tests use scripted SQL connections and require neither a
-database nor a model. They cover the parser, native error attribution, exact
+database nor a model. Native acceptance remains an explicit separate gate. They cover the parser, native error attribution, exact
 candidate statement bytes and typed parameters, identity reset, denied slots
 and privileges, cancellation and cleanup quarantine.
 
-After the execution gate is approved and enabled, the opt-in
-`smt_scratch_integration` build tag enables the synthetic scratch acceptance
-suite. It takes an explicitly named private JSON manifest through
-`SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It refuses non-loopback addresses and
-never loads legacy profiles or secrets. The suite accepts independent
-administrator trust for two pre-provisioned disposable slots per ordered pair,
-recorded target SQL and optional target name overrides. It consumes no model
-credits and never provisions a database.
+The opt-in `smt_scratch_integration` suite takes a private, explicitly named
+synthetic JSON manifest through `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It
+refuses non-loopback addresses and never loads legacy profiles or secrets.
+Each entry carries `Name`, `Options` using `NativeScratchOptions` with synthetic
+credentials, `JournalDir`, `Identity`, `Script` and optional
+`TargetOverrides`. The suite uses pre-provisioned disposable labs and recorded
+SQL. It consumes no model credits and provisions no databases.
 
 Each slot uses a dedicated database and pre-created namespace owned by the
 administrator, a read-only `lab_slot` marker in the separate administrator
@@ -191,7 +189,7 @@ The numeric subset supports bounded integer and decimal declarations, simple
 numeric defaults and checks, named keys, local foreign keys, and ordinary
 indexes. Cross-table foreign-key cycles, MySQL auto-increment without a
 verified original seed, arbitrary expressions, routines, and triggers are
-outside this acceptance scope. Unconfirmed cleanup quarantines the slot in
-the running process. Inspect it under administrator ownership before a new
-run. A subsequent process still refuses a namespace containing leftover
-objects.
+outside this acceptance scope. Native MySQL rehearsal is withheld entirely
+until cleanup can prove table ownership after replacement. Interrupted or
+unconfirmed cleanup retains the private lease journal entry across processes.
+An administrator must review the exact quarantined slot before it is reused.

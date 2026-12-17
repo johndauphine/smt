@@ -24,6 +24,7 @@ type FileState struct {
 // fileStateData is the YAML structure for the state file.
 type fileStateData struct {
 	RunID        string     `yaml:"run_id"`
+	Kind         string     `yaml:"kind,omitempty"`
 	StartedAt    time.Time  `yaml:"started_at"`
 	CompletedAt  *time.Time `yaml:"completed_at,omitempty"`
 	Status       string     `yaml:"status"` // running, success, failed
@@ -103,10 +104,9 @@ func (fs *FileState) save() error {
 	return nil
 }
 
-// CreateRun initializes a new migration run. The file backend does not
-// surface run history, so kind is accepted for interface parity only.
+// CreateRun initializes the current run. The file backend retains only the
+// latest run and stores its optional kind for history attribution.
 func (fs *FileState) CreateRun(id, kind, sourceSchema, targetSchema string, config any, profileName, configPath string) error {
-	_ = kind
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 
@@ -116,6 +116,7 @@ func (fs *FileState) CreateRun(id, kind, sourceSchema, targetSchema string, conf
 
 	fs.state = &fileStateData{
 		RunID:        id,
+		Kind:         kind,
 		StartedAt:    time.Now().UTC(),
 		Status:       "running",
 		Phase:        "initializing",
@@ -185,6 +186,7 @@ func (fs *FileState) GetRunByID(runID string) (*Run, error) {
 func (fs *FileState) currentRun() Run {
 	return Run{
 		ID:           fs.state.RunID,
+		Kind:         fs.state.Kind,
 		StartedAt:    fs.state.StartedAt,
 		CompletedAt:  fs.state.CompletedAt,
 		Status:       fs.state.Status,

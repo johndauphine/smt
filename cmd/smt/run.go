@@ -35,6 +35,7 @@ func createCommandWith(backend *aiCreateBackend) *cli.Command {
 		Usage: "Extract source schema and generate matching target DDL",
 		Flags: []cli.Flag{
 			fidelityFlag(),
+			labTrustFlag(), evidenceKeyFlag(), dataDirFlag(),
 			&cli.StringFlag{Name: "generation", Usage: "Generation mode: auto, ai, or deterministic"},
 			&cli.BoolFlag{Name: "draft-only", Usage: "Prepare an inert AI draft without rehearsal"},
 			&cli.BoolFlag{Name: "allow-cloud", Usage: "Permit this run to disclose selected schema to the configured remote migration roles"},

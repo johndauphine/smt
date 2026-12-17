@@ -15,7 +15,8 @@ import (
 
 type acceptanceScratchPair struct {
 	Name            string
-	Trust           nativeScratchConfig
+	Options         NativeScratchOptions
+	JournalDir      string
 	Identity        bool
 	Script          string
 	TargetOverrides []NameBinding
@@ -25,9 +26,6 @@ type acceptanceScratchPair struct {
 // provisioned labs only. It deliberately shares the shipping connector gate.
 // Never load the legacy profile, secrets store or CRM databases here.
 func TestNativeScratchAcceptance(t *testing.T) {
-	if !liveScratchReviewed {
-		t.Skip("native scratch awaits execution review")
-	}
 	path := os.Getenv("SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST")
 	if path == "" {
 		t.Skip("requires an explicit synthetic scratch manifest")
@@ -49,25 +47,30 @@ func TestNativeScratchAcceptance(t *testing.T) {
 	}
 	for _, entry := range pairs {
 		t.Run(entry.Name, func(t *testing.T) {
-			for _, slot := range []scratchSlotTrust{entry.Trust.Source, entry.Trust.Target} {
+			for _, slot := range []LabTrust{entry.Options.Inventory.Source, entry.Options.Inventory.Target} {
 				address, err := netip.ParseAddrPort(slot.Route.Address)
 				if err != nil || !address.Addr().IsLoopback() {
 					t.Fatal("synthetic acceptance requires loopback-only trusted lab routes")
 				}
 			}
-			factory, err := newNativeScratch(entry.Trust)
+			journal, err := NewFileLeaseJournal(entry.JournalDir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			pair, err := factory.attest(t.Context())
+			entry.Options.Journal = journal
+			factory, err := NewNativeScratch(entry.Options)
 			if err != nil {
 				t.Fatal(err)
 			}
-			leased, err := factory.lease(t.Context(), factory.source)
+			pair, err := factory.Attest(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := entry.Trust.Source
+			leased, err := factory.runner.lease(t.Context(), factory.runner.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := entry.Options.Inventory.Source
 			pub, settings, err := (NativeCatalog{Query: leased.builder.Conn, Engine: src.Resource.Engine, VisibilityAttested: true}).Environment(t.Context())
 			closeErr := leased.Close(context.WithoutCancel(t.Context()))
 			if err != nil || closeErr != nil {
@@ -77,20 +80,20 @@ func TestNativeScratchAcceptance(t *testing.T) {
 			catalog.Profile, catalog.Settings = pub, settings
 			catalog.Profile.Namespace = src.Namespace
 			catalog.Description = describeCatalog(catalog)
-			target := entry.Trust.Target.Resource.Engine
+			target := entry.Options.Inventory.Target.Resource.Engine
 			probes := nativeRoutesCases
 			if !entry.Identity {
 				probes = `{"cases":[{"id":"ordinary_pair","steps":[{"op":"insert","table":"route","values":{"routeid":{"bind":"int64","value":"41"}}},
 					{"op":"insert","table":"stop","values":{"routeid":{"from":"route","column":"routeid"},"stopno":1,"cost":12.345}}]}]}`
 			}
 			request := Request{RunID: strings.ReplaceAll(entry.Name, "-", "_"), SourceEngine: src.Resource.Engine, TargetEngine: target,
-				TargetProfile: EngineProfile{Engine: target, Version: entry.Trust.Target.Version}, TargetOverrides: entry.TargetOverrides,
+				TargetProfile: EngineProfile{Engine: target, Version: entry.Options.Inventory.Target.Version}, TargetOverrides: entry.TargetOverrides,
 				Scope: Scope{Required: []Operation{Insert}}, MaxAttempts: 1,
 				Preflight: &Preflight{Translator: ProviderRoute{Model: "recorded", Endpoint: "http://127.0.0.1"},
 					TestAuthor:    ProviderRoute{Model: "recorded", Endpoint: "http://127.0.0.1"},
 					SourceScratch: pair.Source, TargetScratch: pair.Target}}
 			result, err := Plan(t.Context(), request, Dependencies{
-				Source: scratchFixtureCatalog{catalog}, Scratch: factory, Artifacts: &MemoryArtifacts{},
+				Source: protectedFixtureCatalog{catalog, entry.Options.Inventory.Protected[0], entry.Options.Inventory.ProtectedAddresses[0]}, Scratch: factory, Artifacts: &MemoryArtifacts{},
 				TestAuthor: scratchFixtureModel(func(ModelRequest) (string, error) { return probes, nil }),
 				Translator: scratchFixtureModel(func(r ModelRequest) (string, error) {
 					if r.Correction != nil {
@@ -104,4 +107,15 @@ func TestNativeScratchAcceptance(t *testing.T) {
 			}
 		})
 	}
+}
+
+type protectedFixtureCatalog struct {
+	catalog  Catalog
+	resource ResourceIdentity
+	address  string
+}
+
+func (x protectedFixtureCatalog) ReadCatalog(context.Context) (Catalog, error) { return x.catalog, nil }
+func (x protectedFixtureCatalog) SourceProtection() (ResourceIdentity, string) {
+	return x.resource, x.address
 }

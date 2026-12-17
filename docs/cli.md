@@ -218,10 +218,14 @@ opt-in fidelity and lossy fallback. `--draft-only` requires AI and also refuses
 apply flags with a missing AI configuration. Drafts use inert evidence
 artifacts. `--allow-cloud` grants consent for this run's configured and resolved
 provider origins. A regular AI create requires two independently attested
-scratch leases. Provider access and generated SQL execution remain disabled
-in the selection and compiler checkpoint.
+scratch leases from an independent `--lab-trust FILE` manifest. Rehearsal
+with MySQL in either role is unavailable until cleanup can prove table
+ownership after replacement. Static drafts can use supported MySQL metadata.
 
 `smt ai report --bundle FILE` reads local evidence without loading provider
 configuration. `--run RUN_ID` looks in the local data directory, with optional
-`--data-dir`. Replay requires a trusted bundle digest and fresh scratch
-attestation. CLI scratch replay is disabled pending the execution review.
+`--data-dir`. Replay requires a trusted bundle digest or public verification
+key and the administrator trust manifest for fresh scratch. It never opens a
+production source or loads provider keys. See the
+[experimental operator guide](experimental-ai-migration.md) for configuration,
+evidence, and support limits.

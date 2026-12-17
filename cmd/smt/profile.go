@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/urfave/cli/v2"
-	"gopkg.in/yaml.v3"
 
 	"github.com/johndauphine/smt/internal/checkpoint"
 	"github.com/johndauphine/smt/internal/config"
@@ -40,7 +39,7 @@ func profileCommand() *cli.Command {
 
 func profileSave(c *cli.Context) error {
 	configPath, _ := configPathOf(c)
-	cfg, err := config.Load(configPath)
+	cfg, payload, err := config.ReadProfileInput(configPath)
 	if err != nil {
 		return err
 	}
@@ -52,10 +51,6 @@ func profileSave(c *cli.Context) error {
 			base := filepath.Base(configPath)
 			name = strings.TrimSuffix(base, filepath.Ext(base))
 		}
-	}
-	payload, err := yaml.Marshal(cfg)
-	if err != nil {
-		return err
 	}
 
 	state, err := openProfileStore()

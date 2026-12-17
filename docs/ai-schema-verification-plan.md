@@ -1,6 +1,6 @@
 # AI-first schema translation and behavioral verification in SMT
 
-**Implementation handoff · 16 December 2026 · Proposed design, no feature shipped**
+**Implementation handoff · 16 December 2026 · Engine qualification remains pending**
 
 ## Start here in a new Codex or Claude session
 
@@ -32,7 +32,7 @@ The first release produces proposals, verification evidence and offline reports.
 
 ## Operator experience
 
-These are **proposed** commands. Existing deterministic `smt create --apply` renders again within its own invocation. It does not read the previously reviewed `schema.sql`. Preserve that contract for deterministic users.
+The [experimental operator guide](experimental-ai-migration.md) describes the current forms and independent trust inputs for these commands. Existing deterministic `smt create --apply` renders again within its own invocation. It does not read the previously reviewed `schema.sql`. Preserve that contract for deterministic users.
 
 ```sh
 smt -c migration.yaml create                 # auto-select by configuration

@@ -13,6 +13,7 @@ import (
 // AIMigration contains routing configuration only. Credentials remain
 // references until the configured runner completes preflight.
 type AIMigration struct {
+	TargetVersion   string                       `yaml:"target_version,omitempty"`
 	Provider        string                       `yaml:"provider,omitempty"`
 	Translator      MigrationRole                `yaml:"translator,omitempty"`
 	TestAuthor      MigrationRole                `yaml:"test_author,omitempty"`
@@ -122,13 +123,13 @@ func (c AIMigration) Validate() error {
 	}
 	for name, conn := range c.Connections {
 		if !migrationAlias.MatchString(name) || !isValidDriverType(conn.Type) || conn.Host == "" ||
-			conn.Database == "" || conn.User == "" || conn.Port < 0 || conn.Port > 65535 ||
+			conn.Database == "" || conn.Port < 0 || conn.Port > 65535 ||
 			(conn.Password != "" && !scratchPasswordReference.MatchString(conn.Password)) {
 			return fmt.Errorf("invalid ai_migration scratch connection or password reference")
 		}
 	}
 	for _, name := range []string{c.Scratch.Source, c.Scratch.Target} {
-		if name != "" {
+		if name != "" && len(c.Connections) > 0 {
 			if _, exists := c.Connections[name]; !exists {
 				return fmt.Errorf("ai_migration scratch reference does not name a connection")
 			}
@@ -223,4 +224,27 @@ func preserveAIReferences(data []byte) ([]byte, *AIMigration, error) {
 	fields["ai_migration"] = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
 	raw, err := yaml.Marshal(fields)
 	return raw, intent.Migration, err
+}
+
+// ReadProfileInput preserves unresolved references for AI-aware profiles.
+// Legacy profiles retain their established resolved serialization behavior.
+func ReadProfileInput(path string) (*Config, []byte, error) {
+	raw, err := ReadFile(path, LoadOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	intent, err := InspectGeneration(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if intent.Migration != nil {
+		cfg, err := RawAIConfig(raw)
+		return cfg, raw, err
+	}
+	cfg, err := LoadBytes(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := yaml.Marshal(cfg)
+	return cfg, data, err
 }

@@ -26,6 +26,8 @@ type scratchSlot struct {
 }
 
 type nativeScratch struct {
+	journal        LeaseJournal
+	protection     string
 	source, target *scratchSlot
 	protected      []scratchResource
 	dial           scratchConnector
@@ -85,6 +87,7 @@ func (f *nativeScratch) attest(ctx context.Context) (ScratchPair, error) {
 }
 
 type nativeScratchSession struct {
+	reservation     LeaseReservation
 	slot            *scratchSlot
 	builder, writer *pinnedScratch
 	identity        LabIdentity
@@ -187,6 +190,14 @@ func (f *nativeScratch) lease(ctx context.Context, slot *scratchSlot) (*nativeSc
 	if err != nil || len(inventory) != 0 {
 		s.uncertain = true
 		return nil, fmt.Errorf("scratch namespace is occupied or inspection failed")
+	}
+	if f.journal != nil {
+		key := jsonDigest(trust.Resource)
+		reservation, err := f.journal.Reserve(leaseCtx, key, slot.leaseID)
+		if err != nil {
+			return nil, fmt.Errorf("scratch slot has an outstanding lease or quarantine record")
+		}
+		s.reservation = reservation
 	}
 	s.identity = builderID
 	s.identity.Lease, s.identity.PrivilegesVerified = slot.leaseID, true
@@ -309,13 +320,11 @@ func (s *nativeScratchSession) tableIdentity(ctx context.Context, table string) 
 	switch s.slot.trust.Resource.Engine {
 	case "postgres":
 		q = `SELECT c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-			WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'`
+			WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r' AND pg_catalog.pg_get_userbyid(c.relowner)=CURRENT_USER`
 	case "mssql":
-		q = `SELECT CONVERT(varchar(24),t.object_id) FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name=@p1 AND t.name=@p2`
+		q = `SELECT CONVERT(varchar(24),t.object_id) FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name=@p1 AND t.name=@p2 AND COALESCE(t.principal_id,s.principal_id)=USER_ID()`
 	default:
-		q = `SELECT CONCAT(TABLE_NAME,':',COALESCE(CAST(CREATE_TIME AS CHAR),''),':',ENGINE)
-			FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ?
-			AND TABLE_TYPE='BASE TABLE' AND ENGINE='InnoDB'`
+		return "", fmt.Errorf("replacement-proof cleanup is unavailable for this engine")
 	}
 	step, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
 	defer cancel()
@@ -359,6 +368,11 @@ func (s *nativeScratchSession) Close(ctx context.Context) error {
 			}
 		}
 		if s.builder.close() != nil {
+			s.uncertain = true
+		}
+	}
+	if s.reservation != nil {
+		if err := s.reservation.Complete(cleanup, !s.uncertain); err != nil {
 			s.uncertain = true
 		}
 	}

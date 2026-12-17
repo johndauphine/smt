@@ -74,11 +74,13 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 // The host must enforce this origin in its transport, including redirects.
 type ProviderRoute struct {
 	Model, Endpoint string
+	Kind            HTTPModelKind
 }
 
 type Disclosure struct {
-	LocalOnly      bool
-	AllowedOrigins []string
+	LocalOnly        bool
+	AllowedOrigins   []string
+	AllowedEndpoints []string
 }
 
 func ProviderOrigin(route ProviderRoute) (origin string, local bool, err error) {

@@ -76,10 +76,13 @@ slack:
   channel: "#data-engineering"
   username: smt
 
-# Experimental AI migration preflight. The current build keeps provider
-# access and scratch execution disabled pending policy and safeguards review.
+# Experimental AI migration. Native rehearsal requires an independent
+# administrator trust manifest. Engine pairs remain unqualified.
 # An explicit schema_generation.mode: deterministic continues to take priority.
 # ai_migration:
 #   provider: local-translator  # named caller provider, not a credential
 #   max_attempts: 3
 #   ddl_policy: plain
+
+# See docs/experimental-ai-migration.md for the independent --lab-trust
+# manifest, source metadata credential references, and offline replay.

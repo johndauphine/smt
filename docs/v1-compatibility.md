@@ -104,3 +104,11 @@ renderer fingerprint or the legacy manifest. A model-free replay requires a
 trusted digest and revalidates the frozen inputs and observations before
 attempting a fresh scratch rehearsal. The v1 snapshot and manifest reader
 contracts continue to apply to their existing artifacts.
+
+
+Private AI run directories contain a canonical bundle and a manifest with
+SHA-256 hashes for each artifact, with an optional Ed25519 signature.
+An independently trusted digest or public key authenticates replay inputs.
+A verification claim in an editable report cannot authorize replay or
+create output. SQLite and file-backed history record only sanitized
+operation metadata and outcomes for AI planning and replay.

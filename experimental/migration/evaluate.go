@@ -128,7 +128,7 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 	sessionReq := req
 	sessionReq.SourceCatalog = cloneCatalog(req.SourceCatalog)
 	sessionReq.Names = cloneNames(req.Names)
-	session, build, openErr := factory.Open(ctx, sessionReq)
+	session, build, openErr := openWorkflowScratch(ctx, factory, sessionReq)
 	if session != nil {
 		defer func() {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

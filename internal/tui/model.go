@@ -21,7 +21,6 @@ import (
 	"github.com/johndauphine/smt/internal/logging"
 	"github.com/johndauphine/smt/internal/orchestrator"
 	"github.com/johndauphine/smt/internal/version"
-	"gopkg.in/yaml.v3"
 )
 
 // maxContentLines limits output retained in memory to prevent unbounded growth
@@ -1058,7 +1057,7 @@ func (m Model) profileSaveCmd(name, configFile string) tea.Cmd {
 				}
 			}()
 
-			cfg, err := config.Load(configFile)
+			cfg, payload, err := config.ReadProfileInput(configFile)
 			if err != nil {
 				p.Send(OutputMsg(fmt.Sprintf("Error loading config: %v\n", err)))
 				return
@@ -1070,11 +1069,6 @@ func (m Model) profileSaveCmd(name, configFile string) tea.Cmd {
 					base := filepath.Base(configFile)
 					name = strings.TrimSuffix(base, filepath.Ext(base))
 				}
-			}
-			payload, err := yaml.Marshal(cfg)
-			if err != nil {
-				p.Send(OutputMsg(fmt.Sprintf("Error encoding config: %v\n", err)))
-				return
 			}
 
 			dataDir, err := config.DefaultDataDir()

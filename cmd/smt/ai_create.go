@@ -16,9 +16,10 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
-// Production command registration supplies nil pending the policy and
-// execution review. Tests inject contracts without providers or pools.
+// Dependencies are constructed after selection. Focused tests may inject
+// the original scripted backend directly.
 type aiCreateBackend struct {
+	close     func()
 	directory *secrets.Config // caller-supplied route metadata
 	describe  func(context.Context, config.MigrationRole) (migration.ProviderRoute, error)
 	attest    func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error)
@@ -30,6 +31,10 @@ func configError(message string) error {
 }
 
 func runCreateWith(c *cli.Context, backend *aiCreateBackend) error {
+	return runCreateRuntime(c, backend, realAIRuntime())
+}
+
+func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO) error {
 	selection := migration.Selection{
 		Override: migration.GenerationMode(c.String("generation")), Draft: c.Bool("draft-only"),
 		Apply: c.Bool("apply"), ApplySuggested: c.Bool("apply-suggested"),
@@ -43,7 +48,11 @@ func runCreateWith(c *cli.Context, backend *aiCreateBackend) error {
 	var raw []byte
 	var err error
 	if profile != "" {
-		raw, err = readProfile(profile)
+		reader := edge.profiles
+		if reader == nil {
+			reader = readProfile
+		}
+		raw, err = reader(profile)
 	} else {
 		path, _ = configPathOf(c)
 		raw, err = config.ReadFile(path, config.LoadOptions{})
@@ -99,9 +108,16 @@ func runCreateWith(c *cli.Context, backend *aiCreateBackend) error {
 			return configError(err.Error())
 		}
 	}
-	if backend == nil || (backend.describe == nil && backend.directory == nil) || backend.setup == nil || (!selection.Draft && backend.attest == nil) {
-		return configError("AI migration execution and provider access are disabled in this build pending review")
+	if backend == nil {
+		backend, err = configuredCreate(c, cfg, selection, edge, profile)
+		if err != nil {
+			return configError(err.Error())
+		}
 	}
+	if backend.close != nil {
+		defer backend.close()
+	}
+
 	ctx, cancel := withSignalCancel(c.Context, c.Duration("shutdown-timeout"))
 	defer cancel()
 	return runAICreate(ctx, c, backend, cfg, selection)
@@ -117,7 +133,10 @@ func checkScratchOptions(cfg *config.Config) error {
 	for _, pair := range []struct {
 		ref, engine string
 	}{{ai.Scratch.Source, cfg.Source.Type}, {ai.Scratch.Target, cfg.Target.Type}} {
-		conn := ai.Connections[pair.ref]
+		conn, present := ai.Connections[pair.ref]
+		if !present {
+			continue
+		}
 		if driver.Canonicalize(conn.Type) != pair.engine {
 			return fmt.Errorf("scratch connection must use the same engine as its role")
 		}
@@ -159,6 +178,15 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		if err != nil || (!local && !s.AllowCloud) {
 			return configError("migration role route is invalid or requires --allow-cloud")
 		}
+		if route.Kind != "" {
+			endpoint, _, err := migration.ModelEndpoint(route.Kind, route)
+			if err != nil {
+				return configError("migration provider endpoint is invalid")
+			}
+			if !local {
+				p.Disclosure.AllowedEndpoints = append(p.Disclosure.AllowedEndpoints, endpoint)
+			}
+		}
 		if !local {
 			p.Disclosure.AllowedOrigins = append(p.Disclosure.AllowedOrigins, origin)
 		}
@@ -182,26 +210,34 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	// supplies an unexpected model name.
 	fmt.Fprintln(c.App.Writer, "Generation mode ai selected by migration configuration")
 	for i, route := range []migration.ProviderRoute{p.Translator, p.TestAuthor} {
-		origin, _, _ := migration.ProviderOrigin(route)
+		endpoint := routeLabel(route)
 		label := "translator"
 		if i == 1 {
 			label = "test_author"
 		}
-		fmt.Fprintf(c.App.Writer, "%s uses %s at %s\n", label, safeModelLabel(route.Model), origin)
+		fmt.Fprintf(c.App.Writer, "%s uses %s at %s\n", label, safeModelLabel(route.Model), endpoint)
 	}
 	deps, err := backend.setup(ctx, cfg, translator, tester, p)
 	if err != nil {
 		return configError("migration role credentials or planning dependencies are unavailable")
 	}
+	version := p.TargetScratch.Version
+	if s.Draft {
+		version = cfg.AIMigration.TargetVersion
+	}
 	result, err := migration.Plan(ctx, migration.Request{
 		RunID: uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
-		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: p.TargetScratch.Version},
+		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: version},
 		Scope:         migration.Scope{Required: []migration.Operation{migration.Insert}}, MaxAttempts: cfg.AIMigration.MaxAttempts,
 		MaxOutputTokens: cfg.AIMigration.MaxOutputTokens, Draft: s.Draft, Preflight: &p,
 	}, deps)
 	writeAIReport(c.App.Writer, result.Bundle.Report)
+	migration.WriteEvidenceFindings(c.App.Writer, result.Bundle)
+	if result.Digest != "" {
+		fmt.Fprintf(c.App.Writer, "Evidence SHA-256 %s\n", result.Digest)
+	}
 	if err != nil {
-		return err
+		return aiOperationError(err)
 	}
 	switch result.Bundle.Report.Outcome {
 	case migration.DraftOnly:

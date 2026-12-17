@@ -1,7 +1,7 @@
 // Package migration provides the experimental, dependency-injected workflow for
 // evaluating a schema migration proposal. This milestone supports simulated
 // rehearsals, a metadata-only reader and an experimental scratch adapter.
-// Its live connector stays disabled pending execution review.
+// Native use requires independently provisioned trust and a durable lease journal.
 package migration
 
 import (
@@ -82,6 +82,7 @@ type ModelRequest struct {
 	SourceDescription string
 	TargetEngine      string
 	TargetNames       []NameBinding
+	TargetProfile     EngineProfile
 	RequiredActions   []Operation
 	Correction        *Correction
 }
@@ -99,6 +100,7 @@ type Correction struct {
 }
 
 type ModelResponse struct {
+	Call ModelCall
 	// Content holds the complete response, as SQL text or a JSON proposal.
 	Content string
 }
@@ -311,6 +313,7 @@ type Attempt struct {
 }
 
 type Report struct {
+	ModelCalls      []ModelCall `json:",omitempty"`
 	Counts          CaseCounts
 	CatalogGaps     []CatalogGap
 	RunID           string
@@ -333,6 +336,7 @@ type Report struct {
 }
 
 type Bundle struct {
+	ProtectionDigest      string `json:",omitempty"`
 	RequireAttestedReplay bool
 	ScratchLeaseDigests   [2]string
 	SourceNames           NameMap

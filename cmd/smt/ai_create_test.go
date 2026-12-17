@@ -84,7 +84,7 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
 		{"draft deterministic", createRoutingYAML, []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
 		{"UI draft", createRoutingYAML, []string{"--draft-only", "--deterministic-ui"}, "unavailable in the TUI"},
-		{"configured production boundary", createRoutingYAML, nil, "disabled in this build"},
+		{"configured production boundary", createRoutingYAML, nil, "requires --lab-trust"},
 		{"protected endpoint", strings.Replace(createRoutingYAML, "host: scratch-source.invalid, database: lab", "host: SOURCE.invalid., database: development", 1), nil, "overlaps"},
 		{"null block", "ai_migration: null", nil, "nonempty mapping"},
 		{"literal scratch password", strings.Replace(createRoutingYAML, "${env:SMT_TEST_UNUSED_SOURCE}", "redact-this-value", 1), nil, "password reference"},
