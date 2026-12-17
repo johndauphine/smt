@@ -35,8 +35,11 @@ type crmLab struct {
 func crmRun(t *testing.T, operation func(*testing.T, crmLab, string)) {
 	t.Helper()
 	out := os.Getenv("SMT_AI_FULL_CRM_RESULTS")
-	if out == "" || os.Getenv("SMT_AI_FULL_CRM_INPUT") == "" || os.Getenv("SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST") == "" {
-		t.Skip("requires full CRM inputs, labs and output")
+	if out == "" {
+		t.Skip("requires explicit full CRM output")
+	}
+	if os.Getenv("SMT_AI_FULL_CRM_INPUT") == "" || os.Getenv("SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST") == "" {
+		t.Fatal("explicit CRM run requires the input and scratch manifests")
 	}
 	if !filepath.IsAbs(out) || os.Mkdir(out, 0700) != nil {
 		t.Fatal("need a new private directory")
@@ -96,6 +99,9 @@ func (l crmLab) capture(t *testing.T, target bool, observe func(*nativeScratchSe
 		}
 	}()
 	s.program = program
+	if err := crmSessions(ctx, s); err != nil {
+		t.Fatal(err)
+	}
 	for i, span := range program.spans {
 		table := program.createAt[i]
 		if err := s.executeDDL(ctx, script[span.Start:span.End]); err != nil {
@@ -105,8 +111,9 @@ func (l crmLab) capture(t *testing.T, target bool, observe func(*nativeScratchSe
 			t.Fatalf("target=%t statement %d at %d failed (%s)", target, i+1, span.Start, crmDBError(err))
 		}
 		if table == "" {
+			// The index lifetime is tied to its table.
 			continue
-		} // Index lifetime is tied to its table.
+		}
 		id, err := s.tableIdentity(ctx, table)
 		if err != nil {
 			s.uncertain = true
@@ -136,6 +143,36 @@ func (l crmLab) capture(t *testing.T, target bool, observe func(*nativeScratchSe
 		observe(s, capture)
 	}
 	return capture
+}
+
+// Verify both connections before creating tables. In particular the
+// writer owns the MySQL identity sequence settings and warning buffer
+// used during the scenario, independently of the builder.
+func crmSessions(ctx context.Context, s *nativeScratchSession) error {
+	ctx, cancel := s.operationContext(ctx)
+	defer cancel()
+	var query string
+	switch s.slot.trust.Resource.Engine {
+	case "mysql":
+		query = `SELECT @@session.auto_increment_increment=1 AND @@session.auto_increment_offset=1
+        AND @@session.time_zone IN ('+00:00','UTC') AND @@session.sql_notes=1
+        AND @@session.max_error_count>=2
+        AND (FIND_IN_SET('STRICT_TRANS_TABLES',@@session.sql_mode)>0
+          OR FIND_IN_SET('STRICT_ALL_TABLES',@@session.sql_mode)>0)`
+	case "postgres":
+		query = "SELECT pg_catalog.current_setting('TimeZone') IN ('UTC','Etc/UTC')"
+	case "mssql":
+		query = "SELECT CONVERT(bit,CASE WHEN DATEPART(TZOFFSET,SYSDATETIMEOFFSET())=0 AND SESSIONPROPERTY('ANSI_WARNINGS')=1 THEN 1 ELSE 0 END)"
+	default:
+		return fmt.Errorf("unsupported CRM session")
+	}
+	for _, conn := range []*pinnedScratch{s.builder, s.writer} {
+		var valid bool
+		if err := conn.QueryRowContext(ctx, query).Scan(&valid); err != nil || !valid {
+			return fmt.Errorf("unverified %s CRM session settings", s.slot.trust.Resource.Engine)
+		}
+	}
+	return nil
 }
 
 func crmInspect(ctx context.Context, s *nativeScratchSession, spec crmSpec) (crmCapture, error) {
@@ -187,10 +224,6 @@ func crmInspect(ctx context.Context, s *nativeScratchSession, spec crmSpec) (crm
 		}
 	}
 	if r.Engine == "mysql" {
-		var one bool
-		if err := s.builder.QueryRowContext(ctx, "SELECT @@auto_increment_increment=1 AND @@auto_increment_offset=1").Scan(&one); err != nil || !one {
-			return r, fmt.Errorf("unverified MySQL identity session")
-		}
 		rows, err := s.builder.QueryContext(ctx, "SELECT TABLE_NAME,COLUMN_NAME,EXTRA FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND EXTRA<>'' ORDER BY TABLE_NAME,ORDINAL_POSITION", slot.Namespace)
 		if err != nil {
 			return r, fmt.Errorf("MySQL extra metadata unavailable")

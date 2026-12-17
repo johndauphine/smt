@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 type crmPin struct{ Path, Digest string }
@@ -124,10 +126,76 @@ func crmValidateActions(spec crmSpec, cases []Case) error {
 	return nil
 }
 
+// crmValidateActions already checked the four action shapes and exact
+// selectors. Confirm the semantic prerequisites against the native source
+// before a missing clock assignment can make a repeat appear stable.
+func crmCheckCase(t Table, c Case) error {
+	if len(c.Steps) != 4 || len(c.Steps[2].Values) != 1 {
+		return fmt.Errorf("missing CRM actions for %s", t.Name)
+	}
+	reject := sortedKeys(c.Steps[2].Values)[0]
+	required, ok := columnFact(t, reject)
+	if !ok || required.Nullable || required.Identity != nil || required.Computed != "" {
+		return fmt.Errorf("expected a required writable column on %s.%s", t.Name, reject)
+	}
+	for _, col := range t.ColumnFacts {
+		if !col.HasDefault {
+			continue
+		}
+		v := c.Steps[0].Values[col.Name]
+		switch crmDefault(col) {
+		case "clock":
+			if v.Kind != LocalTimestamp || !crmBound(v) {
+				return fmt.Errorf("missing explicit timestamp on %s.%s", t.Name, col.Name)
+			}
+			if col.Name == "updated_at" {
+				u := c.Steps[1].Values[col.Name]
+				if u.Kind != LocalTimestamp || !crmBound(u) || u.Text == v.Text {
+					return fmt.Errorf("missing timestamp change on %s.%s", t.Name, col.Name)
+				}
+			}
+		case "uuid":
+			id, err := uuid.Parse(v.Text)
+			if v.Kind != Text || err != nil || !strings.EqualFold(v.Text, id.String()) {
+				return fmt.Errorf("missing explicit UUID on %s.%s", t.Name, col.Name)
+			}
+		}
+	}
+	return nil
+}
+
+func TestFullCRMContract(t *testing.T) {
+	tbl := Table{Name: "orders", ColumnFacts: []ColumnFact{{Name: "code"}, {Name: "updated_at", HasDefault: true, Default: "CURRENT_TIMESTAMP"}, {Name: "external_id", HasDefault: true, Default: "uuid()"}}}
+	c := Case{Steps: []Action{
+		{Values: map[string]Value{"updated_at": {Kind: LocalTimestamp, Text: "2025-01-02T00:00:00"}, "external_id": {Kind: Text, Text: "ce3cdb7f-bf5f-49d3-bdce-87e46b762eee"}}},
+		{Values: map[string]Value{"updated_at": {Kind: LocalTimestamp, Text: "2025-01-03T00:00:00"}}},
+		{Values: map[string]Value{"code": {Kind: Null}}}, {},
+	}}
+	if err := crmCheckCase(tbl, c); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 1, 2} {
+		for k, v := range c.Steps[i].Values {
+			delete(c.Steps[i].Values, k)
+			if crmCheckCase(tbl, c) == nil {
+				t.Errorf("missing action %d value %s accepted", i, k)
+			}
+			c.Steps[i].Values[k] = v
+		}
+	}
+	tbl.ColumnFacts[0].Nullable = true
+	if crmCheckCase(tbl, c) == nil {
+		t.Error("nullable column accepted for a required-field rejection")
+	}
+}
+
 func crmPlans(t *testing.T, run func(*testing.T, QualificationCell, crmPlan)) {
 	t.Helper()
 	path := os.Getenv("SMT_AI_FULL_CRM_INPUT")
 	if path == "" {
+		if os.Getenv("SMT_AI_FULL_CRM_SHA256") != "" {
+			t.Fatal("missing pinned input file")
+		}
 		t.Skip("requires pinned CRM model outputs")
 	}
 	var inputs map[string]crmInput

@@ -82,13 +82,15 @@ Each final script matched 60 direct actions on fresh source and target
 copies, twice. Each table received an insert, a changed update, a rejected
 update of a required column and a delete. All 135 rejections matched the
 source reason and resulting data. The catalog checks compare key bindings
-and actions, ordered columns, default and generated-column presence,
-declared decimal precision and temporal domains. The same-engine controls
-also compare native column facts and constraint definitions.
+and actions, ordered columns, integer and floating-point domains, declared
+widths, decimal precision and temporal domains. They also check the
+fixture's literal defaults, clock and UUID generators, generated-column
+presence and the columns referenced by each named check. The same-engine
+controls also compare native column facts and constraint definitions.
 
 The result covers one connected row per table and the observed values.
 Cross-engine check predicates, collations, identity permissions and domain
-limits still require individual review. These differences affect the tested engine pairs.
+limits still require individual review.
 
 - PostgreSQL and MySQL retain at most six of SQL Server's seven fractional
   time digits. The scenarios use UTC instants in the shared date range.

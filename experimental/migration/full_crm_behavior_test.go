@@ -132,11 +132,24 @@ func crmRoundedTotal(row map[string]any) bool {
 	return ok && result.Cmp(rounded) != 0 && total.Cmp(rounded) == 0
 }
 
-func (l crmLab) runScenario(t *testing.T, target bool, path string) crmRunEvidence {
+func (l crmLab) runScenario(t *testing.T, target bool, path string, expected *crmCapture) crmRunEvidence {
 	t.Helper()
 	var run crmRunEvidence
 	l.capture(t, target, func(s *nativeScratchSession, c crmCapture) {
 		run.Capture = c
+		if expected != nil {
+			if err := crmShape(*expected, c); err != nil {
+				digest := fullSave(t, path+".partial.json", run)
+				t.Fatalf("refused before writes: %v, partial=%s", err, digest)
+			}
+		}
+		if !target {
+			for i, table := range c.Tables {
+				if err := crmCheckCase(table, l.plan.cases[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		ctx, cancel := s.operationContext(t.Context())
 		prior, err := crmSnapshot(ctx, s, c)
 		cancel()
@@ -261,22 +274,13 @@ func TestFullCRMCompare(t *testing.T) {
 
 func TestFullCRMBehavior(t *testing.T) {
 	crmRun(t, func(t *testing.T, l crmLab, path string) {
-		src := l.runScenario(t, false, path+"_source")
-		again := l.runScenario(t, false, path+"_source_repeat")
-		if err := crmShape(src.Capture, again.Capture); err != nil {
-			t.Fatal(err)
-		}
+		src := l.runScenario(t, false, path+"_source", nil)
+		again := l.runScenario(t, false, path+"_source_repeat", &src.Capture)
 		if jsonDigest(src.Steps) != jsonDigest(again.Steps) {
 			t.Fatal("unstable source observations")
 		}
-		dst := l.runScenario(t, true, path+"_target")
-		if err := crmShape(src.Capture, dst.Capture); err != nil {
-			t.Fatal(err)
-		}
-		replay := l.runScenario(t, true, path+"_target_repeat")
-		if err := crmShape(dst.Capture, replay.Capture); err != nil {
-			t.Fatal(err)
-		}
+		dst := l.runScenario(t, true, path+"_target", &src.Capture)
+		replay := l.runScenario(t, true, path+"_target_repeat", &dst.Capture)
 		if jsonDigest(dst.Steps) != jsonDigest(replay.Steps) {
 			t.Fatal("target replay changed observations")
 		}

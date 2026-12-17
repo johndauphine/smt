@@ -4,6 +4,8 @@ package migration
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -42,12 +44,50 @@ func crmObjects(t Table, native, indexes bool) ([]string, int) {
 	return bindings, checks
 }
 
+// The native CRM files name every CHECK. Compare each binding separately
+// from the dialect's additional domain checks. The catalog prints string
+// literals with single quotes, which must not count as column references.
+var crmCheckToken = regexp.MustCompile(`'(?:''|[^'])*'|[a-zA-Z_][a-zA-Z0-9_]*`)
+
+func crmCheckBindings(t Table) map[string][]string {
+	bindings := map[string][]string{}
+	for _, obj := range t.Objects {
+		if obj.Kind != CheckObject {
+			continue
+		}
+		name := strings.ToLower(obj.Name)
+		refs := map[string]bool{}
+		for _, word := range crmCheckToken.FindAllString(strings.ToLower(obj.Definition), -1) {
+			if slices.Contains(t.Columns, word) {
+				refs[word] = true
+			}
+		}
+		bindings[name] = slices.Sorted(maps.Keys(refs))
+	}
+	return bindings
+}
+
+func crmCheckCoverage(t, u Table) error {
+	want, got := crmCheckBindings(t), crmCheckBindings(u)
+	for _, n := range slices.Sorted(maps.Keys(want)) {
+		if len(want[n]) == 0 || !slices.Equal(want[n], got[n]) {
+			return fmt.Errorf("missing or changed CHECK binding %s.%s", t.Name, n)
+		}
+	}
+	return nil
+}
+
 // The fixture has both calendar values and instants. Accept UTC
 // serialization of instants only where the receiving engine tracks them.
 func crmTemporalKind(engine string, c ColumnFact) string {
 	switch crmBase(c) {
-	case "date", "time":
-		return crmBase(c)
+	case "date":
+		return "date"
+	case "time":
+		if strings.HasSuffix(c.NativeType, " with time zone") {
+			return "offset time"
+		}
+		return "time"
 	case "datetimeoffset":
 		return "instant"
 	case "timestamp":
@@ -56,6 +96,192 @@ func crmTemporalKind(engine string, c ColumnFact) string {
 		}
 	}
 	return "local"
+}
+
+// The pinned sources have three clock/UUID families, plain literals and
+// empty documents. Compare their catalog spellings without executing the
+// defaults. The suites supply fixed times and UUIDs, so a static replacement
+// would otherwise be invisible to every write.
+func crmDefault(c ColumnFact) string {
+	v := c.Default
+	for strings.HasPrefix(v, "(") && strings.HasSuffix(v, ")") {
+		v = v[1 : len(v)-1]
+	}
+	switch strings.ToLower(v) {
+	case "current_timestamp", "current_timestamp(6)", "utc_timestamp(6)", "getutcdate()", "sysutcdatetime()", "sysdatetimeoffset()", "clock_timestamp()",
+		"todatetimeoffset(sysutcdatetime(),'+00:00')", "clock_timestamp() at time zone 'utc'::text", "current_timestamp(6) at time zone 'utc'::text":
+		return "clock"
+	case "gen_random_uuid()", "newid()", "uuid()":
+		return "uuid"
+	case "json_object()", "'{}'::jsonb":
+		return "literal:{}"
+	case "json_array()", "'{}'::text[]":
+		return "literal:[]"
+	case "true":
+		return "literal:1"
+	case "false":
+		return "literal:0"
+	}
+	v = strings.TrimSuffix(strings.TrimSuffix(v, "::character varying"), "::bpchar")
+	if validNumber(v) {
+		v = canonicalNumber(v)
+	}
+	if len(v) >= 2 && v[0] == 39 && v[len(v)-1] == 39 {
+		v = v[1 : len(v)-1]
+	}
+	return "literal:" + v
+}
+
+func crmBoolean(c ColumnFact) bool {
+	return crmBase(c) == "boolean" || crmBase(c) == "bit" || c.NativeType == "tinyint(1)"
+}
+
+func crmInteger(src, dst string, c, d ColumnFact) bool {
+	if crmBoolean(c) || crmBoolean(d) {
+		return crmBoolean(c) && crmBoolean(d)
+	}
+	from, err := numericColumnShape(src, c)
+	if err != nil {
+		return false
+	}
+	to, err := numericColumnShape(dst, d)
+	if err != nil {
+		return false
+	}
+	if from.unsigned && from.bits == 64 && c.Name == "id" && c.Identity != nil {
+		// The sole unsigned BIGINT is payments.id. PostgreSQL native
+		// identities have the narrower range called out in crmScope.
+		return dst == "postgres" && to.bits == 64 || dst == "mssql" && to.precision == 20 && to.scale == 0
+	}
+	if to.bits == 0 || !from.unsigned && to.unsigned {
+		return false
+	}
+	if from.unsigned && !to.unsigned {
+		return to.bits > from.bits
+	}
+	return to.bits >= from.bits
+}
+
+func crmDouble(engine string, c ColumnFact) bool {
+	return crmBase(c) == "double" || engine == "mssql" && crmBase(c) == "float" && c.Precision != nil && *c.Precision == 53
+}
+
+// SQL Server reports national character widths in bytes and MAX as -1.
+// Legacy LOB lengths are pointer sizes. Do not treat those as capacities.
+func crmWidth(c ColumnFact) int64 {
+	switch crmBase(c) {
+	case "text", "ntext", "longtext", "mediumtext", "image", "blob", "mediumblob", "longblob", "bytea":
+		return -1
+	}
+	if c.Length == nil {
+		return 0
+	}
+	n := *c.Length
+	if n > 0 && (crmBase(c) == "nvarchar" || crmBase(c) == "nchar") {
+		n /= 2
+	}
+	return n
+}
+
+func crmTextDomain(dst string, c, d ColumnFact) bool {
+	if dst == "mysql" && crmBase(d) == "text" {
+		return false
+	} // MySQL TEXT is bounded to 64 KiB.
+	switch crmBase(d) {
+	case "varchar", "nvarchar", "nchar", "char", "character", "text", "longtext":
+	default:
+		return false
+	}
+	if dst == "mssql" && crmBase(d) != "nvarchar" && crmBase(d) != "nchar" {
+		return false
+	}
+	fixed := func(x ColumnFact) bool {
+		return crmBase(x) == "char" || crmBase(x) == "nchar" || strings.HasPrefix(x.NativeType, "character(")
+	}
+	if fixed(c) != fixed(d) {
+		return false
+	}
+	a, b := crmWidth(c), crmWidth(d)
+	if a == 0 || b == 0 {
+		return false
+	}
+	if b == -1 {
+		return a == -1 || dst == "mssql" && a > 4000 || crmBase(c) == "tinytext" && dst == "postgres"
+	}
+	return a == b
+}
+
+func crmStorage(src, dst string, c, d ColumnFact) error {
+	if crmTemporal(c) || crmTemporal(d) {
+		if !crmTemporal(c) || !crmTemporal(d) || crmTemporalKind(src, c) != crmTemporalKind(dst, d) {
+			return fmt.Errorf("temporal domain")
+		}
+		if crmBase(c) == "date" {
+			return nil
+		}
+		var expected int64
+		switch {
+		case c.TimeScale != nil:
+			expected = *c.TimeScale
+		case src == "mssql" && crmBase(c) == "datetime":
+			expected = 3
+		case src == "mssql" && crmBase(c) == "smalldatetime":
+			expected = 0
+		default:
+			return fmt.Errorf("unknown source time precision")
+		}
+		if src == "mssql" {
+			expected = min(expected, 6)
+		}
+		if d.TimeScale == nil || *d.TimeScale != expected {
+			return fmt.Errorf("timestamp precision")
+		}
+		return nil
+	}
+	if crmBinary(c) || crmBinary(d) {
+		if !crmBinary(c) || !crmBinary(d) {
+			return fmt.Errorf("binary domain")
+		}
+		if dst == "mysql" && crmWidth(c) == -1 && crmBase(d) != "longblob" {
+			return fmt.Errorf("shortened binary LOB")
+		}
+		if dst != "postgres" && (crmWidth(c) != crmWidth(d) || (crmBase(c) == "binary") != (crmBase(d) == "binary")) {
+			return fmt.Errorf("binary domain or length")
+		}
+		return nil
+	}
+	if c.Name == "employee_uuid" || c.Name == "external_id" {
+		if dst == "postgres" && crmBase(d) == "uuid" || dst == "mssql" && crmBase(d) == "uniqueidentifier" || dst == "mysql" && d.NativeType == "char(36)" {
+			return nil
+		}
+		return fmt.Errorf("UUID domain")
+	}
+	switch crmBase(c) {
+	case "int", "integer", "bigint", "smallint", "tinyint", "boolean", "bit":
+		if !crmInteger(src, dst, c, d) {
+			return fmt.Errorf("integer or boolean domain")
+		}
+	case "float", "real", "double":
+		if !slices.Contains([]string{"float", "real", "double"}, crmBase(d)) || crmDouble(src, c) != crmDouble(dst, d) {
+			return fmt.Errorf("floating point precision")
+		}
+	case "decimal", "numeric", "money", "smallmoney":
+		if crmBase(d) != "numeric" && crmBase(d) != "decimal" || c.Scale == nil || d.Scale == nil || c.Precision == nil || d.Precision == nil || *c.Precision != *d.Precision || *c.Scale != *d.Scale || c.Unsigned != d.Unsigned {
+			return fmt.Errorf("numeric precision or scale")
+		}
+	case "json", "jsonb", "text[]", "bigint[]", "set":
+		if dst == "mssql" && crmBase(d) == "nvarchar" && crmWidth(d) == -1 || dst == "mysql" && crmBase(d) == "json" || dst == "postgres" && (crmBase(c) == "set" && crmBase(d) == "text[]" || crmBase(c) == "json" && crmBase(d) == "jsonb") {
+			return nil
+		}
+		return fmt.Errorf("document or collection domain")
+	case "char", "nchar", "character", "varchar", "nvarchar", "text", "ntext", "tinytext", "mediumtext", "longtext", "enum":
+		if !crmTextDomain(dst, c, d) {
+			return fmt.Errorf("text domain or width")
+		}
+	default:
+		return fmt.Errorf("unexpected CRM type")
+	}
+	return nil
 }
 
 func crmColumnShape(src, dst string, c, d ColumnFact) error {
@@ -77,44 +303,10 @@ func crmColumnShape(src, dst string, c, d ColumnFact) error {
 	if c.StoredComputed != d.StoredComputed && !(src == "mysql" && c.Name == "margin" && c.Computed != "" && !c.StoredComputed && d.StoredComputed) {
 		return fmt.Errorf("computed storage")
 	}
-	switch crmBase(c) {
-	case "int", "integer", "bigint", "smallint", "tinyint", "boolean", "bit":
-		if !slices.Contains([]string{"int", "integer", "bigint", "smallint", "tinyint", "boolean", "bit", "decimal", "numeric"}, crmBase(d)) {
-			return fmt.Errorf("integer domain")
-		}
-		if c.Unsigned && crmBase(c) == "int" && crmBase(d) != "bigint" {
-			return fmt.Errorf("unsigned integer range")
-		}
-	case "float", "real", "double":
-		if !slices.Contains([]string{"float", "real", "double"}, crmBase(d)) {
-			return fmt.Errorf("floating point domain")
-		}
-	case "decimal", "numeric", "money", "smallmoney":
-		if crmBase(d) != "numeric" && crmBase(d) != "decimal" || c.Scale == nil || d.Scale == nil || c.Precision == nil || d.Precision == nil || *c.Precision != *d.Precision || *c.Scale != *d.Scale {
-			return fmt.Errorf("numeric precision or scale")
-		}
+	if c.HasDefault && crmDefault(c) != crmDefault(d) {
+		return fmt.Errorf("default value or generator")
 	}
-	if crmTemporal(c) || crmTemporal(d) {
-		if !crmTemporal(c) {
-			return fmt.Errorf("unexpected temporal column")
-		}
-		if !crmTemporal(d) || crmTemporalKind(src, c) != crmTemporalKind(dst, d) {
-			return fmt.Errorf("temporal domain")
-		}
-		if c.TimeScale != nil && *c.TimeScale > 0 {
-			expected := *c.TimeScale
-			if src == "mssql" {
-				expected = min(expected, 6)
-			}
-			if d.TimeScale == nil || *d.TimeScale != expected {
-				return fmt.Errorf("timestamp precision")
-			}
-		}
-	}
-	if crmBinary(c) != crmBinary(d) {
-		return fmt.Errorf("binary domain")
-	}
-	return nil
+	return crmStorage(src, dst, c, d)
 }
 
 func crmShape(a, b crmCapture) error {
@@ -134,6 +326,9 @@ func crmShape(a, b crmCapture) error {
 			if err := crmColumnShape(a.Engine, b.Engine, c, u.ColumnFacts[j]); err != nil {
 				return fmt.Errorf("%s.%s: %w", t.Name, c.Name, err)
 			}
+		}
+		if err := crmCheckCoverage(t, u); err != nil {
+			return err
 		}
 		// InnoDB creates supporting indexes for foreign keys implicitly.
 		indexes := native || b.Engine != "mysql"
@@ -169,6 +364,44 @@ func crmScope(t *testing.T, src, dst crmCapture) {
 	}
 }
 
+func TestFullCRMDomains(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		name, src, dst string
+		from, to       ColumnFact
+	}{
+		{"integer into bit", "postgres", "mssql", ColumnFact{NativeType: "integer"}, ColumnFact{NativeType: "bit"}},
+		{"lost sign", "postgres", "mysql", ColumnFact{NativeType: "integer"}, ColumnFact{NativeType: "int unsigned", Unsigned: true}},
+		{"narrow float", "postgres", "mssql", ColumnFact{NativeType: "double precision"}, ColumnFact{NativeType: "real"}},
+		{"Unicode width in bytes", "postgres", "mssql", ColumnFact{NativeType: "character varying(100)", Length: n(100)}, ColumnFact{NativeType: "nvarchar", Length: n(100)}},
+		{"text into number", "postgres", "mysql", ColumnFact{NativeType: "text"}, ColumnFact{NativeType: "int"}},
+		{"LOB into bounded text", "postgres", "mssql", ColumnFact{NativeType: "text"}, ColumnFact{NativeType: "nvarchar", Length: n(40)}},
+		{"short binary", "mssql", "mysql", ColumnFact{NativeType: "binary", Length: n(16)}, ColumnFact{NativeType: "binary(8)", Length: n(8)}},
+		{"lost zero time scale", "postgres", "mysql", ColumnFact{NativeType: "time(0) without time zone", TimeScale: n(0)}, ColumnFact{NativeType: "time(6)", TimeScale: n(6)}},
+		{"lost clock default", "postgres", "mysql", ColumnFact{NativeType: "timestamp with time zone", TimeScale: n(6), HasDefault: true, Default: "CURRENT_TIMESTAMP"}, ColumnFact{NativeType: "timestamp(6)", TimeScale: n(6), HasDefault: true, Default: "2020-01-01 00:00:00"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if crmColumnShape(tc.src, tc.dst, tc.from, tc.to) == nil {
+				t.Error("accepted incompatible column")
+			}
+		})
+	}
+}
+func TestFullCRMCheckBindings(t *testing.T) {
+	src := Table{Name: "products", Columns: []string{"price", "qty"}, Objects: []CatalogObject{{Name: "CK_price", Kind: CheckObject, Definition: "([price] >= 0)"}}}
+	dst := Table{Name: "products", Columns: src.Columns, Objects: []CatalogObject{{Name: "ck_price", Kind: CheckObject, Definition: "CHECK ((price >= 0))"}, {Name: "ck_other", Kind: CheckObject, Definition: "CHECK (qty > 0)"}}}
+	if err := crmCheckCoverage(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	dst.Objects[0].Definition = "CHECK (qty > 0 AND 'price' = 'price')"
+	if crmCheckCoverage(src, dst) == nil {
+		t.Error("accepted check bound to different column")
+	}
+	dst.Objects = dst.Objects[1:]
+	if crmCheckCoverage(src, dst) == nil {
+		t.Error("accepted unrelated replacement check")
+	}
+}
 func TestFullCRMShape(t *testing.T) {
 	ts := ColumnFact{Name: "created_at", NativeType: "timestamp with time zone"}
 	badTime := ts
