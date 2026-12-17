@@ -28,7 +28,7 @@ func TestNativeMixedScratchAcceptance(t *testing.T) {
 	runScratchMatrix(t, nil, true)
 }
 
-func runScratchMatrix(t *testing.T, live *liveAcceptance, mixed bool) {
+func scratchAcceptanceEntries(t *testing.T) map[[2]string]acceptanceScratchPair {
 	t.Helper()
 	path := os.Getenv("SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST")
 	if path == "" {
@@ -74,7 +74,13 @@ func runScratchMatrix(t *testing.T, live *liveAcceptance, mixed bool) {
 			t.Fatal("manifest must provision every admitted ordered direction")
 		}
 	}
-	for _, cell := range cells {
+	return entries
+}
+
+func runScratchMatrix(t *testing.T, live *liveAcceptance, mixed bool) {
+	t.Helper()
+	entries := scratchAcceptanceEntries(t)
+	for _, cell := range QualificationMatrix() {
 		t.Run(cell.Source+"_to_"+cell.Target, func(t *testing.T) {
 			record := matrixRecord{Version: QualificationMatrixVersion, Mode: "native", QualificationCell: cell}
 			if live == nil && !mixed {

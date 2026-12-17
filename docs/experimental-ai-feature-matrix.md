@@ -62,6 +62,48 @@ value, including hexadecimal digits for binary data. A pass covers the
 tested values and operations. It says nothing about maximum native capacities
 or general collation equivalence.
 
+## Full CRM fixture
+
+On 17 December 2026 UTC the [full fixture gate](live-acceptance.md#full-15-table-crm-acceptance)
+exercised the 15 native tables in each of the nine directions on PostgreSQL
+16.13, SQL Server 16.0.4250.1 and MySQL 8.0.46. The native fixtures have
+172, 176 and 177 columns respectively. This is a separate integration test
+for these pinned files. It does not expand the ordinary planner, CLI,
+qualification matrix or deployment capabilities.
+
+OpenAI `gpt-6.3-astra` authored one connected suite per direction before
+DDL generation. Five translations needed complete replacements after
+catalog review. The fixes restored SQL Server clock defaults, preserved
+the scale of computed order totals, carried MySQL secondary indexes to
+PostgreSQL and kept PostgreSQL instants distinct from local MySQL datetimes.
+No generated tests changed during correction.
+
+Each final script matched 60 direct actions on fresh source and target
+copies, twice. Each table received an insert, a changed update, a rejected
+update of a required column and a delete. All 135 rejections matched the
+source reason and resulting data. The catalog checks compare key bindings
+and actions, ordered columns, default and generated-column presence,
+declared decimal precision and temporal domains. The same-engine controls
+also compare native column facts and constraint definitions.
+
+The result covers one connected row per table and the observed values.
+Cross-engine check predicates, collations, identity permissions and domain
+limits still require individual review. These differences affect the tested engine pairs.
+
+- PostgreSQL and MySQL retain at most six of SQL Server's seven fractional
+  time digits. The scenarios use UTC instants in the shared date range.
+  MySQL `TIMESTAMP` and SQL Server `datetimeoffset` have different ranges
+  and offset behavior.
+- Moving from MySQL leaves five `ON UPDATE` clocks without automatic
+  updates on PostgreSQL and SQL Server. The cases supply timestamps
+  explicitly. Both targets store the generated product margin. PostgreSQL
+  also limits the unsigned `payments.id` to a signed identity range.
+- SQL Server infers a non-null result for PostgreSQL's generated
+  `employees.full_name` because both input names are required.
+- Arrays, JSON, UUIDs, enumerations and sets are compared using the values
+  actually stored. The cases do not exhaustively test native syntax, field
+  capacities, default clock execution or rejection of invalid domain members.
+
 ## Additional PostgreSQL coverage
 
 PostgreSQL self-pairs also have hermetic tests for the following domains.

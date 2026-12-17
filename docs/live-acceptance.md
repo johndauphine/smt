@@ -232,6 +232,96 @@ through composite keys, exact stored values and rejection of zero quantity
 by the named check constraint. Controls do not contribute to generated
 case counts or satisfy the direct write requirement.
 
+### Full 15-table CRM acceptance
+
+This test-only gate exercises all 14 CRM tables and the type smoke table
+from the three native [CRM fixtures](../testdata/crm/README.md). It has
+its own fixture-specific grammar and observation code. It shares the
+scratch manifest, TLS checks, roles, leases, catalog reader and cleanup
+with the smaller suites. It cannot load application data, accept a custom
+source or deploy a candidate. Ordinary CLI and Go planning retain their
+[existing feature limits](experimental-ai-feature-matrix.md).
+
+Use a private parent directory, the loopback labs below and explicit
+authorization to send the pinned synthetic SQL files to OpenAI. Supply
+`SMT_AI_OPENAI_ACCEPTANCE_MODEL` and `SMT_AI_OPENAI_ACCEPTANCE_KEY` through
+the process environment. Generation spends credits. The first invocation
+requests nine independent test suites. The second requests nine translations.
+Preserve the first generation log and response hashes before starting the
+second call. No candidate or database observation goes to the test author.
+
+```sh
+set -eu
+umask 077
+export CRM_DIR="$(mktemp -d)"
+run_crm_gate() {
+  GOWORK=off go test -tags smt_scratch_integration -count=1 -parallel=3 \
+    -timeout=40m -v ./experimental/migration -run "$1"
+}
+SMT_AI_FULL_CRM_ROLE=test_author SMT_AI_FULL_CRM_GENERATE="$CRM_DIR/suites" \
+  run_crm_gate '^TestGenerateFullCRM$' > "$CRM_DIR/suites.log"
+SMT_AI_FULL_CRM_ROLE=translator SMT_AI_FULL_CRM_GENERATE="$CRM_DIR/ddls" \
+  run_crm_gate '^TestGenerateFullCRM$' > "$CRM_DIR/ddls.log"
+unset SMT_AI_OPENAI_ACCEPTANCE_KEY
+```
+
+Review the supplied model, reported model, roles and hashes in the logs.
+The following example creates a private input file from those hashes.
+Record its output digest independently. To investigate a failed translation,
+save the failed response, request a fresh complete script in a new directory
+and update only that direction's DDL pin from the new log. Keep the suite
+and its hash unchanged. Never edit the SQL.
+
+```sh
+export SMT_AI_FULL_CRM_INPUT="$CRM_DIR/input.json"
+python3 - <<'PY'
+from hashlib import sha256
+import itertools, json, os, pathlib, re
+root = pathlib.Path(os.environ["CRM_DIR"]).resolve()
+index = {}
+for a, b in itertools.product(("mssql", "postgres", "mysql"), repeat=2):
+    cell = a + "_to_" + b
+    entry = index[cell] = {}
+    for key, role, folder in [("Suite", "test_author", "suites"),
+                              ("DDL", "translator", "ddls")]:
+        log = (root / (folder + ".log")).read_text()
+        path = root / folder / (cell + ".json")
+        digest = sha256(path.read_bytes()).hexdigest()
+        if not re.search(r"CRM " + cell + " " + role +
+                         r" .*finish=completed .*digest=" + digest, log):
+            raise ValueError(cell + " " + role)
+        entry[key] = dict(Path=str(path), Digest=digest)
+file = pathlib.Path(os.environ["SMT_AI_FULL_CRM_INPUT"])
+with file.open("x") as out:
+    json.dump(index, out, indent=2)
+print(sha256(file.read_bytes()).hexdigest())
+PY
+```
+
+Export the independently recorded digest as `SMT_AI_FULL_CRM_SHA256` and
+set `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST` to the private nine-pair manifest.
+Use separate output directories. Confirm that each gate lists all nine
+directions and that no selected test skipped. Keep all outputs private.
+
+```sh
+run_crm_gate '^TestFullCRM(Policy|Shape|Values|Rounding|Compare|Validate)$'
+SMT_AI_FULL_CRM_RESULTS="$CRM_DIR/catalogs" run_crm_gate '^TestFullCRMBuild$'
+SMT_AI_FULL_CRM_RESULTS="$CRM_DIR/observations" run_crm_gate '^TestFullCRMBehavior$'
+```
+
+Each candidate must parse in full before execution. Only 15 ordered table
+declarations are allowed, plus the 15 exact, unqualified index declarations
+required for MySQL → PostgreSQL. The runner submits each original statement
+span intact and checks the live catalog. The behavior gate uses the original
+source twice, then the identical candidate twice, starting empty each time.
+Each action runs as the restricted writer. A match requires the same outcome,
+affected row count and full stored state. A failed update must identify the
+same required column and leave every table unchanged. MySQL Note 1265 is
+recorded only for the fixture's generated two-place line total when exact
+arithmetic independently confirms rounding. Other truncation diagnostics
+stop the run. The full scope and limitations are in the
+[feature matrix](experimental-ai-feature-matrix.md#full-crm-fixture).
+
 ### Scratch lab provisioning
 
 Each slot uses a dedicated database and an administrator-provisioned
