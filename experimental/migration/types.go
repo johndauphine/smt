@@ -29,11 +29,14 @@ type Request struct {
 	RunID        string
 	SourceEngine string
 	TargetEngine string
+	Draft        bool
+	Preflight    *Preflight
 	Scope        Scope
 	// Controls are supplied by the caller, stay separate from the model
 	// proposal, and are never disclosed to either model.
-	Controls    []Case
-	MaxAttempts int // zero defaults to 3, including the first response
+	Controls        []Case
+	MaxAttempts     int // zero defaults to 3, including the first response
+	MaxOutputTokens int // zero defaults to 8192 per response
 }
 
 type Catalog struct {
@@ -65,6 +68,7 @@ const (
 type ModelRequest struct {
 	Role              Role
 	ProtocolVersion   int
+	MaxOutputTokens   int
 	Instructions      string
 	SourceDescription string
 	TargetEngine      string
@@ -245,6 +249,7 @@ const (
 	Differences      Outcome = "differences"
 	Incomplete       Outcome = "incomplete"
 	Blocked          Outcome = "blocked"
+	DraftOnly        Outcome = "draft_only"
 	Cancelled        Outcome = "cancelled"
 )
 
@@ -276,28 +281,30 @@ type Attempt struct {
 }
 
 type Report struct {
-	RunID        string
-	SourceEngine string
-	TargetEngine string
-	Tables       []string
-	Outcome      Outcome
-	Required     []Operation
-	Untested     []Operation
-	CoverageGaps []string
-	Excluded     []string
-	SuiteSHA     string
-	Attempts     []Attempt
-	Selected     *int // zero-based
-	Replay       *Attempt
-	Stop         string
-	DDLCalls     int
-	TestCalls    int
+	RunID           string
+	SourceEngine    string
+	TargetEngine    string
+	Tables          []string
+	Outcome         Outcome
+	Required        []Operation
+	Untested        []Operation
+	CoverageGaps    []string
+	Excluded        []string
+	SuiteSHA        string
+	Attempts        []Attempt
+	Selected        *int // zero-based
+	Replay          *Attempt
+	Stop            string
+	MaxOutputTokens int
+	DDLCalls        int
+	TestCalls       int
 }
 
 type Bundle struct {
 	ParentDigest string `json:",omitempty"`
 	SourceBuild  Build
 	ReplayBuild  Build
+	DraftScript  string            `json:",omitempty"`
 	ReplaySource []ReferenceResult `json:",omitempty"`
 	Version      int
 	Catalog      Catalog

@@ -930,6 +930,9 @@ func (m Model) runSMTCommandCmd(commandName string, parts []string) tea.Cmd {
 			p.Send(OutputMsg(fmt.Sprintf("Running smt %s\n", strings.Join(args, " "))))
 
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			if commandName == "create" {
+				cmd.Env = append(os.Environ(), "SMT_CREATE_FROM_TUI=1")
+			}
 			r, w, pipeErr := os.Pipe()
 			if pipeErr != nil {
 				p.Send(MigrationDoneMsg{Status: "failed", Message: fmt.Sprintf("Error creating pipe: %v", pipeErr)})

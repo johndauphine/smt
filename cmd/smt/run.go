@@ -22,26 +22,34 @@ import (
 // set. By default it writes target-dialect SQL for review without requiring
 // a target connection.
 func createCommand() *cli.Command {
+	command := createCommandWith(nil)
+	command.Action = runCreate
+	return command
+}
+
+func runCreate(c *cli.Context) error { return runCreateWith(c, nil) }
+
+func createCommandWith(backend *aiCreateBackend) *cli.Command {
 	return &cli.Command{
 		Name:  "create",
 		Usage: "Extract source schema and generate matching target DDL",
 		Flags: []cli.Flag{
 			fidelityFlag(),
+			&cli.StringFlag{Name: "generation", Usage: "Generation mode: auto, ai, or deterministic"},
+			&cli.BoolFlag{Name: "draft-only", Usage: "Prepare an inert AI draft without rehearsal"},
+			&cli.BoolFlag{Name: "allow-cloud", Usage: "Permit this run to disclose selected schema to the configured remote migration roles"},
+			&cli.BoolFlag{Name: "deterministic-ui", Hidden: true},
 			&cli.BoolFlag{Name: "apply", Usage: "Execute generated DDL against the target (default: emit SQL for review)"},
 			&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Value: "schema.sql", Usage: "Output file when not applying"},
 			&cli.StringFlag{Name: "source-schema", Usage: "Override source schema from config"},
 			&cli.StringFlag{Name: "target-schema", Usage: "Override target schema from config"},
 			&cli.BoolFlag{Name: "apply-suggested", Usage: "[experimental] On a single-expression render failure, splice the AI-translated fix into the plan and continue instead of aborting (requires an AI provider; AI-authored content is included and clearly marked)"},
 		},
-		Action: runCreate,
+		Action: func(c *cli.Context) error { return runCreateWith(c, backend) },
 	}
 }
 
-func runCreate(c *cli.Context) error {
-	cfg, profileName, configPath, err := loadConfig(c)
-	if err != nil {
-		return err
-	}
+func runDeterministicCreate(c *cli.Context, cfg *config.Config, profileName, configPath string) error {
 	if c.IsSet("source-schema") {
 		cfg.Source.Schema = c.String("source-schema")
 	}

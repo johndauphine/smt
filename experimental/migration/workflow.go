@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -20,22 +21,30 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	for _, control := range req.Controls {
 		controls = append(controls, cloneCase(control))
 	}
-	r := Report{RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
+	if req.MaxOutputTokens == 0 {
+		req.MaxOutputTokens = 8192
+	}
+	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
 	b := Bundle{Version: BundleVersion, Report: r}
 	if req.MaxAttempts == 0 {
 		req.MaxAttempts = 3
 	}
 	if !runIDPattern.MatchString(req.RunID) || req.SourceEngine == "" || req.TargetEngine == "" ||
-		!validScope(r.Required) || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
+		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
 		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
-	err := runPlan(ctx, &b, deps, controls, req.MaxAttempts)
+	if req.Preflight != nil {
+		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
+		}
+	}
+	err := runPlan(ctx, &b, deps, controls, req.MaxAttempts, req.Draft)
 	return finish(ctx, deps.Artifacts, b, err)
 }
 
-func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, limit int) error {
+func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, limit int, draft bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -69,6 +78,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		return &RunError{StageProposal, err.Error()}
 	}
 	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests)
+	if draft {
+		return planDraft(ctx, b, deps)
+	}
 	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.Tests)
 	if err != nil {
 		return err
@@ -141,8 +153,40 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	return nil
 }
 
+// A draft runs both model roles and static validation only. It has no
+// selected executable artifact or behavioral score.
+func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := &b.Report
+	r.DDLCalls++
+	candidate, err := deps.Translator.Generate(ctx, modelRequest(*b, Translator, nil))
+	if err != nil {
+		return dependencyError(ctx, StageProvider, "translator_failed")
+	}
+	script := candidate.Content
+	if len(script) > maxScriptBytes || !utf8.ValidString(script) || strings.TrimSpace(script) == "" {
+		return &RunError{StagePolicy, "script_size_or_encoding"}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	valid, err := deps.Scratch.Validate(ctx, cloneCatalog(b.Catalog), r.TargetEngine, script)
+	if err != nil {
+		return dependencyError(ctx, StagePolicy, "validation_unavailable")
+	}
+	if !valid {
+		r.Attempts = append(r.Attempts, Attempt{Script: script, ScriptSHA: sha(script), Stage: StagePolicy, Issue: "script_refused"})
+		return &RunError{StagePolicy, "script_refused"}
+	}
+	b.DraftScript = script
+	r.Stop, r.Outcome = "rehearsal_not_run", DraftOnly
+	return nil
+}
+
 func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
-	r := ModelRequest{ProtocolVersion: BundleVersion, Role: role, SourceDescription: b.Catalog.Description,
+	r := ModelRequest{ProtocolVersion: BundleVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: b.Catalog.Description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
 		r.Instructions = testAuthorInstructions

@@ -95,3 +95,12 @@ source schema is the new intended baseline.
 
 Renderer version 21 introduces the opt-in fidelity path. Existing legacy SQL is
 preserved; the version distinguishes binaries that understand the new policy.
+
+## Experimental migration evidence
+
+The experimental AI workflow keeps a separate, versioned bundle. Its selection,
+scope, action compiler and replay evidence do not enter the deterministic
+renderer fingerprint or the legacy manifest. A model-free replay requires a
+trusted digest and revalidates the frozen inputs and observations before
+attempting a fresh scratch rehearsal. The v1 snapshot and manifest reader
+contracts continue to apply to their existing artifacts.

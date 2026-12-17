@@ -25,7 +25,7 @@ target:
   # password: ${PG_PASSWORD}
 
 schema_generation:
-  mode: deterministic                  # deterministic
+  # mode: auto                         # deterministic without ai_migration
   unknown_type_policy: fail            # fail | warn | text_fallback
   # fidelity_profile: legacy           # legacy (default) | checked | strict
                                        # checked/strict: MSSQL -> PostgreSQL only
@@ -75,3 +75,11 @@ slack:
   webhook_url: ${SLACK_WEBHOOK_URL}
   channel: "#data-engineering"
   username: smt
+
+# Experimental AI migration preflight. The current build keeps provider
+# access and scratch execution disabled pending policy and safeguards review.
+# An explicit schema_generation.mode: deterministic continues to take priority.
+# ai_migration:
+#   provider: local-translator  # named caller provider, not a credential
+#   max_attempts: 3
+#   ddl_policy: plain

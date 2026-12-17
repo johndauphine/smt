@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/johndauphine/smt/experimental/migration"
+	"github.com/johndauphine/smt/internal/config"
+	"github.com/urfave/cli/v2"
+)
+
+const createRoutingYAML = `
+source: {type: mssql, host: source.invalid, database: development, password: "${file:/unavailable/source}"}
+target: {type: postgres}
+ai_migration:
+  provider: named
+  test_author: {provider: tester, reasoning: low}
+  scratch: {source: first, target: second}
+  connections:
+    first: {type: mssql, host: scratch-source.invalid, database: lab, user: author, password: "${env:SMT_TEST_UNUSED_SOURCE}"}
+    second: {type: postgres, host: scratch-target.invalid, database: lab, user: writer, password: "${env:SMT_TEST_UNUSED_TARGET}"}
+`
+
+type testModel func(context.Context, migration.ModelRequest) (migration.ModelResponse, error)
+
+func (f testModel) Generate(ctx context.Context, r migration.ModelRequest) (migration.ModelResponse, error) {
+	return f(ctx, r)
+}
+
+type testCatalog struct{}
+
+func (testCatalog) ReadCatalog(context.Context) (migration.Catalog, error) {
+	return migration.Catalog{Engine: "mssql", Provenance: "fixture", Description: "synthetic description",
+		Tables: []migration.Table{{Name: "tab", Columns: []string{"id"}}}}, nil
+}
+
+type draftValidator struct{ t *testing.T }
+
+func (v draftValidator) Validate(_ context.Context, _ migration.Catalog, engine, script string) (bool, error) {
+	if engine != "postgres" || script != "synthetic script" {
+		v.t.Fatal("incorrect draft validation input")
+	}
+	return true, nil
+}
+
+func (v draftValidator) Open(context.Context, migration.ScratchRequest) (migration.ScratchSession, migration.Build, error) {
+	v.t.Fatal("draft opened scratch")
+	return nil, migration.Build{}, nil
+}
+
+func runAICommandTest(t *testing.T, raw string, backend *aiCreateBackend, flags ...string) (string, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var writer bytes.Buffer
+	app := &cli.App{Flags: globalFlags(), Commands: []*cli.Command{createCommandWith(backend)}, Writer: &writer, ErrWriter: &writer,
+		ExitErrHandler: func(*cli.Context, error) {}}
+	args := append([]string{"smt", "-c", path, "create"}, flags...)
+	err := app.RunContext(t.Context(), args)
+	return writer.String(), err
+}
+
+func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		raw   string
+		flags []string
+		want  string
+	}{
+		{"draft apply without AI", "", []string{"--draft-only", "--apply"}, "cannot be combined"},
+		{"auto no scratch", strings.Split(createRoutingYAML, "  scratch:")[0], nil, "both scratch"},
+		{"AI apply", createRoutingYAML, []string{"--apply"}, "conflicts"},
+		{"legacy suggestions", createRoutingYAML + "\nai_review: {suggest_fixes: true}\n", nil, "conflicts"},
+		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
+		{"draft deterministic", createRoutingYAML, []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
+		{"UI draft", createRoutingYAML, []string{"--draft-only", "--deterministic-ui"}, "unavailable in the TUI"},
+		{"configured production boundary", createRoutingYAML, nil, "disabled in this build"},
+		{"protected endpoint", strings.Replace(createRoutingYAML, "host: scratch-source.invalid, database: lab", "host: SOURCE.invalid., database: development", 1), nil, "overlaps"},
+		{"null block", "ai_migration: null", nil, "nonempty mapping"},
+		{"literal scratch password", strings.Replace(createRoutingYAML, "${env:SMT_TEST_UNUSED_SOURCE}", "redact-this-value", 1), nil, "password reference"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := runAICommandTest(t, tt.raw, nil, tt.flags...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "redact-this-value") {
+				t.Fatalf("want %q, got %v", tt.want, err)
+			}
+		})
+	}
+}
+
+func TestAICreateDraftRoutingAndPerRoleConsent(t *testing.T) {
+	var aliases []config.MigrationRole
+	var calls []migration.Role
+	var setup bool
+	backend := &aiCreateBackend{
+		describe: func(_ context.Context, role config.MigrationRole) (migration.ProviderRoute, error) {
+			aliases = append(aliases, role)
+			if role.Provider == "named" {
+				return migration.ProviderRoute{Model: "fixture", Endpoint: "http://127.0.0.1:1234"}, nil
+			}
+			return migration.ProviderRoute{Model: "fixture", Endpoint: "https://provider.invalid/v1"}, nil
+		},
+		setup: func(context.Context, *config.Config, config.MigrationRole, config.MigrationRole, migration.Preflight) (migration.Dependencies, error) {
+			setup = true
+			generate := testModel(func(_ context.Context, request migration.ModelRequest) (migration.ModelResponse, error) {
+				calls = append(calls, request.Role)
+				if request.Role == migration.TestAuthor {
+					return migration.ModelResponse{Content: `{"cases":[{"id":"probe","steps":[{"op":"insert","table":"tab","values":{"id":1}}]}]}`}, nil
+				}
+				return migration.ModelResponse{Content: "synthetic script"}, nil
+			})
+			return migration.Dependencies{Source: testCatalog{}, Translator: generate, TestAuthor: generate,
+				Scratch: draftValidator{t}, Artifacts: &migration.MemoryArtifacts{}}, nil
+		},
+	}
+	if _, err := runAICommandTest(t, createRoutingYAML, backend, "--draft-only"); err == nil || setup {
+		t.Fatal("remote test author reached credentials without consent")
+	}
+	aliases = nil
+	out := filepath.Join(t.TempDir(), "schema.sql")
+	if err := os.WriteFile(out, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := runAICommandTest(t, createRoutingYAML, backend, "--draft-only", "--allow-cloud", "--out", out)
+	data, readErr := os.ReadFile(out)
+	if err != nil || readErr != nil || string(data) != "keep" || !setup || !strings.Contains(report, "draft_only") ||
+		len(aliases) != 2 || aliases[0].Provider != "named" || aliases[1].Provider != "tester" || aliases[1].Reasoning != "low" ||
+		len(calls) != 2 || calls[0] != migration.TestAuthor || calls[1] != migration.Translator {
+		t.Fatalf("draft did not route both roles or changed output: report %q, %v, %v", report, err, readErr)
+	}
+}
+
+func TestAICreateRequiresIndependentScratchAttestation(t *testing.T) {
+	called := false
+	backend := &aiCreateBackend{
+		describe: func(context.Context, config.MigrationRole) (migration.ProviderRoute, error) {
+			return migration.ProviderRoute{Model: "fixture", Endpoint: "http://127.0.0.1"}, nil
+		},
+		attest: func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error) {
+			return migration.LabIdentity{}, migration.LabIdentity{}, nil
+		},
+		setup: func(context.Context, *config.Config, config.MigrationRole, config.MigrationRole, migration.Preflight) (migration.Dependencies, error) {
+			called = true
+			return migration.Dependencies{}, errors.New("setup must not run")
+		},
+	}
+	_, err := runAICommandTest(t, createRoutingYAML, backend)
+	if called || err == nil || !strings.Contains(err.Error(), "unverified") {
+		t.Fatalf("unattested scratch was admitted: %v", err)
+	}
+}

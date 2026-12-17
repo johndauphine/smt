@@ -306,3 +306,17 @@ without importing SMT internals. A custom dialect can additionally implement
 and advertise `EvolutionCapabilities`. These optional extensions are separate
 so existing custom dialects remain source compatible. Registries do not share
 mutable global state.
+
+## Experimental AI migration facade
+
+`github.com/johndauphine/smt/experimental/migration` is separate from the
+stable schema API. Its Go caller supplies the model roles, catalog reader,
+artifact store and scratch contracts. The public workflow supports scripted
+sessions and can compile typed test actions without a database connection.
+The release checkpoint ships no live AI or scratch execution adapters.
+
+Any future live adapter requires a reviewed scratch-only policy. The adapter
+must validate the complete exact candidate bytes for its engine and namespace,
+independently attest administrator-designated isolated leases and restricted
+principals, verify applicable disclosure consent, confirm cleanup and replay
+from fresh scratch. The AI workflow has no production target or apply path.

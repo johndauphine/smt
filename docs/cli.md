@@ -203,3 +203,25 @@ continues to report that unresolved behavior, and strict refuses it.
 `smt drift` is the only stable command that uses a non-error status for a
 domain result: `0` means no drift, `8` means drift detected. Other commands map
 errors through the shared exit-code classifier above.
+
+## Experimental AI migration
+
+The experimental create selector accepts `--generation auto|ai|deterministic`.
+An omitted mode behaves as auto. Auto selects AI only when an explicit
+`ai_migration` block provides the migration roles. An explicit deterministic
+pin wins unless the CLI overrides it. The TUI always uses deterministic
+generation. Existing review settings and provider credentials alone leave
+selection deterministic.
+
+AI generation refuses `--apply`, `--apply-suggested`, legacy AI review or fixes,
+opt-in fidelity and lossy fallback. `--draft-only` requires AI and also refuses
+apply flags with a missing AI configuration. Drafts use inert evidence
+artifacts. `--allow-cloud` grants consent for this run's configured and resolved
+provider origins. A regular AI create requires two independently attested
+scratch leases. Provider access and generated SQL execution remain disabled
+in the selection and compiler checkpoint.
+
+`smt ai report --bundle FILE` reads local evidence without loading provider
+configuration. `--run RUN_ID` looks in the local data directory, with optional
+`--data-dir`. Replay requires a trusted bundle digest and fresh scratch
+attestation. CLI scratch replay is disabled pending the execution review.

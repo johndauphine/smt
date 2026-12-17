@@ -65,6 +65,14 @@ func configPathOf(c *cli.Context) (path string, explicit bool) {
 }
 
 func loadProfile(name string) (*config.Config, error) {
+	blob, err := readProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	return config.LoadBytes(blob)
+}
+
+func readProfile(name string) ([]byte, error) {
 	dataDir, err := config.DefaultDataDir()
 	if err != nil {
 		return nil, err
@@ -75,9 +83,5 @@ func loadProfile(name string) (*config.Config, error) {
 	}
 	defer state.Close()
 
-	blob, err := state.GetProfile(name)
-	if err != nil {
-		return nil, err
-	}
-	return config.LoadBytes(blob)
+	return state.GetProfile(name)
 }

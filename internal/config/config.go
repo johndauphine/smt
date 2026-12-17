@@ -148,6 +148,7 @@ type Config struct {
 	Target           TargetConfig           `yaml:"target"`
 	Migration        MigrationConfig        `yaml:"migration"`
 	SchemaGeneration SchemaGenerationConfig `yaml:"schema_generation,omitempty"`
+	AIMigration      *AIMigration           `yaml:"ai_migration,omitempty"`
 	AIReview         AIReviewConfig         `yaml:"ai_review,omitempty"`
 	Profile          ProfileConfig          `yaml:"profile,omitempty"`
 	Slack            *SlackConfig           `yaml:"slack,omitempty"`
@@ -184,9 +185,8 @@ type ProfileConfig struct {
 
 // SchemaGenerationConfig controls deterministic target schema DDL.
 type SchemaGenerationConfig struct {
-	// Mode is "deterministic" by default. Model-authored executable schema
-	// DDL is no longer supported.
-	Mode string `yaml:"mode"`
+	// Mode preserves omission through YAML and profile round trips.
+	Mode string `yaml:"mode,omitempty"`
 
 	// UnknownTypePolicy controls how deterministic mapping handles unsupported
 	// source types. The default is "fail".
@@ -286,6 +286,15 @@ func Load(path string) (*Config, error) {
 
 // LoadWithOptions reads configuration from a YAML file with options.
 func LoadWithOptions(path string, opts LoadOptions) (*Config, error) {
+	data, err := ReadFile(path, opts)
+	if err != nil {
+		return nil, err
+	}
+	return LoadBytes(data)
+}
+
+// ReadFile returns local bytes with the same permission warning as Load.
+func ReadFile(path string, opts LoadOptions) ([]byte, error) {
 	// Check file permissions before reading (warns if insecure)
 	if warning := checkFilePermissions(path); warning != "" && !opts.SuppressWarnings {
 		fmt.Fprint(os.Stderr, warning)
@@ -296,7 +305,7 @@ func LoadWithOptions(path string, opts LoadOptions) (*Config, error) {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
-	return LoadBytes(data)
+	return data, nil
 }
 
 // expandYAMLTemplates expands ${file:path} and ${env:VAR} templates in YAML string.
@@ -335,6 +344,10 @@ func expandYAMLTemplates(yamlStr string) (string, error) {
 
 // LoadBytes reads configuration from YAML bytes.
 func LoadBytes(data []byte) (*Config, error) {
+	data, aiMigration, err := preserveAIReferences(data)
+	if err != nil {
+		return nil, err
+	}
 	// Expand templates (${file:path}, ${env:VAR}, and legacy ${VAR} syntax)
 	expanded, err := expandYAMLTemplates(string(data))
 	if err != nil {
@@ -353,6 +366,7 @@ func LoadBytes(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
+	cfg.AIMigration = aiMigration
 	// Apply defaults
 	if err := cfg.applyDefaults(); err != nil {
 		return nil, fmt.Errorf("applying defaults: %w", err)
@@ -636,9 +650,6 @@ func (c *Config) applyDefaults() error {
 	if !c.hasMigrationKey("create_check_constraints") && !c.hasMigrationDefault("create_check_constraints") {
 		c.Migration.CreateCheckConstraints = true
 	}
-	if c.SchemaGeneration.Mode == "" {
-		c.SchemaGeneration.Mode = driver.SchemaGenerationDeterministic
-	}
 	if c.SchemaGeneration.UnknownTypePolicy == "" {
 		c.SchemaGeneration.UnknownTypePolicy = "fail"
 	}
@@ -904,8 +915,14 @@ func (c *Config) validate() error {
 	if err := validateTableGlobs("exclude_tables", c.Migration.ExcludeTables); err != nil {
 		return err
 	}
-	if c.SchemaGeneration.Mode != "" && c.SchemaGeneration.Mode != driver.SchemaGenerationDeterministic {
-		return fmt.Errorf("schema_generation.mode must be 'deterministic'")
+	switch c.SchemaGeneration.Mode {
+	case "", "auto", driver.SchemaGenerationDeterministic:
+	case "ai":
+		if c.AIMigration == nil {
+			return fmt.Errorf("schema_generation.mode ai requires ai_migration")
+		}
+	default:
+		return fmt.Errorf("schema_generation.mode must be auto, ai or deterministic")
 	}
 	switch c.SchemaGeneration.UnknownTypePolicy {
 	case "", "fail", "warn", "text_fallback":
@@ -989,6 +1006,11 @@ func (c *Config) Sanitized() *Config {
 		sanitized.Slack = &slack
 	}
 
+	if c.AIMigration != nil {
+		ai := *c.AIMigration
+		ai.Connections = nil
+		sanitized.AIMigration = &ai
+	}
 	return &sanitized
 }
 
