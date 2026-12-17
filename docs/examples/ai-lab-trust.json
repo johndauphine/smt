@@ -1,0 +1,98 @@
+{
+  "Version": 1,
+  "Metadata": {
+    "Resource": {
+      "Engine": "mssql",
+      "Server": "METADATA_SERVER_ID",
+      "DatabaseID": "METADATA_DATABASE_ID",
+      "Database": "sourcecatalog"
+    },
+    "Route": {
+      "Address": "192.0.2.10:1433",
+      "ServerName": "source.example.invalid",
+      "SPKISHA256": "METADATA_SPKI_SHA256",
+      "RootPEM": "TUVUQURBVEFfQ0E="
+    },
+    "Namespace": "dbo",
+    "NamespaceID": "METADATA_SCHEMA_ID",
+    "Principal": "metadatareader",
+    "User": "metadatalogin",
+    "Version": "METADATA_SERVER_VERSION"
+  },
+  "Labs": {
+    "Version": 1,
+    "Source": {
+      "Resource": {
+        "Engine": "mssql",
+        "Server": "SOURCE_LAB_SERVER_ID",
+        "DatabaseID": "SOURCE_LAB_DATABASE_ID",
+        "Database": "labsource"
+      },
+      "Route": {
+        "Address": "192.0.2.20:1433",
+        "ServerName": "source-lab.example.invalid",
+        "SPKISHA256": "SOURCE_LAB_SPKI_SHA256",
+        "RootPEM": "U09VUkNFX0xBQl9DQQ=="
+      },
+      "Namespace": "labsource",
+      "NamespaceID": "SOURCE_LAB_SCHEMA_ID",
+      "MarkerSHA256": "SOURCE_LAB_MARKER_SHA256",
+      "Version": "SOURCE_LAB_SERVER_VERSION",
+      "BuilderPrincipal": "sourcebuilder",
+      "WriterPrincipal": "sourcewriter",
+      "BuilderUser": "sourcebuilderlogin",
+      "WriterUser": "sourcewriterlogin"
+    },
+    "Target": {
+      "Resource": {
+        "Engine": "postgres",
+        "Server": "TARGET_LAB_SERVER_ID",
+        "DatabaseID": "TARGET_LAB_DATABASE_ID",
+        "Database": "labtarget"
+      },
+      "Route": {
+        "Address": "192.0.2.30:5432",
+        "ServerName": "target-lab.example.invalid",
+        "SPKISHA256": "TARGET_LAB_SPKI_SHA256",
+        "RootPEM": "VEFSR0VUX0xBQl9DQQ=="
+      },
+      "Namespace": "labtarget",
+      "NamespaceID": "TARGET_LAB_SCHEMA_ID",
+      "MarkerSHA256": "TARGET_LAB_MARKER_SHA256",
+      "Version": "TARGET_LAB_SERVER_VERSION",
+      "BuilderPrincipal": "targetbuilder",
+      "WriterPrincipal": "targetwriter",
+      "BuilderUser": "targetbuilder",
+      "WriterUser": "targetwriter"
+    },
+    "Protected": [
+      {
+        "Engine": "mssql",
+        "Server": "METADATA_SERVER_ID",
+        "DatabaseID": "METADATA_DATABASE_ID",
+        "Database": "sourcecatalog"
+      },
+      {
+        "Engine": "postgres",
+        "Server": "DEPLOYMENT_SERVER_ID",
+        "DatabaseID": "DEPLOYMENT_DATABASE_ID",
+        "Database": "deployment"
+      }
+    ],
+    "ProtectedAddresses": [
+      "192.0.2.10:1433",
+      "192.0.2.40:5432"
+    ]
+  },
+  "SourceAlias": "mssql-lab",
+  "TargetAlias": "postgres-lab",
+  "JournalDirectory": "/private/operator/smt-leases",
+  "SourceCredentials": {
+    "Builder": "${env:SMT_LAB_SOURCE_BUILDER_PASSWORD}",
+    "Writer": "${env:SMT_LAB_SOURCE_WRITER_PASSWORD}"
+  },
+  "TargetCredentials": {
+    "Builder": "${env:SMT_LAB_TARGET_BUILDER_PASSWORD}",
+    "Writer": "${env:SMT_LAB_TARGET_WRITER_PASSWORD}"
+  }
+}

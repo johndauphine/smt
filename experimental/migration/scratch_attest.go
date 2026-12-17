@@ -177,27 +177,24 @@ func verifyMySQLGrants(ctx context.Context, conn *sql.Conn, slot scratchSlotTrus
 		}
 		statements = append(statements, grant)
 	}
-	if rows.Err() != nil || !allowedMySQLGrants(statements, slot.Resource.Database, builder, slot.MySQLIdentity.valid()) {
+	if rows.Err() != nil || !slot.MySQLIdentity.valid() || !allowedMySQLGrants(statements, slot.Resource.Database, builder) {
 		return fmt.Errorf("MySQL grants exceed the attested scratch role")
 	}
 	return nil
 }
 
-func allowedMySQLGrants(statements []string, database string, builder, identityGuard bool) bool {
+func allowedMySQLGrants(statements []string, database string, builder bool) bool {
 	if !slotName(database) {
 		return false
 	}
 	var allowed []string
 	if builder {
-		allowed = []string{"SELECT", "CREATE", "ALTER", "DROP", "INDEX", "REFERENCES"}
-		if identityGuard {
-			allowed = []string{"SELECT", "CREATE", "DROP", "REFERENCES", "LOCK TABLES"}
-		}
+		allowed = []string{"SELECT", "CREATE", "DROP", "REFERENCES", "LOCK TABLES"}
 	} else {
 		allowed = []string{"SELECT", "INSERT", "UPDATE", "DELETE"}
 	}
-	have := make(map[string]bool)
-	marker, identity := false, false
+	have, identity := make(map[string]bool), make(map[string]bool)
+	marker := false
 	for _, statement := range statements {
 		if len(statement) > 2048 || !strings.HasPrefix(statement, "GRANT ") ||
 			strings.Contains(statement, " WITH ") || strings.Contains(statement, " REQUIRE ") {
@@ -222,10 +219,13 @@ func allowedMySQLGrants(statements []string, database string, builder, identityG
 			}
 			marker = true
 		case mysqlIdentityView(database):
-			if !identityGuard || privs != "SELECT, SHOW VIEW" {
-				return false
+			for _, privilege := range strings.Split(privs, ",") {
+				privilege = strings.TrimSpace(privilege)
+				if privilege != "SELECT" && privilege != "SHOW VIEW" {
+					return false
+				}
+				identity[privilege] = true
 			}
-			identity = true
 		case "`" + database + "`.*":
 			for _, priv := range strings.Split(privs, ",") {
 				priv = strings.TrimSpace(priv)
@@ -238,7 +238,7 @@ func allowedMySQLGrants(statements []string, database string, builder, identityG
 			return false
 		}
 	}
-	return marker && identity == identityGuard && len(have) == len(allowed)
+	return marker && identity["SELECT"] && identity["SHOW VIEW"] && len(have) == len(allowed)
 }
 
 // This subset accepts ordinary backtick-quoted account and host names only.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -37,19 +38,30 @@ func aiCommandRuntime(replay *migration.ReplayDependencies, edge aiRuntimeIO) *c
 		}
 	}
 	return &cli.Command{Name: "ai", Usage: "Read or replay experimental migration evidence", Subcommands: []*cli.Command{
-		{Name: "report", Flags: flags(), Action: func(c *cli.Context) error {
-			loaded, err := readAIEvidence(c)
-			if err != nil {
-				return err
-			}
-			writeAIReport(c.App.Writer, loaded.Bundle.Report)
-			migration.WriteEvidenceFindings(c.App.Writer, loaded.Bundle)
-			if !loaded.Authenticated {
-				fmt.Fprintln(c.App.Writer, "Recorded outcome only. Replay requires independently authenticated evidence.")
-			}
-			return nil
-		}},
-		{Name: "replay", Flags: append(flags(), labTrustFlag(), evidenceKeyFlag()), Action: func(c *cli.Context) error {
+		{Name: "report", Usage: "Inspect saved evidence offline",
+			Flags: append(flags(), &cli.BoolFlag{Name: "json", Usage: "Print a machine-readable report and authentication status"}), Action: func(c *cli.Context) error {
+				loaded, err := readAIEvidence(c)
+				if err != nil {
+					return err
+				}
+				if c.Bool("json") {
+					if err := json.NewEncoder(c.App.Writer).Encode(struct {
+						Digest        string
+						Authenticated bool
+						Report        migration.Report
+					}{loaded.Digest, loaded.Authenticated, loaded.Bundle.Report}); err != nil {
+						return exitcodes.NewExitError(err, exitcodes.IOError)
+					}
+					return nil
+				}
+				writeAIReport(c.App.Writer, loaded.Bundle.Report)
+				migration.WriteEvidenceFindings(c.App.Writer, loaded.Bundle)
+				if !loaded.Authenticated {
+					fmt.Fprintln(c.App.Writer, "Recorded outcome only. Replay requires independently authenticated evidence.")
+				}
+				return nil
+			}},
+		{Name: "replay", Usage: "Rehearse authenticated evidence on fresh scratch without a model", Flags: append(flags(), labTrustFlag(), evidenceKeyFlag()), Action: func(c *cli.Context) error {
 			loaded, err := readAIEvidence(c)
 			if err != nil {
 				return err
@@ -79,6 +91,9 @@ func aiCommandRuntime(replay *migration.ReplayDependencies, edge aiRuntimeIO) *c
 			if err != nil {
 				return aiOperationError(err)
 			}
+			if err := aiHistoryError(deps.Artifacts); err != nil {
+				return err
+			}
 			if result.Bundle.Report.Outcome != migration.VerifiedForSuite {
 				return exitcodes.NewExitError(fmt.Errorf("replay did not verify the declared scope"), exitcodes.ValidationError)
 			}
@@ -101,16 +116,19 @@ func makeReplayDependencies(ctx context.Context, c *cli.Context, b migration.Bun
 		(b.TargetNames.Profile.Version != "" && b.TargetNames.Profile.Version != labs.Labs.Target.Version) {
 		return deps, fmt.Errorf("fresh lab trust does not match the saved engine pair")
 	}
+	dir, err := aiDataDir(c, "")
+	if err != nil {
+		return deps, err
+	}
+	if err := checkAIStatePath(c, "", labs, dir); err != nil {
+		return deps, err
+	}
 	sc, err := labsRuntime(labs, edge)
 	if err != nil {
 		return deps, err
 	}
 	if sc.ProtectionDigest() != b.ProtectionDigest {
 		return deps, fmt.Errorf("replay protection inventory changed")
-	}
-	dir, err := aiDataDir(c, "")
-	if err != nil {
-		return deps, err
 	}
 	key, err := readEvidenceSigner(c.String("evidence-key"))
 	if err != nil {
@@ -124,7 +142,7 @@ func makeReplayDependencies(ctx context.Context, c *cli.Context, b migration.Bun
 	if err != nil {
 		return deps, err
 	}
-	return migration.ReplayDependencies{Scratch: sc, Labs: &pair, Artifacts: aiHistoryStore{
+	return migration.ReplayDependencies{Scratch: sc, Labs: &pair, Artifacts: &aiHistoryStore{
 		files: files, dataDir: dir, stateFile: c.String("state-file"), kind: "ai_replay",
 	}}, nil
 }
@@ -134,7 +152,7 @@ func readAIEvidence(c *cli.Context) (migration.LoadedEvidence, error) {
 	if path := c.String("verify-key"); path != "" {
 		key, err := readVerificationKey(path)
 		if err != nil {
-			return migration.LoadedEvidence{}, err
+			return migration.LoadedEvidence{}, configError(err.Error())
 		}
 		trust.PublicKey = key
 	}
@@ -152,17 +170,37 @@ func readAIEvidence(c *cli.Context) (migration.LoadedEvidence, error) {
 		if err == nil && got.Bundle.Report.RunID != id {
 			err = fmt.Errorf("evidence run ID disagrees with its path")
 		}
-		return got, err
+		return got, evidenceReadError(err)
 	} else {
 		abs, err := filepath.Abs(filename)
 		if err != nil {
 			return migration.LoadedEvidence{}, err
 		}
 		if stat, err := os.Lstat(abs); err == nil && stat.IsDir() {
-			return migration.LoadEvidence(abs, trust)
+			got, err := migration.LoadEvidence(abs, trust)
+			return got, evidenceReadError(err)
 		}
-		return migration.LoadStandaloneEvidence(abs, trust)
+		got, err := migration.LoadStandaloneEvidence(abs, trust)
+		return got, evidenceReadError(err)
 	}
+}
+
+func evidenceReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pathError *os.PathError
+	if errors.As(err, &pathError) {
+		return exitcodes.NewExitError(err, exitcodes.IOError)
+	}
+	return exitcodes.NewExitError(err, exitcodes.ValidationError)
+}
+
+func aiHistoryError(store migration.ArtifactStore) error {
+	if history, ok := store.(*aiHistoryStore); ok && history.historyFailed {
+		return exitcodes.NewExitError(fmt.Errorf("AI evidence was saved but run history could not be updated"), exitcodes.StateError)
+	}
+	return nil
 }
 
 func readVerificationKey(path string) (ed25519.PublicKey, error) {
@@ -231,6 +269,11 @@ func writeAIReport(w io.Writer, report migration.Report) {
 	fmt.Fprintln(w, "Engine-pair qualification remains pending. The verdict applies to this run's frozen scope.")
 	fmt.Fprintf(w, "Cases %d matched, %d different, %d unverified, %d excluded, %d proposed.\n",
 		report.Counts.Matched, report.Counts.Different, report.Counts.Unverified, report.Counts.Excluded, report.Counts.Proposed)
+	fmt.Fprintf(w, "Cases %d eligible, %d verified on the source, %d scored.\n",
+		report.Counts.Eligible, report.Counts.VerifiedSource, report.Counts.Scored)
+	for _, issue := range report.ProposalIssues {
+		fmt.Fprintf(w, "Proposal case %d %q reason %q.\n", issue.Position, issue.ID, issue.Reason)
+	}
 	if report.Holdout != nil {
 		counts := report.Holdout.Counts
 		fmt.Fprintf(w, "Held-out cases %d matched, %d different, %d unverified.\n", counts.Matched, counts.Different, counts.Unverified)
@@ -247,7 +290,9 @@ func writeAIReport(w io.Writer, report migration.Report) {
 		fmt.Fprintf(w, "Coverage gaps %q.\n", report.CoverageGaps)
 	}
 	for i, attempt := range report.Attempts {
-		fmt.Fprintf(w, "Attempt %d stage %q %q.\n", i+1, attempt.Stage, attempt.Issue)
+		counts := attempt.Counts
+		fmt.Fprintf(w, "Attempt %d stage %q %q with %d matched, %d different, %d unverified.\n",
+			i+1, attempt.Stage, attempt.Issue, counts.Matched, counts.Different, counts.Unverified)
 	}
 	inspect := -1
 	if report.Selected != nil && *report.Selected >= 0 && *report.Selected < len(report.Attempts) {
@@ -258,41 +303,47 @@ func writeAIReport(w io.Writer, report migration.Report) {
 	}
 	if inspect >= 0 {
 		for _, c := range report.Attempts[inspect].Cases {
+			if c.Control {
+				fmt.Fprintf(w, "Control %q verdict %q.\n", c.ID, c.Verdict)
+			}
 			if c.Verdict != migration.MatchedAcceptance && c.Verdict != migration.MatchedRejection {
 				fmt.Fprintf(w, "Case %q step %d: %q %q\n", c.ID, c.Step, c.Verdict, c.Issue)
 			}
 		}
 	}
+	if report.Stop != "" {
+		fmt.Fprintf(w, "Stopped with %q.\n", report.Stop)
+	}
 }
 
-func writeVerifiedOutput(out string, b migration.Bundle) error {
-	if out == "" {
+func (o *aiOutput) write(b migration.Bundle) error {
+	if o == nil {
 		return nil
 	}
 	script, err := migration.VerifiedSQL(b)
 	if err != nil {
-		return configError(err.Error())
+		return exitcodes.NewExitError(err, exitcodes.ValidationError)
 	}
-	root, err := os.OpenRoot(filepath.Dir(out))
-	if err != nil {
-		return err
+	if err := o.publish(script); err != nil {
+		return exitcodes.NewExitError(err, exitcodes.IOError)
 	}
-	defer root.Close()
-	name := filepath.Base(out)
-	if stat, err := root.Lstat(name); err == nil && !stat.Mode().IsRegular() {
-		return configError("output must be a regular file")
-	} else if err != nil && !os.IsNotExist(err) {
+	return nil
+}
+
+func (o *aiOutput) publish(script string) error {
+	name := filepath.Base(o.path)
+	if err := validAIOutput(o.root, name); err != nil {
 		return err
 	}
 	temp := ".smt-ai-" + uuid.NewString()
-	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, err := o.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer root.Remove(temp)
+	defer o.root.Remove(temp)
 	_, writeErr := io.WriteString(f, script)
 	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return root.Rename(temp, name)
+	return o.root.Rename(temp, name)
 }

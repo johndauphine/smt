@@ -206,26 +206,36 @@ errors through the shared exit-code classifier above.
 
 ## Experimental AI migration
 
-The experimental create selector accepts `--generation auto|ai|deterministic`.
-An omitted mode behaves as auto. Auto selects AI only when an explicit
-`ai_migration` block provides the migration roles. An explicit deterministic
-pin wins unless the CLI overrides it. The TUI always uses deterministic
-generation. Existing review settings and provider credentials alone leave
-selection deterministic.
+`smt create --generation auto|ai|deterministic` selects the generation mode.
+When omitted, a well-formed `ai_migration` block selects AI. An explicit
+deterministic pin wins unless the CLI overrides it. The TUI always uses
+deterministic generation. Provider credentials and legacy review settings
+alone do not opt in.
 
-AI generation refuses `--apply`, `--apply-suggested`, legacy AI review or fixes,
-opt-in fidelity and lossy fallback. `--draft-only` requires AI and also refuses
-apply flags with a missing AI configuration. Drafts use inert evidence
-artifacts. `--allow-cloud` grants consent for this run's configured and resolved
-provider origins. A regular AI create requires two independently attested
-scratch leases from an independent `--lab-trust FILE` manifest. Rehearsal
-with MySQL in either role is unavailable until cleanup can prove table
-ownership after replacement. Static drafts can use supported MySQL metadata.
+Set the independent trust path using `--lab-trust FILE` or
+`SMT_AI_LAB_TRUST`, then use ordinary `smt create`. The explicit flag wins.
+Normal rehearsal requires both attested scratch slots. A metadata-only
+`--draft-only` records inert evidence without scratch slots, scratch
+credentials, or checkpoint writes. All remote roles require per-invocation
+`--allow-cloud`. AI mode refuses apply, legacy AI review or fixes, opt-in
+fidelity, and lossy fallback. See the [operator guide](experimental-ai-migration.md)
+and [feature matrix](experimental-ai-feature-matrix.md).
 
-`smt ai report --bundle FILE` reads local evidence without loading provider
-configuration. `--run RUN_ID` looks in the local data directory, with optional
-`--data-dir`. Replay requires a trusted bundle digest or public verification
-key and the administrator trust manifest for fresh scratch. It never opens a
-production source or loads provider keys. See the
-[experimental operator guide](experimental-ai-migration.md) for configuration,
-evidence, and support limits.
+Ordinary AI create saves exact verified SQL under its private run directory.
+Use `--out FILE` for an explicit export after successful verification.
+Drafts, differences and errors preserve an existing file. Set
+`ai_migration.required_operations` to declare scope. Omission selects inserts.
+
+| Command | Inputs |
+|---|---|
+| `smt ai report` | `--run ID` with optional `--data-dir`, or `--bundle FILE_OR_DIRECTORY`. Use `--json` for machine-readable output. Optional `--digest` or `--verify-key` authenticates evidence. |
+| `smt ai replay` | The same evidence selector, plus an independent digest or verification key and the independent trust path for fresh scratch. Optional `--evidence-key` signs the new evidence. |
+
+Report ignores migration configuration, provider credentials and trust.
+Replay uses fresh scratch and the frozen bytes, scope and tests. It needs no
+provider credentials. Both commands default to `~/.smt` for `--run`, so pass
+a custom `--data-dir` explicitly when create used one. Report can inspect a
+recorded failure with exit 0. Create and replay return exit 4 for differences
+or insufficient evidence. A requested draft can exit 0 without a rehearsal
+verdict. An authenticated replay requires a previously selected script.
+See [operational exits](experimental-ai-migration.md#scope-exit-codes-and-handling-evidence).

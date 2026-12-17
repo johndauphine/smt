@@ -2,7 +2,8 @@
 
 **Matrix version 1.** This records what the adapters admit and what the
 hermetic suite exercises. Native qualification is pending in all nine
-ordered directions.
+ordered directions. The product checkpoint compiled the tagged harness and
+ran the scripted matrix without provider or database connections.
 
 | Source → target | Numeric schemas | Generated identity probe | Mixed typed schemas | Native outcome |
 |---|---|---|---|---|

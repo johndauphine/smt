@@ -77,11 +77,5 @@ func readProfile(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	state, err := checkpoint.New(dataDir)
-	if err != nil {
-		return nil, err
-	}
-	defer state.Close()
-
-	return state.GetProfile(name)
+	return checkpoint.ReadStoredProfile(dataDir, name)
 }

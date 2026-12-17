@@ -518,26 +518,42 @@ func TestNativeScratchRejectsUnsafeLeaseAndSurvivesCancellation(t *testing.T) {
 }
 
 func TestNativeScratchTransportAndMySQLGrantBounds(t *testing.T) {
-	f, _, _, config := scratchFixture(t, "mssql", "postgres", true)
-	_ = f
+	_, _, _, config := scratchFixture(t, "mssql", "postgres", true)
 	if _, err := NewNativeScratch(NativeScratchOptions{}); err == nil {
 		t.Fatal("native factory accepted missing independent trust")
 	}
-	allowed := []string{"GRANT USAGE ON *.* TO `fixture`@`localhost`",
-		"GRANT SELECT ON `smtguard`.`lab_slot` TO `fixture`@`localhost`",
-		"GRANT SELECT, INSERT, UPDATE, DELETE ON `scratchwest`.* TO `fixture`@`localhost`"}
-	if !allowedMySQLGrants(allowed, "scratchwest", false, false) {
-		t.Fatal("restricted MySQL grant rejected")
+	const account = " TO `fixture`@`localhost`"
+	common := []string{"GRANT USAGE ON *.*" + account,
+		"GRANT SELECT ON `smtguard`.`lab_slot`" + account,
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON `scratchwest`.*" + account}
+	projection := " ON `smtguard`.`identityscratchwest`"
+	allowed := append(slices.Clone(common), "GRANT SELECT, SHOW VIEW"+projection+account)
+	if !allowedMySQLGrants(allowed, "scratchwest", false) ||
+		!allowedMySQLGrants(append(slices.Clone(common), "GRANT SHOW VIEW"+projection+account, "GRANT SELECT"+projection+account), "scratchwest", false) {
+		t.Fatal("confined MySQL view grants rejected")
+	}
+	for _, grant := range []string{"GRANT SELECT" + projection + account, "GRANT SHOW VIEW" + projection + account, "GRANT SHOW VIEW ON `smtguard`.*" + account} {
+		if allowedMySQLGrants(append(slices.Clone(common), grant), "scratchwest", false) {
+			t.Fatalf("missing or overbroad definition access was granted: %s", grant)
+		}
 	}
 	for _, extra := range []string{
-		"GRANT SELECT ON *.* TO `fixture`@`localhost`",
-		"GRANT INSERT ON `otherdb`.* TO `fixture`@`localhost`",
-		"GRANT SELECT ON `smtguard`.`lab_slot` TO `fixture`@`localhost` WITH GRANT OPTION",
-		"GRANT `dba`@`localhost` TO `fixture`@`localhost`",
+		"GRANT PROCESS ON *.*" + account,
+		"GRANT INSERT ON `otherdb`.*" + account,
+		"GRANT SHOW VIEW" + projection + account + " WITH GRANT OPTION",
+		"GRANT UPDATE" + projection + account,
+		"GRANT `dba`@`localhost`" + account,
 	} {
-		if allowedMySQLGrants(append(slices.Clone(allowed), extra), "scratchwest", false, false) {
-			t.Fatalf("excess DML privileges accepted: %s", extra)
+		if allowedMySQLGrants(append(slices.Clone(allowed), extra), "scratchwest", false) {
+			t.Fatalf("excess privileges accepted: %s", extra)
 		}
+	}
+	builder := slices.Clone(allowed)
+	builder[2] = "GRANT SELECT, CREATE, DROP, REFERENCES, LOCK TABLES ON `scratchwest`.*" + account
+	if !allowedMySQLGrants(builder, "scratchwest", true) ||
+		allowedMySQLGrants(builder, "scratchwest", false) ||
+		allowedMySQLGrants(append(builder, "GRANT ALTER ON `scratchwest`.*"+account), "scratchwest", true) {
+		t.Fatal("builder was rejected, gained unneeded ALTER, or could be used as a writer")
 	}
 	config.Protected = []scratchResource{config.Source.Resource}
 	if err := validateScratchConfig(config); err == nil {

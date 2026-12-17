@@ -53,7 +53,8 @@ type operatorLabs struct {
 }
 
 func labTrustFlag() cli.Flag {
-	return &cli.StringFlag{Name: "lab-trust", Usage: "Private administrator trust manifest, independent of migration YAML"}
+	return &cli.StringFlag{Name: "lab-trust", EnvVars: []string{"SMT_AI_LAB_TRUST"},
+		Usage: "Private administrator trust manifest supplied independently of migration YAML"}
 }
 
 func evidenceKeyFlag() cli.Flag {
@@ -91,11 +92,16 @@ func readPrivateOperatorFile(filename string, limit int64) ([]byte, error) {
 func readOperatorLabs(filename string) (operatorLabs, error) {
 	var labs operatorLabs
 	if filename == "" {
-		return labs, fmt.Errorf("AI migration requires --lab-trust")
+		return labs, fmt.Errorf("AI migration requires --lab-trust or SMT_AI_LAB_TRUST")
 	}
 	raw, err := readPrivateOperatorFile(filename, 1<<20)
 	if err != nil {
 		return labs, err
+	}
+	keys := json.NewDecoder(bytes.NewReader(raw))
+	keys.UseNumber()
+	if !uniqueTrustKeys(keys, 0) {
+		return labs, fmt.Errorf("invalid or ambiguous administrator trust manifest")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -103,6 +109,41 @@ func readOperatorLabs(filename string) (operatorLabs, error) {
 		return operatorLabs{}, fmt.Errorf("invalid or incompatible administrator trust manifest")
 	}
 	return labs, nil
+}
+
+// Go decodes JSON field names case-insensitively. Reject duplicate spellings
+// before decoding so an identity cannot be silently replaced by a later value.
+func uniqueTrustKeys(dec *json.Decoder, depth int) bool {
+	if depth > 12 {
+		return false
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]bool)
+		for dec.More() {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			name = strings.ToLower(name)
+			if err != nil || !ok || seen[name] || !uniqueTrustKeys(dec, depth+1) {
+				return false
+			}
+			seen[name] = true
+		}
+	case json.Delim('['):
+		for dec.More() {
+			if !uniqueTrustKeys(dec, depth+1) {
+				return false
+			}
+		}
+	default:
+		return true
+	}
+	_, err = dec.Token()
+	return err == nil
 }
 
 var aiEnvRef = regexp.MustCompile(`^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$`)
@@ -180,7 +221,13 @@ func (t operatorLabs) checkCreate(cfg *config.Config, draft bool) error {
 		!sameTrustedRoute(cfg.Source.Host, cfg.Source.Port, source.Route) || !privateReference(cfg.Source.Password) {
 		return fmt.Errorf("source configuration must match independent metadata trust and use a credential reference")
 	}
-	if cfg.Target.Host != "" || cfg.Target.Database != "" || cfg.Target.User != "" || cfg.Target.Password != "" {
+	if cfg.Source.TrustServerCert || (cfg.Source.Encrypt != nil && !*cfg.Source.Encrypt) ||
+		cfg.Source.SSLMode == "disable" || (cfg.Source.Auth != "" && cfg.Source.Auth != "password") ||
+		cfg.Source.Krb5Conf != "" || cfg.Source.Keytab != "" || cfg.Source.Realm != "" || cfg.Source.SPN != "" {
+		return fmt.Errorf("AI source metadata requires independently pinned TLS and password authentication")
+	}
+	descriptor := config.TargetConfig{Type: cfg.Target.Type, Schema: cfg.Target.Schema}
+	if cfg.Target != descriptor {
 		return fmt.Errorf("AI migration target configuration permits only a dialect and schema descriptor")
 	}
 	if draft {
@@ -253,24 +300,28 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 	if err != nil {
 		return nil, err
 	}
+
 	if !s.Draft {
-		if err := checkAIOutput(c, dataDir, labs.JournalDirectory); err != nil {
+		if err := checkAIStatePath(c, cfg.Source.Password, labs, dataDir); err != nil {
 			return nil, err
 		}
 	}
-
 	signer, err := readEvidenceSigner(c.String("evidence-key"))
-	if err != nil {
-		return nil, err
-	}
-	files, err := migration.NewFileArtifacts(dataDir, signer)
 	if err != nil {
 		return nil, err
 	}
 	var directory *secrets.Config
 	var scratch configuredScratch
+	var output *aiOutput
 	var closers []func()
-	backend := &aiCreateBackend{close: func() {
+	if !s.Draft && c.IsSet("out") && c.String("out") != "" {
+		output, err = openAIOutput(c, cfg, labs, dataDir)
+		if err != nil {
+			return nil, err
+		}
+		closers = append(closers, func() { _ = output.root.Close() })
+	}
+	backend := &aiCreateBackend{output: output, close: func() {
 		for _, closeFn := range closers {
 			closeFn()
 		}
@@ -293,6 +344,28 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 		return pair.Source, pair.Target, err
 	}
 	backend.setup = func(_ context.Context, _ *config.Config, translator, tester config.MigrationRole, p migration.Preflight) (migration.Dependencies, error) {
+		if !s.Draft {
+			state, err := aiStatePath(c, dataDir)
+			if err != nil {
+				return migration.Dependencies{}, err
+			}
+			for _, role := range []config.MigrationRole{translator, tester} {
+				provider, _, err := namedMigrationProvider(directory, role.Provider)
+				if err != nil {
+					return migration.Dependencies{}, err
+				}
+				if file := aiFileRef.FindStringSubmatch(provider.APIKey); len(file) == 2 {
+					if output != nil {
+						if err := output.requireSeparate(file[1]); err != nil {
+							return migration.Dependencies{}, configError(err.Error())
+						}
+					}
+					if (&aiOutput{path: state}).requireSeparate(file[1]) != nil {
+						return migration.Dependencies{}, configError("AI history state must be separate from provider credentials")
+					}
+				}
+			}
+		}
 		password, err := resolveAIReference(cfg.Source.Password)
 		if err != nil {
 			return migration.Dependencies{}, err
@@ -330,59 +403,156 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 		if err != nil {
 			return migration.Dependencies{}, err
 		}
-		artifacts := aiHistoryStore{files: files, dataDir: dataDir, stateFile: c.String("state-file"), profile: profile, kind: "ai_plan"}
+		files, err := migration.NewFileArtifacts(dataDir, signer)
+		if err != nil {
+			return migration.Dependencies{}, err
+		}
+		var artifacts migration.ArtifactStore = files
 		var rehearsal migration.ScratchFactory = migration.DraftValidator{}
 		if !s.Draft {
 			rehearsal = scratch
+			artifacts = &aiHistoryStore{files: files, dataDir: dataDir, stateFile: c.String("state-file"), profile: profile, kind: "ai_plan"}
 		}
 		return migration.Dependencies{Translator: a, TestAuthor: b, Source: source, Scratch: rehearsal, Artifacts: artifacts}, nil
 	}
 	return backend, nil
 }
 
-func checkAIOutput(c *cli.Context, dataDir, journalDir string) error {
-	if c.String("out") == "" {
-		return nil
-	}
+type aiOutput struct {
+	root *os.Root
+	path string
+}
+
+func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir string) (*aiOutput, error) {
 	path, err := filepath.Abs(c.String("out"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
-		return fmt.Errorf("verified output parent is unavailable")
+		return nil, fmt.Errorf("verified output parent is unavailable")
 	}
-	path = filepath.Join(parent, filepath.Base(path))
+	output := &aiOutput{path: filepath.Join(parent, filepath.Base(path))}
+	db := filepath.Join(dataDir, "migrate.db")
+	protected := append(aiProtectedFiles(c, cfg.Source.Password, labs), c.String("state-file"), db, db+"-wal", db+"-shm", db+"-journal")
+	for _, file := range protected {
+		if err := output.requireSeparate(file); err != nil {
+			return nil, err
+		}
+	}
+	for _, dir := range []string{filepath.Join(dataDir, "runs"), labs.JournalDirectory} {
+		if pathWithin(dir, output.path) {
+			return nil, fmt.Errorf("verified output must be separate from evidence and leases")
+		}
+	}
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return nil, err
+	}
+	if err := validAIOutput(root, filepath.Base(path)); err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	output.root = root
+	return output, nil
+}
+
+func aiProtectedFiles(c *cli.Context, sourcePassword string, labs operatorLabs) []string {
 	configPath, _ := configPathOf(c)
-	for _, protected := range []string{configPath, c.String("lab-trust"), c.String("evidence-key"), c.String("state-file")} {
-		if protected == "" {
-			continue
-		}
-		actual, err := filepath.Abs(protected)
-		if err != nil {
-			return err
-		}
-		if resolved, err := filepath.EvalSymlinks(actual); err == nil {
-			actual = resolved
-		}
-		if actual == path {
-			return fmt.Errorf("verified output may not replace configuration, trust, keys or state")
+	protected := []string{configPath, c.String("lab-trust"), c.String("evidence-key"), c.String("verify-key"), secrets.GetSecretsPath()}
+	for _, ref := range []string{sourcePassword, labs.SourceCredentials.Builder, labs.SourceCredentials.Writer,
+		labs.TargetCredentials.Builder, labs.TargetCredentials.Writer} {
+		if file := aiFileRef.FindStringSubmatch(ref); len(file) == 2 {
+			protected = append(protected, file[1])
 		}
 	}
-	for _, scope := range []string{filepath.Join(dataDir, "runs"), journalDir} {
-		if scope == "" {
-			continue
+	return protected
+}
+
+func aiStatePath(c *cli.Context, dataDir string) (string, error) {
+	state := c.String("state-file")
+	if state == "" {
+		state = filepath.Join(dataDir, "migrate.db")
+	}
+	if info, err := os.Lstat(state); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("AI history state path must not be a symlink")
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return canonicalLocalPath(state)
+}
+
+func checkAIStatePath(c *cli.Context, sourcePassword string, labs operatorLabs, dataDir string) error {
+	path, err := aiStatePath(c, dataDir)
+	if err != nil {
+		return err
+	}
+	output := aiOutput{path: path}
+	for _, file := range append(aiProtectedFiles(c, sourcePassword, labs), c.String("bundle")) {
+		if err := output.requireSeparate(file); err != nil {
+			return fmt.Errorf("AI history state must be separate from configuration, trust, evidence and credentials")
 		}
-		actual, err := filepath.Abs(scope)
-		if err != nil {
-			return err
+	}
+	for _, scope := range []string{filepath.Join(dataDir, "runs"), labs.JournalDirectory, c.String("bundle")} {
+		if pathWithin(scope, path) {
+			return fmt.Errorf("AI history state must be separate from evidence and leases")
 		}
-		if resolved, err := filepath.EvalSymlinks(actual); err == nil {
-			actual = resolved
+	}
+	return nil
+}
+
+func pathWithin(dir, path string) bool {
+	if dir == "" {
+		return false
+	}
+	actual, err := canonicalLocalPath(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(actual, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func canonicalLocalPath(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	var suffix string
+	for {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return filepath.Join(resolved, suffix), nil
+		} else if !os.IsNotExist(err) {
+			return "", err
 		}
-		if path == actual || strings.HasPrefix(path, actual+string(os.PathSeparator)) {
-			return fmt.Errorf("verified output must be separate from evidence and leases")
+		parent := filepath.Dir(path)
+		if parent == path {
+			return "", fmt.Errorf("could not resolve existing parent of local path")
 		}
+		suffix = filepath.Join(filepath.Base(path), suffix)
+		path = parent
+	}
+}
+
+func (o *aiOutput) requireSeparate(file string) error {
+	if file == "" {
+		return nil
+	}
+	actual, err := canonicalLocalPath(file)
+	if err != nil {
+		return err
+	}
+	if actual == o.path {
+		return fmt.Errorf("verified output may not replace configuration, trust, keys, credentials or state")
+	}
+	return nil
+}
+
+func validAIOutput(root *os.Root, name string) error {
+	if stat, err := root.Lstat(name); err == nil && !stat.Mode().IsRegular() {
+		return fmt.Errorf("verified output must be a regular file")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }
@@ -429,12 +599,18 @@ func readEvidenceSigner(path string) (ed25519.PrivateKey, error) {
 type aiHistoryStore struct {
 	files                             migration.ArtifactStore
 	dataDir, stateFile, profile, kind string
+	historyFailed                     bool
 }
 
-func (s aiHistoryStore) Save(ctx context.Context, id, raw string) error {
+func (s *aiHistoryStore) Save(ctx context.Context, id, raw string) error {
 	if err := s.files.Save(ctx, id, raw); err != nil {
 		return err
 	}
+	s.historyFailed = s.saveHistory(id, raw) != nil
+	return nil
+}
+
+func (s *aiHistoryStore) saveHistory(id, raw string) error {
 	var safe struct{ Report migration.Report }
 	if err := json.Unmarshal([]byte(raw), &safe); err != nil {
 		return err
@@ -462,7 +638,7 @@ func (s aiHistoryStore) Save(ctx context.Context, id, raw string) error {
 	}
 	status := "failed"
 	detail := string(r.Outcome)
-	if r.Outcome == migration.VerifiedForSuite || r.Outcome == migration.DraftOnly {
+	if r.Outcome == migration.VerifiedForSuite {
 		status, detail = "success", ""
 	}
 	return state.CompleteRun(id, status, detail)

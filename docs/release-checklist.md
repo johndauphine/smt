@@ -137,3 +137,19 @@ Archive:
 Use the `CHANGELOG.md` `1.4.0` section as the release body. It records the
 public schema-evolution API and the deterministic CLI/rendering changes shipped
 since v1.0.0 without reconstructing notes manually.
+
+## Unreleased experimental migration gate
+
+The experimental AI create workflow has hermetic coverage and a tagged
+compile-only harness. Stable v1.4 release evidence above applies to the
+released deterministic and optional-review paths. The nine ordered
+experimental native directions require a separately authorized synthetic
+qualification run before any native support claim.
+
+For the experimental candidate, run the hermetic suite, race detector,
+vet, lint and `make release-artifacts` with Go 1.25.7 outside any ambient Go
+workspace. Compile `smt_scratch_integration` with `go test -c`. Verify the
+documented trust examples, offline report, caller-owned Go example, and
+byte-for-byte export. Keep native lab results and credentials out of Git.
+See [live acceptance](live-acceptance.md#experimental-ai-scratch-acceptance)
+and the [feature matrix](experimental-ai-feature-matrix.md).

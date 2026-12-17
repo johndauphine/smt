@@ -65,3 +65,34 @@ func TestHostStableSchemaRendererRequiresNoMigrationDependencies(t *testing.T) {
 		t.Fatalf("stable renderer changed its deterministic contract: %q / %q / %v", a.SQL, b.SQL, err)
 	}
 }
+
+func TestHostReplaysARecordedUnverifiedCaseAndRequiresFreshSourceProof(t *testing.T) {
+	req, deps, factory, _, _ := routeFixture(t, correctedScript)
+	factory.filter = func(r m.ScratchRequest, test m.FrozenCase, observed []m.StepObservation) []m.StepObservation {
+		if r.Side == m.TargetSide && test.Case.ID == "route_explicit_identity" {
+			observed[0].Affected = nil
+		}
+		return observed
+	}
+	result, err := m.Plan(t.Context(), req, deps)
+	if err != nil || result.Bundle.Report.Outcome != m.Incomplete || result.Bundle.Report.Counts.Unverified != 1 {
+		t.Fatalf("initial observation was not recorded as unverified: %v / %s", err, result.Bundle.Report.Outcome)
+	}
+	if err := m.CheckReplayEvidence(result.Bundle, strings.ToUpper(result.Digest)); err != nil {
+		t.Fatalf("authenticated incomplete evidence could not be replayed: %v", err)
+	}
+	fresh, err := m.Replay(t.Context(), "incomplete_replay", result.Bundle, strings.ToUpper(result.Digest),
+		m.ReplayDependencies{Scratch: factory, Artifacts: &m.MemoryArtifacts{}})
+	if err != nil || fresh.Bundle.Report.Outcome != m.Incomplete || fresh.Bundle.Report.Counts.Unverified != 1 {
+		t.Fatalf("replay changed missing evidence into a match or operational failure: %v", err)
+	}
+	req, deps, _, _, _ = routeFixture(t, correctedScript)
+	verified, err := m.Plan(t.Context(), req, deps)
+	if err != nil || verified.Bundle.Report.Outcome != m.VerifiedForSuite {
+		t.Fatal("test needs a verified baseline")
+	}
+	verified.Bundle.ReplaySource = nil
+	if _, err := m.VerifiedSQL(verified.Bundle); err == nil {
+		t.Fatal("selected SQL exported without exact fresh source observations")
+	}
+}

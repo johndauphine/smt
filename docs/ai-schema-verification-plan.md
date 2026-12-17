@@ -1,14 +1,16 @@
 # AI-first schema translation and behavioral verification in SMT
 
-**Implementation handoff · 16 December 2026 · Engine qualification remains pending**
+**Design record · 16 December 2026 · Native qualification pending**
 
-## Start here in a new Codex or Claude session
+## Owner decisions and original implementation handoff
 
 The owner wants one SMT workflow for **any supported pair of relational engines**. Give AI two independent jobs. One call writes the complete target DDL. Another designs tests from the source schema without seeing the translation. SMT executes those tests on isolated copies of both engines, compares what actually happened and gives the DDL author evidence to correct its work. Keep the tests fixed. Deliver a proposed script and an exception report a person can evaluate without having to execute the SQL themselves.
 
-This is a design for a future implementation project. This document changes no permissions or runtime behavior. Read [AGENTS.md](../AGENTS.md), [CLAUDE.md](../CLAUDE.md), [the CLI contract](cli.md), [public DDL API](public-ddl-api.md), [v1 compatibility](v1-compatibility.md) and [apply recovery](apply-recovery.md) before writing code. The handoff lives on `main`. Inspect local changes before switching branches. Use a dedicated topic branch for implementation.
-
-**First task when implementation is authorized.** Build the end-to-end flow in memory with two scripted model clients and fake engine sessions. Use the [worked example](#worked-example-and-first-regression) below plus a second test with the roles of two engines reversed. Prove independence, fixed tests, feedback, selection and zero production writes before connecting a model or database. Follow the [delivery sequence](#delivery-sequence-and-acceptance-gates). Do not start by putting a model call into the table renderer.
+This design record preserves the original decisions, worked example, and
+milestones. For current commands, trust contracts, and admitted behavior,
+consult the [operator guide](experimental-ai-migration.md), [feature
+matrix](experimental-ai-feature-matrix.md), and [public Go API](public-ddl-api.md).
+The implementation follows the repository's reviewed scratch-only policy.
 
 **Default selection.** When AI is configured for migration, ordinary `smt create` should use AI automatically. With no migration AI configuration, continue using deterministic DDL. Design around increasingly capable, readily available models. Move translation decisions, edge-case discovery and corrections into those models. Keep the permanent Go code focused on engine access, trustworthy evidence, safety and repeatability. Adding a model should not require a renderer change.
 
@@ -28,7 +30,7 @@ Start with a configuration-selected, create-only workflow for an empty destinati
 
 The first release produces proposals, verification evidence and offline reports. Applying a saved plan is a separate milestone requiring an explicit product and safety decision. No automatic deployment, data movement, sync, destructive evolution, TUI integration or changes to DMT in the first project. Model rankings, vendor sweeps, cost comparisons, hybrid patch competitions and experimental input conversions stay in SMT Bench.
 
-**Resolve the existing policy explicitly.** The current repository guides reserve executable DDL for deterministic Go code. Before enabling AI-authored SQL execution even in rehearsal, reconcile that rule with the owner-approved new mode in a reviewed, narrowly scoped policy change to both guides and the relevant contract docs. Cover automatic selection after configuration, library entry point, scratch-only boundary and separate future apply decision. Keep existing paths protected. Until then, work on contracts, mock runs, static checking and inert proposals. The experimental single-expression suggestion path does not authorize arbitrary model SQL.
+**Original policy decision.** The original guides reserved executable DDL for deterministic Go code. Before enabling AI-authored SQL execution even in rehearsal, reconcile that rule with the owner-approved new mode in a reviewed, narrowly scoped policy change to both guides and the relevant contract docs. Cover automatic selection after configuration, library entry point, scratch-only boundary and separate future apply decision. Keep existing paths protected. That review established the current scratch-only policy in the repository guides. The experimental single-expression suggestion path does not authorize arbitrary model SQL.
 
 ## Operator experience
 
@@ -38,8 +40,8 @@ The [experimental operator guide](experimental-ai-migration.md) describes the cu
 smt -c migration.yaml create                 # auto-select by configuration
 smt -c migration.yaml create --allow-cloud   # permit disclosure for configured remote roles
 smt -c migration.yaml create --draft-only    # AI proposal only, no scratch writes
-smt -c migration.yaml ai report --run RUN_ID # read saved evidence without any network calls
-smt -c migration.yaml ai replay --run RUN_ID # new scratch evidence, no model calls
+smt ai report --run RUN_ID                  # read local evidence
+smt ai replay --run RUN_ID --digest SHA256  # fresh scratch, no model calls
 ```
 
 Proposed mode resolution for `create`, before opening pools or resolving model credentials.
@@ -58,37 +60,12 @@ Add an optional `--generation auto|ai|deterministic` override for this command o
 
 Use familiar `source`, `target` and `migration` settings. Resolve the ordered engine pair, schemas, table filters, target version and mandatory capabilities first. A normal plan requires both scratch connections. If either is missing, fail before a billable call and explain how to request a draft. Draft mode still requests both AI outputs, validates them statically and records which checks did not run. No default fallback from a failed rehearsal to a draft. Require the same cloud permission for a remote draft.
 
-Example of **new** YAML alongside the existing source and target settings, here using MySQL as source and PostgreSQL as target. Aliases identify entries under `ai.providers` in the caller's secrets store. Database connection details belong in the caller's connection configuration. The scratch references below are proposed named entries, separate from production connections.
-
-```yaml
-ai_migration:
-  translator: {provider: local-translator, reasoning: "off"}
-  test_author: {provider: hosted-tester, reasoning: low}
-  max_output_tokens: 8192
-  max_attempts: 3
-  ddl_policy: plain
-  scratch:
-    source: mysql-lab
-    target: pg-lab
-  connections:
-    mysql-lab:
-      type: mysql
-      host: lab.example.invalid
-      port: 3306
-      database: smt_slot_a
-      user: smt_rehearsal
-      password: ${env:LAB_SOURCE_PASSWORD}
-    pg-lab:
-      type: postgres
-      host: lab.example.invalid
-      port: 5432
-      database: smt_lab
-      schema: smt_slot_b
-      user: smt_rehearsal
-      password: ${env:LAB_TARGET_PASSWORD}
-```
-
-Use the existing connection types, TLS verification and secret expansion conventions. Validate the block when the command uses it. Reject unknown fields, incompatible options and unresolved aliases before any external calls. Report the chosen mode, reason, roles and disclosure scope. Reuse `--out` only for the selected, verified SQL. Preserve a pre-existing output on every other outcome. Drafts and partial candidates have distinct artifacts under the run directory.
+The maintained [migration YAML example](examples/ai-migration.yaml.example) uses
+provider and scratch aliases. The independent [administrator trust
+template](examples/ai-lab-trust.json) contains physical routes, identities,
+and references for the designated lab credentials. Set `SMT_AI_LAB_TRUST`
+or pass `--lab-trust` on create and replay. `--out` exports only verified
+selected bytes, and the private run directory is the default AI destination.
 
 ## Who supplies AI configuration?
 
@@ -370,7 +347,7 @@ At drafting, SMT was based on `7289a86e060a9d58415a7d54e8e3f0246c0c399b`. The si
 
 ## Delivery sequence and acceptance gates
 
-When the owner asks to follow this branch, start from the reviewed handoff on `main`, check for unrelated changes, and create a fresh implementation branch such as `codex/ai-migration-workflow`. Do not require the owner to repeat the design. Work through these milestones in order, with scoped commits. Use recorded model replies and fake sessions by default. Report evidence and any unrun gates truthfully. This plan grants no permission to spend credits, send real schema data, provision databases, deploy, push or merge.
+The implementation was organized into the following eight milestones. For follow-up changes, work from the relevant topic checkpoint with scoped commits. Use recorded model replies and fake sessions by default. Report evidence and any unrun gates truthfully. This plan grants no permission to spend credits, send real schema data, provision databases, deploy, push or merge.
 
 1. **Scripted end-to-end test.** Introduce the facade, pure state machine, typed observations, in-memory artifact sink and test doubles. Exercise the two-call design, correction and replay from the example. Reverse the source and target using scripted outcomes to prove the reference follows the source. Include a deliberately regressing third candidate, a repeated candidate and a provider failure. Assert no hidden renderer fallback, no model-authored verdicts and no call on replay. This is the first reviewable unit.
 2. **Selection and safety contract.** Resolve the scoped repository policy change before live execution. Add the mode table, provider roles, config/profile round trips, redaction, capabilities, scratch checks and CLI routing behind fakes. Prove old profiles, old API calls, review-only settings and deterministic generation retain their behavior. Test missing credentials, ambiguous aliases, disabled network, cloud consent denied for either role and all conflicting flags before side effects.
@@ -381,7 +358,7 @@ When the owner asks to follow this branch, start from the reviewed handoff on `m
 7. **Broaden coverage.** Add typed text, byte, date and time actions, mixed-type schemas, multi-table dependencies and platform-specific function/trigger policies behind capability gates. Keep holdouts hidden, preserve unresolved differences and verify application writes remain unchanged. Publish a versioned pair/feature matrix with unsupported combinations visible. Add external Go consumer tests for caller-owned configuration and a model-free deterministic consumer.
 8. **Product readiness.** Update `README.md`, `config.yaml.example`, `docs/cli.md`, library examples, privacy, setup, cleanup, recovery and compatibility docs. Validate release builds, failure exits and reproducible offline reports. Leave DMT integration, Bench adoption of the new facade and saved-plan application for separately scoped projects.
 
-### Proposed qualification matrix
+### Required native qualification matrix
 
 Each cell below is a **required future test**, with independent capability and outcome records.
 

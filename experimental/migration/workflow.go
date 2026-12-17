@@ -17,6 +17,9 @@ const (
 )
 
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
+	if req.Draft && deps.Scratch == nil {
+		deps.Scratch = DraftValidator{}
+	}
 	if req.Scope.Required == nil {
 		req.Scope.Required = []Operation{Insert}
 	}
@@ -35,7 +38,7 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	}
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
-	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil}
+	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil && !req.Draft}
 	switch req.DDLPolicy {
 	case "", PlainDDL:
 	case LocalRowExpression:
@@ -128,8 +131,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if targetProfile.Engine != "" && targetProfile.Engine != r.TargetEngine {
 		return &RunError{StagePreflight, "target_compiler_engine_mismatch"}
 	}
-	if b.Catalog.Version != 0 && !req.Draft && targetProfile.Version == "" {
+	if b.Catalog.Version != 0 && targetProfile.Version == "" {
 		return &RunError{StagePreflight, "target_compiler_version_unverified"}
+	}
+	if b.Catalog.Version == CatalogVersion && req.Draft && !SupportedTargetVersion(r.TargetEngine, targetProfile.Version) {
+		return &RunError{StagePreflight, "draft_target_version_unsupported"}
 	}
 	targetProfile.Engine, targetProfile.Namespace = r.TargetEngine, ""
 	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
@@ -155,8 +161,10 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if err != nil {
 		return &RunError{StageProposal, err.Error()}
 	}
+	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
 	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
 	if err != nil {
+		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
 		return &RunError{StageProposal, err.Error()}
 	}
 	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
@@ -179,6 +187,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		return err
 	}
 	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
+	r.SourceCoverage = summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)
 	r.Counts = countCases(b.Tests, b.Source, nil, len(r.Excluded))
 
 	var feedback *Correction
@@ -435,6 +444,9 @@ func improves(best, next Attempt) bool {
 
 func attemptOutcome(r Report) Outcome {
 	if r.Selected == nil {
+		if slices.ContainsFunc(r.Attempts, func(a Attempt) bool { return a.Stage == StageStructure }) {
+			return Differences
+		}
 		return Blocked
 	}
 	incomplete := len(r.CoverageGaps) > 0
@@ -515,10 +527,10 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_replay_request"})
 	}
 	raw, _ := json.Marshal(saved)
-	if sha(string(raw)) != trustedDigest || saved.Version != BundleVersion {
+	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || saved.Version != BundleVersion {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_digest_or_version_invalid"})
 	}
-	if !validReplayBundle(saved) {
+	if !validReplayBundle(saved) || !matchingPriorReplay(saved) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
 	}
 
@@ -547,7 +559,7 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 
 	// Detach all mutable data from the caller before invoking any dependency.
 	_ = json.Unmarshal(raw, &b)
-	b.ParentDigest = trustedDigest
+	b.ParentDigest = strings.ToLower(trustedDigest)
 	if b.RequireAttestedReplay {
 		b.ScratchLeaseDigests = scratchLeaseDigests(deps.Labs.Source, deps.Labs.Target)
 	}
@@ -609,6 +621,7 @@ func validReplayBundle(b Bundle) bool {
 	}
 	return r.Counts == countCases(b.Tests, b.Source, selected.Cases, len(r.Excluded)) && selected.Counts == r.Counts &&
 		slices.Equal(coverage(b.Catalog, r.Required, b.Tests, b.Source), r.CoverageGaps) &&
+		(len(r.SourceCoverage) == 0 || jsonDigest(summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)) == jsonDigest(r.SourceCoverage)) &&
 		attemptOutcome(r) == r.Outcome
 }
 
@@ -676,32 +689,59 @@ func countCases(tests []FrozenCase, source []ReferenceResult, results []CaseResu
 
 func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult, target CaseResult) bool {
 	if test.Case.ID != source.ID || test.Case.ID != target.ID ||
-		test.Digest != source.Digest || test.Digest != target.Digest || test.Control != target.Control {
+		test.Digest != source.Digest || test.Digest != target.Digest || test.Control != target.Control ||
+		!canonicalEvidencePrefix(catalog, test.Case, source.First) ||
+		!canonicalEvidencePrefix(catalog, test.Case, source.Second) ||
+		!canonicalEvidencePrefix(catalog, test.Case, target.Target) {
 		return false
 	}
-	first, firstIssue := normalizeObservation(catalog, test.Case, source.First)
-	second, secondIssue := normalizeObservation(catalog, test.Case, source.Second)
-	dst, targetIssue := normalizeObservation(catalog, test.Case, target.Target)
-	if firstIssue != "" || secondIssue != "" || targetIssue != "" {
-		return false
+	issue := referenceIssue(test.Case, source.First, source.Second, "", "")
+	if source.Issue == "source_observation_incomplete" {
+		// A missing/invalid step or a disagreeing fresh setup can leave only
+		// a canonical prefix. Replay must reproduce the exact saved outcome.
+		return target.Verdict == Unverified && target.Issue == source.Issue && target.Step == 0
 	}
-	if jsonDigest(first) != jsonDigest(source.First) || jsonDigest(second) != jsonDigest(source.Second) ||
-		jsonDigest(dst) != jsonDigest(target.Target) {
-		return false
-	}
-	issue := referenceIssue(test.Case, first, second, "", "")
 	if issue != source.Issue {
 		return false
 	}
 	if issue != "" {
 		return target.Verdict == Unverified && target.Issue == issue && target.Step == 0
 	}
-	verdict, step := compareCase(first, dst)
+	if target.Verdict == Unverified && target.Step == 0 {
+		return knownObservationIssue(target.Issue)
+	}
+	if len(target.Target) == 0 {
+		return false
+	}
+	verdict, step := compareCase(source.First, target.Target)
 	issue = ""
 	if verdict == Unverified {
 		issue = "unclassified_observable_effect"
 	}
 	return target.Verdict == verdict && target.Step == step && target.Issue == issue
+}
+
+func canonicalEvidencePrefix(catalog Catalog, c Case, steps []StepObservation) bool {
+	if len(steps) == 0 {
+		return true
+	}
+	if len(steps) > len(c.Steps) {
+		return false
+	}
+	c.Steps = c.Steps[:len(steps)]
+	normalized, issue := normalizeObservation(catalog, c, steps)
+	return issue == "" && jsonDigest(normalized) == jsonDigest(steps)
+}
+
+func knownObservationIssue(issue string) bool {
+	switch issue {
+	case "missing_or_extra_steps", "missing_step_or_affected_count", "write_effect_unconfirmed", "rejection_unconfirmed",
+		"unknown_step_outcome", "table_observation_incomplete", "inserted_row_unconfirmed", "missing_final_step",
+		"prefix_observations_disagree":
+		return true
+	default:
+		return false
+	}
 }
 
 func dependencyError(ctx context.Context, stage Stage, code string) error {

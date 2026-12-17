@@ -199,6 +199,33 @@ func freeze(cases, controls []Case, catalog Catalog, scope []Operation) ([]Froze
 	return tests, excluded, nil
 }
 
+func proposalIssues(cases []Case, catalog Catalog, required []Operation) []ProposalIssue {
+	ids, actions := make(map[string]bool), make(map[string]bool)
+	var issues []ProposalIssue
+	for i, c := range cases {
+		issue := ProposalIssue{Position: i + 1}
+		if caseIDPattern.MatchString(c.ID) {
+			issue.ID = c.ID
+		}
+		digest := jsonDigest(c.Steps)
+		switch {
+		case issue.ID == "":
+			issue.Reason = "invalid_case_id"
+		case ids[c.ID]:
+			issue.Reason = "repeated_case_id"
+		case !validCase(c, catalog, required):
+			issue.Reason = "invalid_action_or_scope"
+		case actions[digest]:
+			issue.Reason = "duplicate_actions"
+		}
+		if issue.Reason != "" {
+			issues = append(issues, issue)
+		}
+		ids[c.ID], actions[digest] = true, true
+	}
+	return issues
+}
+
 func freezeHoldouts(cases []Case, tests []FrozenCase, catalog Catalog, required []Operation) ([]FrozenCase, error) {
 	if len(cases) > maxCases {
 		return nil, errors.New("holdout_case_count")

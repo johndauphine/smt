@@ -1,15 +1,14 @@
 # CLAUDE.md
 
-## Implementation handoff on this branch
+## Experimental migration handoff
 
-When asked to follow this branch's instructions, start with the
-[AI-first migration handoff](docs/ai-schema-verification-plan.md).
-It contains the owner's decisions, the first task, the implementation sequence
-and acceptance checks. No prior conversation is needed. For implementation,
-branch from this plan and begin with the scripted milestone. The document
-alone does not change the executable DDL policy below.
-
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+The [AI-first design record](docs/ai-schema-verification-plan.md) captures
+the owner's decisions and original milestones. For the current experimental
+commands and constraints, use the [operator guide](docs/experimental-ai-migration.md),
+the [feature matrix](docs/experimental-ai-feature-matrix.md), and the
+[qualification contract](docs/live-acceptance.md#experimental-ai-scratch-acceptance).
+Resume implementation from the relevant topic branch and its verified
+checkpoint. The scratch-only policy below governs implementation.
 
 ## Branch and commit workflow
 
@@ -80,7 +79,7 @@ Optional phases (indexes, FKs, checks) are gated by `cfg.Migration.Create*` bool
 
 ### Philosophy: deterministic first, AI optional
 
-SMT must be able to generate schema DDL without an AI model. In current executable paths, AI is an optional enhancement for review and diagnostics.
+SMT must be able to generate schema DDL without an AI model. The normal renderer permits optional AI review and diagnostics. The experimental migration path uses separate model roles and scratch-only candidate execution.
 
 Deterministic SMT code owns:
 
@@ -92,11 +91,11 @@ Deterministic SMT code owns:
 - Schema introspection (`ExtractSchema`, `LoadIndexes`, etc.) through catalog queries against `information_schema` / `sys.*`.
 - Structural diffing (`schemadiff.Compute`) and statement execution (`Writer.ExecRaw`).
 
-AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and production execution retain their deterministic DDL policy. The [experimental scratch policy](#experimental-ai-scratch-execution) defines the only proposed exception for complete AI-authored candidate bytes.
+AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and production execution retain their deterministic DDL policy. The [experimental scratch policy](#experimental-ai-scratch-execution) defines the scratch-only exception for complete AI-authored candidate bytes.
 
 ### Experimental AI scratch execution
 
-A future reviewed AI migration mode may submit only the exact bytes of a
+The experimental AI migration mode may submit only the exact bytes of a
 complete candidate parsed and validated for the chosen engine and namespace.
 Execution is confined to administrator-designated scratch environments, with
 independent attestation of identities, scoped privileges and isolation. The

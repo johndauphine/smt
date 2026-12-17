@@ -111,4 +111,7 @@ SHA-256 hashes for each artifact, with an optional Ed25519 signature.
 An independently trusted digest or public key authenticates replay inputs.
 A verification claim in an editable report cannot authorize replay or
 create output. SQLite and file-backed history record only sanitized
-operation metadata and outcomes for AI planning and replay.
+operation metadata and outcomes for rehearsed AI plans and replay. Drafts
+write only their private evidence. The experimental bundle, lease journal,
+and release-qualification matrix have independent versions. They carry no
+v1 renderer or snapshot compatibility claims.

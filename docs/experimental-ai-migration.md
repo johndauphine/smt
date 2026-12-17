@@ -1,132 +1,220 @@
 # Experimental AI migration
 
-AI create produces evidence and a proposed script. Its scratch sessions have
-no production target connection. The released deterministic command, review
-settings, and schema package continue to have their established behavior.
-The TUI keeps deterministic generation.
+The translator proposes target DDL. A separate test author generates synthetic
+writes before seeing any candidate. SMT freezes those tests and compares
+their effects on independently attested source and target scratch copies.
+The intended deployment database stays outside this workflow.
 
-Support is experimental. All nine directions have a numeric rehearsal
-candidate. PostgreSQL to PostgreSQL also admits a bounded mixed-type
-catalog. Native qualification is pending for every direction. MySQL rehearsal
-requires an independently attested, slot-only InnoDB identity view and
-metadata locks for cleanup.
+All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
+coverage. Native qualification is pending for every direction. Check the
+[feature matrix](experimental-ai-feature-matrix.md) for admitted types.
 
-## Select a mode
+## Configure ordinary create
 
-A migration config includes a metadata-only source, a target dialect and
-optional schema descriptor, and an explicit migration provider configuration.
-With an explicit deterministic pin, ordinary create stays deterministic.
-AI mode refuses deployment host, database, user, password, apply flags, opt-in
-fidelity, and legacy AI diagnostics or suggestions.
-
-```yaml
-source:
-  type: mssql
-  host: source.example.invalid
-  port: 1433
-  database: source_catalog
-  schema: dbo
-  user: schema_reader
-  password: "${env:SMT_SOURCE_SCHEMA_PASSWORD}"
-target: {type: postgres, schema: public}
-ai_migration:
-  translator: {provider: openai-translation, reasoning: low}
-  test_author: {provider: local-tests}
-  target_version: "16.5"
-  required_operations: [insert]
-  max_attempts: 3
-  max_output_tokens: 8192
-  scratch: {source: mssql-lab, target: postgres-lab}
-```
-
-Use named provider entries in the existing SMT secrets file. Configure
-explicit model IDs. The supported transports are OpenAI Responses and
-LM Studio's chat completions endpoint. LM Studio is locally classified only
-for a literal loopback address. OpenAI Responses sets storage off. Both
-transports disable redirects and fail closed when the response is truncated
-or refused. Every remote role, including a remote draft role, requires
-`--allow-cloud` for the exact resolved endpoint. SMT shows these destinations
-before either role sends schema facts. The source metadata projection
-excludes application rows, raw catalog definitions, connection strings,
-credentials, and driver messages. Schema names and exact numeric defaults
-are part of the disclosed schema scope.
-
-## Independent administrator trust
-
-Supply `--lab-trust /absolute/private/admin-trust.json`. This file is separate
-from migration YAML and encrypted profiles. Use an administrator-owned,
-owner-private file. The administrator records the physical identities from
-the designated servers and provisions the restricted accounts and empty
-scratch namespaces. The application checks both certificate trust and the
-database identity and privilege claims before a model call. Production
-source identities and addresses must appear in the protected inventory for
-a verified plan. Include any other protected servers and addresses. Scratch
-slots may not sit on a protected server.
-
-The manifest is JSON. These are its fields. Names are case sensitive where
-the engine requires it, and all identity strings use the engine's actual
-reported values.
-
-| Object | Fields |
-|---|---|
-| Manifest | `Version` with value `1`, `Metadata`, `Labs`, `SourceAlias`, `TargetAlias`, `JournalDirectory`, `SourceCredentials`, `TargetCredentials` |
-| `Metadata` | `Resource`, `Route`, `Namespace`, `NamespaceID`, `Principal`, `User`, `Version` |
-| `Labs` | `Version` with value `1`, `Source`, `Target`, `Protected` as resource identities, `ProtectedAddresses` as IP addresses with ports |
-| Each lab | `Resource`, `Route`, `Namespace`, `NamespaceID`, `MarkerSHA256`, `Version`, `BuilderPrincipal`, `WriterPrincipal`, `BuilderUser`, `WriterUser`, plus `MySQLIdentity` for MySQL |
-| Resource identity | `Engine`, `Server`, `DatabaseID`, `Database` |
-| Verified route | `Address` as a pinned IP and port, `ServerName` as the certificate name, `SPKISHA256` as hex, `RootPEM` as base64-encoded CA PEM bytes |
-| Each credential object | `Builder` and `Writer`, both whole references such as `${env:SMT_LAB_BUILDER_PASSWORD}` or `${file:/private/lab-writer-password}` |
-
-For PostgreSQL, use the physical system identifier and database and schema
-OIDs. For SQL Server, use the reported server name and database and schema
-IDs. A MySQL draft metadata reader uses the server UUID and the database and
-schema names. Version strings must match the server's reported version.
-The existing [scratch acceptance contract](live-acceptance.md#experimental-ai-scratch-acceptance)
-describes the read-only administrator marker table. `MarkerSHA256` is the
-hex SHA-256 of the marker text published by the independent administrator.
-Use a shared private absolute journal directory for processes using that lab.
-A lease left behind by interrupted or uncertain work blocks reuse pending
-administrator review.
-
-The migration YAML's aliases select the corresponding trusted roles.
-Host and credential overrides are not permitted for the scratch roles. The
-metadata source uses a verified transport and a read-only catalog session.
-For a static draft only, the manifest needs `Version` and `Metadata`; no
-scratch accounts or lease directory are needed. The migration config must
-supply `target_version` for the static validator.
-
-## Create, report and replay
+1. Start with the [migration YAML](examples/ai-migration.yaml.example). Use a
+   dedicated metadata-only source login and a whole `${env:NAME}` or
+   `${file:/absolute/private/path}` reference for its password. Supply the
+   target dialect and an optional descriptive schema. The scratch namespaces
+   come from administrator trust.
+2. Define explicitly named models in `~/.secrets/smt-config.yaml` or the file
+   named by `SMT_SECRETS_FILE`. A shared alias supplies both roles using
+   separate stateless calls. Use `translator.provider` and
+   `test_author.provider` to configure them separately.
+3. Obtain the independent [lab trust manifest](examples/ai-lab-trust.json)
+   from the lab administrator. The template's endpoint identities,
+   certificate pins, base64 CA material and credential references are
+   placeholders. Keep the populated file private.
+4. Set the trust location once and run ordinary create.
 
 ```sh
-smt -c migration.yaml create --lab-trust /private/admin-trust.json
-smt -c migration.yaml create --draft-only --lab-trust /private/admin-trust.json
-smt ai report --run RUN_ID
-smt ai replay --run RUN_ID --lab-trust /private/admin-trust.json --digest ORIGINAL_SHA256
+export SMT_AI_LAB_TRUST=/absolute/private/admin-trust.json
+smt -c migration.yaml create
 ```
 
-Choose a private `--data-dir` or use the default state path. Each run keeps
-`bundle.json`, `manifest.json`, `report.json`, and `report.md` under its own AI directory.
-Verified runs include `selected.sql`. Drafts include `draft.sql`. Keep the
-SHA-256 displayed by create separately from the saved run. Alternatively,
-sign evidence using `--evidence-key` with a private Ed25519 PKCS#8 PEM key and
-authenticate replay using `--verify-key` with its independently obtained
-public PEM key. The key is not in the bundle. Report can read unsigned
-evidence locally and labels it as a recorded outcome.
+`--lab-trust FILE` overrides the environment location for create or replay.
+A trust location or a provider key alone leaves an unconfigured create
+deterministic. An explicit deterministic pin takes precedence over automatic
+selection. AI generation refuses apply, legacy AI review or fixes, opt-in
+fidelity, and lossy mapping.
 
-Set `ai_migration.required_operations` to a nonempty list of distinct
-`insert`, `update`, and `delete` operations. Go callers set
-`migration.Request.Scope.Required`. Omission selects insert-only. Update
-and delete cases may insert their own setup rows in fresh scratch sessions.
-A verified insert-only suite labels updates and deletes untested. Go callers
-may also supply `Request.Holdouts`. These cases run against the selected
-script after the correction loop. Their evidence appears in the report and
-can lower its verdict. Both model roles are blind to the holdouts.
+This provider entry uses an existing LM Studio server on literal loopback.
+Replace the model ID with the ID reported by that server.
 
-See the [versioned feature matrix](experimental-ai-feature-matrix.md) for
-typed bindings, unsupported catalog features, and routine policy.
+```yaml
+ai:
+  providers:
+    local-migration:
+      provider: lmstudio
+      base_url: http://127.0.0.1:1234/v1
+      model: replace-with-the-loaded-model-id
+```
 
-Cases with missing required evidence cannot earn verification. An existing
-`--out` is preserved on drafts, differences, and operational errors. Replay opens only
-fresh trusted scratch slots, uses the same frozen checks, and records a new
-run. It reads neither model credentials nor a production source or target.
-Neither reports nor replay apply SQL to the intended deployment database.
+OpenAI Responses is also supported. Configure a named entry with an explicit
+model and credential. Every remote route requires per-invocation
+`--allow-cloud`, including during a draft. SMT displays the resolved
+destinations and schema selectors before disclosure. Both transports disable
+redirects. OpenAI Responses sets `store: false`.
+
+## Independent administrator prerequisites
+
+Trust binds the exact server, database, namespace, role, version, and TLS
+route. The source hostname and port, database, schema, and login must agree
+with that trust. Keep the source and deployment resources on servers outside
+the trusted scratch slots. Include their physical identities and network
+addresses in `Labs.Protected` and `Labs.ProtectedAddresses`. The lab aliases
+and engine order must match migration YAML. Provision a private shared lease
+directory for processes using the same labs.
+
+Collect these values through an authorized administration channel before
+running SMT.
+
+| Manifest fields | Values |
+|---|---|
+| `Resource.Engine`, `Server`, `DatabaseID`, `Database` | PostgreSQL system identifier from `pg_control_system()`, database OID and name. SQL Server `SERVERPROPERTY('ServerName')`, `DB_ID()` and database name. MySQL `@@server_uuid` and the exact database name for both ID and name. Store IDs as strings. |
+| `Namespace`, `NamespaceID`, `Version` | Schema and schema OID for PostgreSQL, schema and `SCHEMA_ID` for SQL Server, database name for both namespace fields on MySQL. Use the server-reported version string. |
+| `Route` | Pinned IP and port, the verified server certificate name, its leaf public key SHA-256 (SPKI DER in hex), and base64 of the trusted CA PEM bytes. Obtain or verify these independently. |
+| `Principal`, `User` and lab equivalents | Actual database principal and authenticating login. SQL Server distinguishes `USER_NAME()` and `ORIGINAL_LOGIN()`. MySQL attests the account, including host, returned by `CURRENT_USER()`. |
+| `MarkerSHA256` | SHA-256 of the exact 64-character hexadecimal marker text in the administrator's `lab_slot` record, with no newline. |
+| `SourceCredentials`, `TargetCredentials` | Separate whole references for the builder and writer roles. Use environment references or owner-private absolute file references. |
+
+On PostgreSQL, both lab accounts need namespace use and a read-only marker
+grant. Give only the builder slot creation rights and arrange the writer's
+DML privileges on newly created tables and applicable sequences. Restrict
+access to other databases, including inherited `PUBLIC` grants. Grant the
+metadata reader and lab roles the visibility required for attestation. On
+SQL Server, give each role the designated default schema and scoped catalog
+visibility. Limit `CREATE TABLE` and schema alteration to the builder and
+local DML to the writer. Both roles need read-only marker access. See the
+[scratch acceptance contract](live-acceptance.md#experimental-ai-scratch-acceptance)
+for marker names and lab restrictions.
+
+For MySQL, each slot needs the administrator-controlled
+`smtguard.identity<namespace>` projection. Keep global `PROCESS` with its
+independent definer. Both restricted scratch users need `SELECT` and
+`SHOW VIEW` on their specific view. SMT verifies `VIEW_DEFINITION`,
+`DEFINER`, `SECURITY_TYPE` and `IS_UPDATABLE` before using the projection.
+Record the definer and SHA-256 of the exact returned definition text in
+`MySQLIdentity.Definer` and `MySQLIdentity.DefinitionSHA256`. Pin the decimal
+administrator sentinel ID as `MySQLIdentity.SentinelID`. Cleanup locks the
+known tables and rechecks all identities before removal. Missing or ambiguous
+evidence retains the lease record. See the MySQL references for
+[InnoDB table metadata](https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-tables-table.html),
+[definer view security](https://dev.mysql.com/doc/refman/8.4/en/create-view.html),
+and [table locking and locked-table DDL](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html).
+
+## Draft, report, and replay
+
+```sh
+smt -c migration.yaml create --draft-only
+smt ai report --data-dir /absolute/private/evidence --run RUN_ID
+smt ai report --bundle /absolute/private/evidence/runs/RUN_ID/ai --json
+smt ai replay --data-dir /absolute/private/evidence --run RUN_ID --digest ORIGINAL_SHA256
+```
+
+A draft uses a trust manifest containing only `Version` and `Metadata`,
+a supported `ai_migration.target_version`, the metadata credential, and the
+chosen model roles. It validates both model replies statically and writes
+private evidence. It needs no scratch aliases, credentials, lease directory,
+checkpoint record, or SQL export. A failed rehearsal never switches to a
+draft.
+
+The evidence directory comes from `--data-dir`, the create configuration's
+`migration.data_dir`, or `~/.smt`, in that order. For offline commands,
+pass `--data-dir` when create used a custom location, or use `--bundle`.
+Report reads local files independently of migration configuration, provider
+credentials, and lab trust. The `--json` form includes the digest,
+authentication flag, scope, counts, and structured observations.
+
+An explicitly selected encrypted profile still needs its decryption key.
+Profile reads do not initialize checkpoint state or run migrations. Use a
+YAML file when a profile key is unavailable.
+
+A completed private run contains `bundle.json`, `manifest.json`,
+`report.json`, and `report.md` under `runs/RUN_ID/ai/`. Verified runs add
+`selected.sql`, retaining the exact candidate bytes. An explicit
+`create --out FILE` exports those bytes after verification and successful
+history recording. Drafts retain their proposal as `draft.sql`. Differences,
+incomplete runs and failures preserve an existing export.
+
+Keep the original SHA-256 independently of the bundle. Alternatively, sign
+create with `--evidence-key PRIVATE_PEM` using an Ed25519 PKCS#8 key and
+authenticate report or replay with `--verify-key PUBLIC_PEM`. A standalone
+private `bundle.json` accepts digest verification. Public-key verification
+requires the full run directory. Replay requires a trusted digest or public
+key, fresh attestations for the saved engine versions, and the same protected
+inventory. It uses the exact selected script and frozen tests, including
+holdouts, and records a new linked run without a model or metadata source
+connection. Reproducible differences and incomplete evidence retain their
+non-success verdicts. A run without a selected script remains available for
+offline inspection.
+
+A typed value difference can appear like this in a human-readable report.
+
+```text
+Case "route_label" step 1 observed source "accepted" and target "accepted".
+  "route"."label" stored value: source "text café", target "text cafe".
+```
+
+## Scope, exit codes, and handling evidence
+
+Set `ai_migration.required_operations` to distinct `insert`, `update`, and
+`delete` values, or set `migration.Request.Scope.Required` in Go. Omission
+selects insert-only. Each required operation needs a positive source write
+on every scoped table. Insert-only suites can verify while reporting updates
+and deletes untested. Source coverage also lists supplied columns, observed
+columns, and attributed rejections. Column and constraint coverage are
+informational.
+
+The proposed count includes duplicate cases excluded from scoring. Eligible
+model cases divide into scored and unverified, and scored cases divide into
+matches and differences. Reports list duplicate and invalid actions in
+decodable proposals. Invalid action suites fail before rehearsal. Controls
+and Go-callable `Request.Holdouts` can lower the verdict. Holdouts run after
+candidate selection and stay out of correction feedback and the main score.
+Rejections match only when the step, verified logical reason and object,
+affected rows, and resulting observations agree.
+
+Create exits 0 for `verified_for_suite` or a requested `draft_only`.
+Differences, inadequate evidence, and refused candidates exit 4.
+Configuration or consent failures exit 1. Provider outages and rate limits
+use the connection error class. Unconfirmed cleanup exits 3, cancellation
+exits 5, history write failure exits 6, and artifact I/O failure exits 7.
+See the [CLI exit-code contract](cli.md#exit-codes).
+
+Catalog disclosure includes schema identifiers, type and constraint facts,
+and supported exact defaults. Corrections can include a bounded synthetic
+action and its scratch observations. Application rows, connection strings,
+credentials, and raw driver errors stay outside model requests. Evidence
+captures candidate and synthetic test content and should stay private.
+Rehearsed create and replay record sanitized engine labels, scope, profile
+where available, and outcome in SQLite or a configured YAML state file.
+Drafts use only their private evidence directory. If state recording fails
+after the bundle was saved, use the printed digest to inspect it offline.
+
+## Recovery and local verification
+
+If cleanup is unconfirmed or a process stops before cleanup, leave its
+`slot-*.lease` record in place. Have the lab administrator verify the exact
+trusted server, database, namespace, marker, active lock owners, and remaining
+object identities. Reprovision the disposable lab under fresh independent
+trust if ownership evidence is unavailable. Only the administrator should
+clear a lease record after confirming cleanup and excluding concurrent
+ownership. Start a new run after recovery. See the
+[scratch qualification contract](live-acceptance.md#experimental-ai-scratch-acceptance).
+
+Run these checks without database or provider credentials.
+
+```sh
+GOWORK=off go test ./experimental/migration ./cmd/smt ./examples/experimental-ai-migration
+GOWORK=off go test -v ./experimental/migration -run '^TestOrderedScratchQualificationMatrix$'
+proof_dir=$(mktemp -d)
+GOWORK=off go run ./examples/experimental-ai-migration "$proof_dir"
+smt ai report --data-dir "$proof_dir" --run go-example --json
+```
+
+The opt-in native suite is a separate qualification gate. This checkpoint
+compiled the tagged harness without executing it.
+
+The private file and durable journal paths require owner-only permissions
+and directory synchronization. Windows CLI cross-builds passed. Native
+execution and private evidence behavior on Windows remain unqualified.

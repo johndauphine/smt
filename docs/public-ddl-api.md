@@ -309,45 +309,38 @@ mutable global state.
 
 ## Experimental AI migration facade
 
-`github.com/johndauphine/smt/experimental/migration` is separate from the
-stable schema API. Its Go caller supplies the model roles, catalog reader,
-artifact store and scratch contracts. The public workflow supports scripted
-sessions and can compile typed test actions without a database connection.
-The guarded native workflow is experimental. Engine pairs remain unqualified
-until native synthetic acceptance passes.
+`github.com/johndauphine/smt/experimental/migration` exposes `Plan` and
+`Replay` using public value types. Callers supply the catalog reader, two
+stateless model roles, artifact store, and scratch factory for rehearsal.
+`Request.Scope.Required` selects required operations and defaults to inserts.
+`Request.Holdouts` runs independent cases against the selected script after
+correction. `ReplayDependencies` has no model or catalog field. The
+[standalone Go example](../examples/experimental-ai-migration/main.go)
+runs the full path with synthetic sessions and private file evidence.
 
-Any future live adapter requires a reviewed scratch-only policy. The adapter
-must validate the complete exact candidate bytes for its engine and namespace,
-independently attest administrator-designated isolated leases and restricted
-principals, verify applicable disclosure consent, confirm cleanup and replay
-from fresh scratch. The AI workflow has no production target or apply path.
+For native catalog reads, `NewNativeMetadataSource` requires explicit source
+metadata trust and a password. `ScopedCatalog` alternatively accepts a
+caller-owned metadata reader and resolves table scope before reading details.
+The bounded numeric subset covers SQL Server, PostgreSQL and MySQL.
+PostgreSQL same-engine rehearsals also admit the specified text, binary and
+local temporal types. The compiler freezes a name map and paired statement
+and parameter plans. Replay recompiles these from the frozen inputs. See the
+[versioned feature matrix](experimental-ai-feature-matrix.md).
 
-`ScopedCatalog` enumerates names before requesting table details. The optional
-`NativeCatalog` reader takes a caller-owned metadata session with independently
-attested visibility. It uses fixed parameterized system-catalog queries for
-SQL Server, PostgreSQL and MySQL. Its initial verification surface is plain
-numeric tables with supported keys and defaults. Unsupported features and
-incomplete exact metadata block planning, including unrecoverable MySQL
-auto-increment declarations. This checkpoint has scripted conformance tests.
-Server qualification remains an explicit later milestone.
+Native callers provide an independent protected inventory, native scratch
+trust, separate construction and writer passwords, and a private durable
+lease journal to `NewNativeScratch`. Call `Attest` and pass the returned lab
+identities in the plan preflight or replay dependencies. Only `Plan` and
+`Replay` dispatch native scratch execution. They validate exact candidate
+bytes, attest the restricted sessions, compare native read-back, and confirm
+cleanup. This facade has no deployment operation. Native qualification is
+pending for every pair.
 
-The compiler freezes a name map and paired statement and parameter plans.
-Bare JSON numbers are decimal or integer literals. A tagged value such as
-`{"bind":"int64","value":"42"}` is an exact native integer parameter.
-Generated-row references carry their producing step. Unsupported wire
-types refuse instead of being converted. Replay recomputes the paired
-programs from the frozen cases and name maps.
-
-The native scratch implementation reparses complete candidate bytes before
-opening either restricted session. It validates administrator trust against
-actual database and namespace identities, takes a database advisory lease,
-builds in an empty namespace, and compares the native read-back with the
-source catalog. The observer recompiles frozen test actions and executes
-only those statements under separate test privileges. The caller supplies the protected inventory, independent scratch trust,
-credential values and a private durable lease journal to `NewNativeScratch`.
-Native sessions can be opened only by `Plan` or `Replay` after attestation.
-`NewNativeMetadataSource` opens a separately pinned source for catalog-only
-reads. `NewHTTPModel` provides stateless OpenAI Responses and LM Studio
-clients with per-origin and exact-endpoint consent. None of these Go
-constructors loads ambient credentials. See the
-[operator guide](experimental-ai-migration.md) for the initial support limits.
+`NewHTTPModel` supplies separate OpenAI Responses and LM Studio clients with
+explicit per-origin and exact-endpoint consent. Its constructors use
+caller-supplied credentials. For a static draft, set `Request.Draft` and a
+supported target version. The default draft validator needs no scratch
+factory or credentials. `LoadEvidence` and `CheckReplayEvidence` validate
+portable recorded artifacts with independent trust. `VerifiedSQL` requires
+an in-scope verified verdict and matching fresh replay evidence. See the
+[operator guide](experimental-ai-migration.md) for file and lab prerequisites.

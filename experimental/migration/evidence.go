@@ -65,10 +65,22 @@ func openPrivateRoot(path string, create bool) (*os.Root, error) {
 		}
 	}
 	stat, err := os.Lstat(path)
-	if err != nil || !stat.IsDir() || stat.Mode().Perm()&0077 != 0 {
+	if err != nil {
+		return nil, fmt.Errorf("could not open private evidence directory: %w", err)
+	}
+	if !stat.IsDir() || stat.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("private directory must exist with no group or public access")
 	}
-	return os.OpenRoot(path)
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	current, err := root.Stat(".")
+	if err != nil || !os.SameFile(stat, current) || current.Mode().Perm()&0077 != 0 {
+		_ = root.Close()
+		return nil, fmt.Errorf("private directory changed during open")
+	}
+	return root, nil
 }
 
 func ensurePrivateDir(root *os.Root, name string) error {
@@ -156,7 +168,7 @@ func (a *FileArtifacts) Save(ctx context.Context, id, encoded string) error {
 	defer root.RemoveAll(stage)
 
 	files := map[string][]byte{"bundle.json": []byte(encoded), "report.md": evidenceMarkdown(b)}
-	files["report.json"], err = json.MarshalIndent(b.Report, "", "  ")
+	files["report.json"], err = json.Marshal(b.Report)
 	if err != nil {
 		return err
 	}
@@ -173,6 +185,9 @@ func (a *FileArtifacts) Save(ctx context.Context, id, encoded string) error {
 	for name, data := range files {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if len(data) > MaxEvidenceBytes {
+			return fmt.Errorf("evidence artifact exceeds the read limit")
 		}
 		if err := savePrivate(root, filepath.Join(stage, name), data); err != nil {
 			return err
@@ -324,15 +339,21 @@ func LoadStandaloneEvidence(path string, trust EvidenceTrust) (LoadedEvidence, e
 }
 
 func VerifiedSQL(b Bundle) (string, error) {
-	if b.Report.Outcome != VerifiedForSuite || !validReplayBundle(b) || b.Report.Replay == nil || b.Report.Selected == nil ||
-		jsonDigest(*b.Report.Replay) != jsonDigest(b.Report.Attempts[*b.Report.Selected]) {
+	if b.Report.Outcome != VerifiedForSuite || !validReplayBundle(b) || !matchingPriorReplay(b) {
 		return "", fmt.Errorf("complete matching replay evidence is required for selected SQL")
 	}
 	return b.Report.Attempts[*b.Report.Selected].Script, nil
 }
 
+func matchingPriorReplay(b Bundle) bool {
+	r := b.Report
+	return r.Selected != nil && *r.Selected >= 0 && *r.Selected < len(r.Attempts) &&
+		r.Replay != nil && b.ReplayBuild == b.SourceBuild && jsonDigest(b.ReplaySource) == jsonDigest(b.Source) &&
+		jsonDigest(*r.Replay) == jsonDigest(r.Attempts[*r.Selected])
+}
+
 func CheckReplayEvidence(b Bundle, digest string) error {
-	if !digestHex(digest) || !strings.EqualFold(jsonDigest(b), digest) || b.Version != BundleVersion || !validReplayBundle(b) {
+	if !digestHex(digest) || !strings.EqualFold(jsonDigest(b), digest) || b.Version != BundleVersion || !validReplayBundle(b) || !matchingPriorReplay(b) {
 		return &RunError{StageReplay, "bundle_digest_version_or_evidence_invalid"}
 	}
 	return nil

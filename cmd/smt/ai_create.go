@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -20,6 +21,7 @@ import (
 // the original scripted backend directly.
 type aiCreateBackend struct {
 	close     func()
+	output    *aiOutput
 	directory *secrets.Config // caller-supplied route metadata
 	describe  func(context.Context, config.MigrationRole) (migration.ProviderRoute, error)
 	attest    func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error)
@@ -81,6 +83,9 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		}
 		if err := applyFidelityOverride(c, cfg); err != nil {
 			return err
+		}
+		if selection.Configured {
+			fmt.Fprintln(c.App.Writer, "Generation mode deterministic selected")
 		}
 		return runDeterministicCreate(c, cfg, profile, path)
 	}
@@ -209,6 +214,11 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	// Only safe route properties reach logs, even if an injected descriptor
 	// supplies an unexpected model name.
 	fmt.Fprintln(c.App.Writer, "Generation mode ai selected by migration configuration")
+	fmt.Fprintf(c.App.Writer, "Schema scope %q to %q. Include tables %q. Exclude tables %q.\n",
+		cfg.Source.Type, cfg.Target.Type, cfg.Migration.IncludeTables, cfg.Migration.ExcludeTables)
+	if s.Draft {
+		fmt.Fprintln(c.App.Writer, "Draft only. The proposal receives static checks and no rehearsal.")
+	}
 	for i, route := range []migration.ProviderRoute{p.Translator, p.TestAuthor} {
 		endpoint := routeLabel(route)
 		label := "translator"
@@ -219,6 +229,10 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	}
 	deps, err := backend.setup(ctx, cfg, translator, tester, p)
 	if err != nil {
+		var categorized *exitcodes.ExitError
+		if errors.As(err, &categorized) {
+			return err
+		}
 		return configError("migration role credentials or planning dependencies are unavailable")
 	}
 	version := p.TargetScratch.Version
@@ -243,11 +257,14 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	if err != nil {
 		return aiOperationError(err)
 	}
+	if err := aiHistoryError(deps.Artifacts); err != nil {
+		return err
+	}
 	switch result.Bundle.Report.Outcome {
 	case migration.DraftOnly:
 		return nil
 	case migration.VerifiedForSuite:
-		return writeVerifiedOutput(c.String("out"), result.Bundle)
+		return backend.output.write(result.Bundle)
 	default:
 		return exitcodes.NewExitError(fmt.Errorf("AI migration did not verify its declared scope"), exitcodes.ValidationError)
 	}

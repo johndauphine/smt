@@ -191,7 +191,7 @@ func normalizeObservation(catalog Catalog, c Case, steps []StepObservation) ([]S
 		}
 		switch step.Kind {
 		case Accepted:
-			if *step.Affected < 1 || step.Reason != nil {
+			if *step.Affected < 0 || step.Reason != nil {
 				return result, "write_effect_unconfirmed"
 			}
 		case Rejected:
@@ -225,7 +225,7 @@ func normalizeObservation(catalog Catalog, c Case, steps []StepObservation) ([]S
 		step.Warnings = slices.Clone(step.Warnings)
 		result = append(result, step)
 	}
-	if len(result) < len(c.Steps) && result[len(result)-1].Kind != Rejected {
+	if len(result) == 0 || len(result) < len(c.Steps) && result[len(result)-1].Kind != Rejected {
 		return result, "missing_final_step"
 	}
 	return result, ""
@@ -329,6 +329,7 @@ func canonicalNumber(raw string) string {
 }
 
 func compareCase(source, target []StepObservation) (Verdict, int) {
+	warningStep := 0
 	for i, src := range source {
 		if i >= len(target) {
 			return Unverified, i + 1
@@ -343,11 +344,16 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 			return ReasonMismatch, i + 1
 		case *src.Affected != *dst.Affected || jsonDigest(src.Tables) != jsonDigest(dst.Tables):
 			return EffectMismatch, i + 1
-		case slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified):
-			return Unverified, i + 1
-		case src.Kind == Rejected:
+		}
+		if warningStep == 0 && (slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified)) {
+			warningStep = i + 1
+		}
+		if src.Kind == Rejected && warningStep == 0 {
 			return MatchedRejection, i + 1
 		}
+	}
+	if warningStep != 0 {
+		return Unverified, warningStep
 	}
 	return MatchedAcceptance, len(source)
 }
@@ -361,7 +367,7 @@ func coverage(catalog Catalog, required []Operation, tests []FrozenCase, source 
 			continue
 		}
 		for j, step := range ref.First {
-			if step.Kind == Accepted {
+			if step.Kind == Accepted && step.Affected != nil && *step.Affected > 0 {
 				a := tests[i].Case.Steps[j]
 				covered[[2]string{a.Table, string(a.Op)}] = true
 			}
@@ -376,4 +382,57 @@ func coverage(catalog Catalog, required []Operation, tests []FrozenCase, source 
 		}
 	}
 	return gaps
+}
+
+// Report positive writes and independently attributed rejections separately.
+// Columns observed in read-back can include generated or defaulted values.
+func summarizeSourceCoverage(catalog Catalog, tests []FrozenCase, refs []ReferenceResult) []TableCoverage {
+	out := make([]TableCoverage, len(catalog.Tables))
+	byName := make(map[string]int, len(catalog.Tables))
+	for i, table := range catalog.Tables {
+		out[i].Table, byName[table.Name] = table.Name, i
+	}
+	for i, ref := range refs {
+		if ref.Issue != "" || tests[i].Control {
+			continue
+		}
+		for j, step := range ref.First {
+			if slices.ContainsFunc(step.Warnings, scratchWarningUnverified) {
+				continue
+			}
+			action := tests[i].Case.Steps[j]
+			if step.Kind == Rejected {
+				reasons := &out[byName[step.Reason.Table]].Rejections
+				if !slices.Contains(*reasons, *step.Reason) {
+					*reasons = append(*reasons, *step.Reason)
+				}
+			} else if step.Affected != nil && *step.Affected > 0 {
+				table := &out[byName[action.Table]]
+				if !slices.Contains(table.SuccessfulOperations, action.Op) {
+					table.SuccessfulOperations = append(table.SuccessfulOperations, action.Op)
+				}
+				for _, col := range sortedKeys(action.Values) {
+					if !slices.Contains(table.SuppliedColumns, col) {
+						table.SuppliedColumns = append(table.SuppliedColumns, col)
+					}
+				}
+			}
+			for _, snapshot := range step.Tables {
+				if len(snapshot.Rows) != 0 {
+					out[byName[snapshot.Table]].ObservedColumns = slices.Clone(catalog.Tables[byName[snapshot.Table]].Columns)
+				}
+			}
+		}
+	}
+	for i := range out {
+		table := &out[i]
+		slices.Sort(table.SuccessfulOperations)
+		slices.Sort(table.SuppliedColumns)
+		for _, constraint := range catalog.Tables[i].Constraints {
+			if !slices.ContainsFunc(table.Rejections, func(r Reason) bool { return r.Object == constraint }) {
+				table.ConstraintsWithoutRejection = append(table.ConstraintsWithoutRejection, constraint)
+			}
+		}
+	}
+	return out
 }

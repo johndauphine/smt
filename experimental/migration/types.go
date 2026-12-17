@@ -311,6 +311,22 @@ type CaseCounts struct {
 	Proposed, Excluded, Eligible, VerifiedSource, Scored, Matched, Different, Unverified int
 }
 
+// TableCoverage summarizes the stable source observations from eligible cases.
+type TableCoverage struct {
+	Table                       string
+	SuccessfulOperations        []Operation
+	SuppliedColumns             []string
+	ObservedColumns             []string
+	Rejections                  []Reason
+	ConstraintsWithoutRejection []string
+}
+
+type ProposalIssue struct {
+	Position int
+	ID       string `json:",omitempty"`
+	Reason   string
+}
+
 type Attempt struct {
 	Counts    CaseCounts
 	Script    string
@@ -333,7 +349,9 @@ type Report struct {
 	Required        []Operation
 	Untested        []Operation
 	CoverageGaps    []string
+	SourceCoverage  []TableCoverage `json:",omitempty"`
 	Excluded        []string
+	ProposalIssues  []ProposalIssue `json:",omitempty"`
 	SuiteSHA        string
 	Attempts        []Attempt
 	Selected        *int // zero-based

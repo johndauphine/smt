@@ -162,9 +162,10 @@ Artifact:
 ## Experimental AI scratch acceptance
 
 The hermetic scratch tests use scripted SQL connections and require neither a
-database nor a model. Native acceptance remains an explicit separate gate. They cover the parser, native error attribution, exact
-candidate statement bytes and typed parameters, identity reset, denied slots
-and privileges, cancellation and cleanup quarantine.
+database nor a model. They exercise exact candidate bytes, typed parameters,
+identity reset, privilege refusals, cancellation and cleanup quarantine.
+The release checkpoint used the scripted nine-direction matrix and compiled
+the tagged harness. Native evidence requires a separately authorized run.
 
 The opt-in `smt_scratch_integration` suite takes a private, explicitly named
 synthetic JSON manifest through `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It
@@ -173,8 +174,8 @@ Each entry carries `Options` using `NativeScratchOptions` with synthetic
 credentials and a `JournalDir`. Supply exactly one entry for all nine ordered
 directions, including the three same-engine controls. The suite emits
 versioned `qualification evidence` records in verbose test output. Missing lab
-pairs or MySQL identity attestations fail manifest preflight. Each cell uses the same independent test author reply and exercises the
-candidate parser, source-native copies, default and cascade defects,
+pairs or MySQL identity attestations fail manifest preflight. Each cell
+uses a recorded independent test suite and exercises the candidate parser, source-native copies, default and cascade defects,
 correction, privilege separation, and model-free replay. It consumes no model
 credits and provisions no databases.
 

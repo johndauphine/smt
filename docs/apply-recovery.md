@@ -74,6 +74,10 @@ the conflicting object, and rerun.
 
 ## Experimental AI migration
 
-The experimental AI selector refuses apply, including during draft runs.
-Scratch rehearsal and model-free replay use separate evidence bundles.
-Those artifacts do not enter the stable create or sync recovery path.
+AI create and replay rehearse only in scratch. For an unconfirmed cleanup or
+interrupted run, isolate the affected slot and preserve its durable lease
+record. An administrator must confirm the exact server, namespace, marker,
+remaining object identities, and absence of active ownership before reuse.
+Avoid broad cleanup when the owner of an object is uncertain. Use newly
+provisioned trust and a fresh run when the previous slot cannot be cleared
+safely. See [experimental recovery](experimental-ai-migration.md#recovery-and-local-verification).

@@ -1,13 +1,14 @@
 # Repository Agent Guide
 
-## Implementation handoff on this branch
+## Experimental migration handoff
 
-When asked to follow this branch's instructions, start with the
-[AI-first migration handoff](docs/ai-schema-verification-plan.md).
-It contains the owner's decisions, the first task, the implementation sequence
-and acceptance checks. No prior conversation is needed. For implementation,
-branch from this plan and begin with the scripted milestone. The document
-alone does not change the executable DDL policy below.
+The [AI-first design record](docs/ai-schema-verification-plan.md) captures
+the owner's decisions and original milestones. For the current experimental
+commands and constraints, use the [operator guide](docs/experimental-ai-migration.md),
+the [feature matrix](docs/experimental-ai-feature-matrix.md), and the
+[qualification contract](docs/live-acceptance.md#experimental-ai-scratch-acceptance).
+Resume implementation from the relevant topic branch and its verified
+checkpoint. The scratch-only policy below governs implementation.
 
 ## Project orientation
 
@@ -72,7 +73,7 @@ exercise. Update golden files only for an intentional, reviewed behavior change.
 - Executable DDL for production and normal SMT paths belongs to deterministic
   Go renderers. AI may parse or review a completed plan and diagnose failures.
   The [experimental scratch policy](#experimental-ai-scratch-execution) defines
-  the only proposed exception for complete AI-authored candidate bytes.
+  the scratch-only exception for complete AI-authored candidate bytes.
 - Keep preview and apply on the same rendered plan. Generated `schema.sql` and
   `migration.sql` are operational review artifacts, not alternate sources of
   renderer behavior.
@@ -96,7 +97,7 @@ snapshots, manifests, and renderer versions.
 
 ### Experimental AI scratch execution
 
-A future reviewed AI migration mode may submit only the exact bytes of a
+The experimental AI migration mode may submit only the exact bytes of a
 complete candidate parsed and validated for the chosen engine and namespace.
 Execution is confined to administrator-designated scratch environments, with
 independent attestation of identities, scoped privileges and isolation. The

@@ -22,6 +22,7 @@ import (
 	"github.com/johndauphine/smt/experimental/migration"
 	"github.com/johndauphine/smt/internal/checkpoint"
 	"github.com/johndauphine/smt/internal/config"
+	"github.com/johndauphine/smt/internal/exitcodes"
 	"github.com/johndauphine/smt/internal/secrets"
 	"github.com/urfave/cli/v2"
 )
@@ -405,5 +406,237 @@ func TestConfiguredAIRefusesAnOmittedProtectedSourceBeforeProviderResolution(t *
 	if err == nil || !strings.Contains(err.Error(), "omits the selected source") || f.authCalls.Load() != 0 ||
 		f.labCalls.Load() != 0 || f.modelCalls.Load() != 0 {
 		t.Fatalf("incomplete protection reached credentials, lab or provider: %v", err)
+	}
+}
+
+func TestConfiguredAICreateWithTrustEnvAndOfflineReport(t *testing.T) {
+	f := newRuntimeFixture(t)
+	t.Setenv("SMT_AI_LAB_TRUST", f.trust)
+	configured := runtimeAIConfig + "\nmigration:\n  data_dir: " + f.base + "\n"
+	privateFixtureFile(t, f.path, []byte(configured))
+	out, err := f.call(nil, []string{"create"})
+	if err != nil || !strings.Contains(out, "verified_for_suite") || f.labCalls.Load() != 1 {
+		t.Fatalf("ordinary create failed: %v / %s", err, out)
+	}
+	id := f.oneRun()
+	evidence := filepath.Join(f.base, "runs", id, "ai")
+	script, err := os.ReadFile(filepath.Join(evidence, "selected.sql"))
+	if err != nil || string(script) != goodScript {
+		t.Fatalf("exact reviewed script was not published: %v", err)
+	}
+	f.io.providers = func() (*secrets.Config, error) { t.Fatal("report resolved provider credentials"); return nil, nil }
+	f.io.source = func(migration.NativeMetadataOptions) (migration.CatalogReader, error) {
+		t.Fatal("report opened source")
+		return nil, nil
+	}
+	f.io.scratch = func(migration.NativeScratchOptions) (configuredScratch, error) {
+		t.Fatal("report opened scratch")
+		return nil, nil
+	}
+	t.Setenv("SMT_AI_LAB_TRUST", filepath.Join(f.base, "missing-trust.json"))
+	privateFixtureFile(t, f.path, []byte("broken: ["))
+	args := []string{"ai", "report", "--bundle", evidence, "--json"}
+	out, err = f.call(nil, args)
+	second, secondErr := f.call(nil, args)
+	var report struct {
+		Digest        string
+		Authenticated bool
+		Report        migration.Report
+	}
+	if err != nil || secondErr != nil || out != second || json.Unmarshal([]byte(out), &report) != nil ||
+		report.Authenticated || report.Report.RunID != id || report.Report.Outcome != migration.VerifiedForSuite ||
+		report.Report.Counts.Scored != 1 || len(report.Digest) != 64 {
+		t.Fatalf("offline output is incomplete or unstable: %s / %v / %v", out, err, secondErr)
+	}
+	_, err = f.call(nil, []string{"ai", "report", "--run", "missing-run", "--data-dir", f.base})
+	if exitCodeForError(err) != exitcodes.IOError {
+		t.Fatalf("missing evidence got exit %d: %v", exitCodeForError(err), err)
+	}
+	_, err = f.call(nil, append(args, "--digest", strings.Repeat("0", 64)))
+	if exitCodeForError(err) != exitcodes.ValidationError {
+		t.Fatalf("mismatched digest got exit %d: %v", exitCodeForError(err), err)
+	}
+}
+
+func TestMetadataOnlyDraftAvoidsScratchAndHistory(t *testing.T) {
+	f := newRuntimeFixture(t)
+	t.Setenv("SMT_AI_LAB_TRUST", filepath.Join(f.base, "missing-trust.json"))
+	labs, err := readOperatorLabs(f.trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaOnly, err := json.Marshal(struct {
+		Version  int
+		Metadata migration.MetadataTrust
+	}{Version: 1, Metadata: labs.Metadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateFixtureFile(t, f.trust, metaOnly)
+	privateFixtureFile(t, f.path, []byte(strings.ReplaceAll(runtimeAIConfig, "  scratch: {source: east, target: west}\n", "")))
+	for _, varName := range []string{"EAST_BUILDER", "EAST_WRITER", "WEST_BUILDER", "WEST_WRITER"} {
+		t.Setenv("SMT_STAGE5_TEST_"+varName, "")
+	}
+	state := filepath.Join(f.base, "no-history.yaml")
+	report, err := f.call([]string{"--state-file", state}, []string{"create", "--draft-only", "--lab-trust", f.trust, "--data-dir", f.base})
+	if err != nil || !strings.Contains(report, "draft_only") || !strings.Contains(report, "no rehearsal") ||
+		f.labCalls.Load() != 0 || f.modelCalls.Load() != 2 {
+		t.Fatalf("metadata-only draft did not complete: %s / %v", report, err)
+	}
+	for _, path := range []string{state, filepath.Join(f.base, "migrate.db"), labs.JournalDirectory} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("draft created state or scratch path %s", path)
+		}
+	}
+}
+
+func TestAIExportAndStateProtectIndependentTrustMaterial(t *testing.T) {
+	for _, name := range []string{"migrate.db", "source-password", "admin-trust.json", "state-in-evidence"} {
+		t.Run(name, func(t *testing.T) {
+			f := newRuntimeFixture(t)
+			path := filepath.Join(f.base, name)
+			var globals, options []string
+			options = []string{"create", "--lab-trust", f.trust, "--data-dir", f.base}
+			switch name {
+			case "source-password":
+				privateFixtureFile(t, f.path, []byte(strings.Replace(runtimeAIConfig, "${env:SMT_STAGE5_TEST_META}", "${file:"+path+"}", 1)))
+				privateFixtureFile(t, path, []byte("synthetic-META"))
+				options = append(options, "--out", path)
+			case "admin-trust.json":
+				globals = []string{"--state-file", f.trust}
+			case "state-in-evidence":
+				globals = []string{"--state-file", filepath.Join(f.base, "runs", "state.yaml")}
+			default:
+				options = append(options, "--out", path)
+			}
+			_, err := f.call(globals, options)
+			if exitCodeForError(err) != exitcodes.ConfigError || f.authCalls.Load() != 0 || f.labCalls.Load() != 0 || f.modelCalls.Load() != 0 {
+				t.Fatalf("unsafe state or export reached dependencies: %v", err)
+			}
+		})
+	}
+}
+
+func TestAIIncompleteDeclaredScopeKeepsOutputAndReplays(t *testing.T) {
+	f := newRuntimeFixture(t)
+	privateFixtureFile(t, f.path, []byte(runtimeAIConfig+"  required_operations: [insert, update]\n"))
+	path := filepath.Join(f.base, "review.sql")
+	privateFixtureFile(t, path, []byte("existing"))
+	report, err := f.call(nil, f.createArgs())
+	if exitCodeForError(err) != exitcodes.ValidationError || !strings.Contains(report, "update tab") ||
+		!strings.Contains(report, "incomplete") {
+		t.Fatalf("incomplete scope got unexpected report or exit: %s / %v", report, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "existing" {
+		t.Fatal("incomplete scope replaced the requested output")
+	}
+	n := f.modelCalls.Load()
+	f.directory = nil
+	id := f.oneRun()
+	report, err = f.call(nil, []string{"ai", "replay", "--run", id, "--data-dir", f.base, "--verify-key", f.public, "--lab-trust", f.trust})
+	if exitCodeForError(err) != exitcodes.ValidationError || !strings.Contains(report, "incomplete") ||
+		!strings.Contains(report, "Evidence SHA-256") || f.modelCalls.Load() != n {
+		t.Fatalf("incomplete replay failed to reproduce the saved evidence without models: %s / %v", report, err)
+	}
+}
+
+func TestHistoryFailureRetainsEvidenceAndSuppressesExport(t *testing.T) {
+	f := newRuntimeFixture(t)
+	path := filepath.Join(f.base, "review.sql")
+	privateFixtureFile(t, path, []byte("existing"))
+	out, err := f.call([]string{"--state-file", f.base}, f.createArgs())
+	if exitCodeForError(err) != exitcodes.StateError || !strings.Contains(out, "Evidence SHA-256") {
+		t.Fatalf("checkpoint failure lost saved evidence: %s / %v", out, err)
+	}
+	bundle := filepath.Join(f.base, "runs", f.oneRun(), "ai")
+	_, err = migration.LoadEvidence(bundle, migration.EvidenceTrust{})
+	if err != nil {
+		t.Fatalf("written evidence could not be inspected: %v", err)
+	}
+	original, _ := os.ReadFile(path)
+	if string(original) != "existing" {
+		t.Fatal("checkpoint failure replaced output")
+	}
+}
+
+func TestOperatorTrustTemplateAndMigrationExample(t *testing.T) {
+	f := newRuntimeFixture(t)
+	fixture, err := readOperatorLabs(f.trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", "ai-lab-trust.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateFixtureFile(t, f.trust, template)
+	example, err := readOperatorLabs(f.trust)
+	if err != nil {
+		t.Fatalf("documented manifest is not valid versioned JSON: %v", err)
+	}
+	yaml, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", "ai-migration.yaml.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.RawAIConfig(yaml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if example.Metadata.Check() == nil || example.Labs.Check() == nil {
+		t.Fatal("placeholder template accidentally provided usable trust")
+	}
+	// Substitute safe test values while keeping the documented topology,
+	// credentials, and metadata/alias matching.
+	route := func(r *migration.VerifiedRoute, fixture migration.VerifiedRoute) {
+		r.SPKISHA256, r.RootPEM = fixture.SPKISHA256, fixture.RootPEM
+	}
+	route(&example.Metadata.Route, fixture.Metadata.Route)
+	example.Metadata.Resource.Server, example.Metadata.Resource.DatabaseID = "metadata.example", "8"
+	example.Metadata.NamespaceID, example.Metadata.Version = "1", "16.0"
+	example.Labs.Protected[0] = example.Metadata.Resource
+	example.Labs.Protected[1].DatabaseID = "9999"
+	example.Labs.Protected[1].Server = "deployment.example"
+	fill := func(lab *migration.LabTrust, record migration.LabTrust, server, db string) {
+		route(&lab.Route, record.Route)
+		lab.Resource.Server, lab.Resource.DatabaseID = server, db
+		lab.NamespaceID, lab.MarkerSHA256, lab.Version = "10", record.MarkerSHA256, record.Version
+	}
+	fill(&example.Labs.Source, fixture.Labs.Source, "source-lab.example", "27")
+	fill(&example.Labs.Target, fixture.Labs.Target, "target-lab.example", "28")
+	example.JournalDirectory = filepath.Join(f.base, "placeholders")
+	if err := checkScratchOptions(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := example.checkCreate(cfg, false); err != nil {
+		t.Fatalf("materialized manifest and YAML examples disagree: %v", err)
+	}
+	edited := strings.Replace(string(template), `"Version": 1`, `"Version": 1, "version": 1`, 1)
+	privateFixtureFile(t, f.trust, []byte(edited))
+	if _, err := readOperatorLabs(f.trust); err == nil {
+		t.Fatal("trust parser accepted an ambiguous administrator field")
+	}
+}
+
+func TestExperimentalAICommandHelpMatchesScope(t *testing.T) {
+	f := newRuntimeFixture(t)
+	for _, scenario := range []struct {
+		args    []string
+		must    []string
+		mustNot string
+	}{
+		{[]string{"create", "--help"}, []string{"SMT_AI_LAB_TRUST", "--draft-only", "--allow-cloud", "--generation"}, "--deterministic-ui"},
+		{[]string{"ai", "report", "--help"}, []string{"--bundle", "--json", "--digest"}, "--lab-trust"},
+		{[]string{"ai", "replay", "--help"}, []string{"--lab-trust", "SMT_AI_LAB_TRUST", "--verify-key"}, "--allow-cloud"},
+	} {
+		output, err := f.call(nil, scenario.args)
+		if err != nil || strings.Contains(output, scenario.mustNot) {
+			t.Fatalf("unexpected help for %q: %s / %v", scenario.args, output, err)
+		}
+		for _, phrase := range scenario.must {
+			if !strings.Contains(output, phrase) {
+				t.Fatalf("help for %q omits %s", scenario.args, phrase)
+			}
+		}
 	}
 }

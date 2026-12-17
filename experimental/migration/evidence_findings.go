@@ -37,6 +37,9 @@ func writeCaseFindings(w io.Writer, label string, results []CaseResult, referenc
 		}
 		p := slices.IndexFunc(references, func(r ReferenceResult) bool { return r.ID == c.ID && r.Digest == c.Digest })
 		if p < 0 || c.Step < 1 || c.Step > len(c.Target) || c.Step > len(references[p].First) {
+			if c.Issue != "" {
+				fmt.Fprintf(w, "%s %q evidence %q.\n", label, c.ID, c.Issue)
+			}
 			continue
 		}
 		a, z := references[p].First[c.Step-1], c.Target[c.Step-1]
@@ -75,10 +78,14 @@ func effectDescription(a StepObservation) string {
 }
 
 func describeValue(v Value) string {
-	if v.Kind == Null {
+	switch v.Kind {
+	case Null:
 		return "NULL"
+	case Text, Bytes, Date, Time, LocalTimestamp:
+		return string(v.Kind) + " " + v.Text
+	default:
+		return v.Text
 	}
-	return v.Text
 }
 
 func rowDifference(a, b []map[string]Value) []map[string]Value {
@@ -108,6 +115,16 @@ func evidenceMarkdown(b Bundle) []byte {
 	fmt.Fprintf(&out, "Required operations %s. Untested operations %s.\n\n", html.EscapeString(fmt.Sprint(r.Required)), html.EscapeString(fmt.Sprint(r.Untested)))
 	fmt.Fprintf(&out, "%d matched, %d different, %d unverified, and %d excluded out of %d proposed cases.\n\n",
 		r.Counts.Matched, r.Counts.Different, r.Counts.Unverified, r.Counts.Excluded, r.Counts.Proposed)
+	fmt.Fprintf(&out, "%d eligible, %d verified on the source, and %d scored.\n\n",
+		r.Counts.Eligible, r.Counts.VerifiedSource, r.Counts.Scored)
+	if len(r.SourceCoverage) != 0 {
+		out.WriteString("## Source coverage\n\n")
+		for _, table := range r.SourceCoverage {
+			line := fmt.Sprintf("%q accepted operations %v, with supplied columns %q, observed columns %q and %d attributable rejections. Constraints without a rejection %q.",
+				table.Table, table.SuccessfulOperations, table.SuppliedColumns, table.ObservedColumns, len(table.Rejections), table.ConstraintsWithoutRejection)
+			out.WriteString(html.EscapeString(line) + "\n\n")
+		}
+	}
 	if r.Holdout != nil {
 		c := r.Holdout.Counts
 		fmt.Fprintf(&out, "Held-out cases recorded %d matched, %d different, and %d unverified.\n\n", c.Matched, c.Different, c.Unverified)

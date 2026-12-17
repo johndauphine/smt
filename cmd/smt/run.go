@@ -41,7 +41,7 @@ func createCommandWith(backend *aiCreateBackend) *cli.Command {
 			&cli.BoolFlag{Name: "allow-cloud", Usage: "Permit this run to disclose selected schema to the configured remote migration roles"},
 			&cli.BoolFlag{Name: "deterministic-ui", Hidden: true},
 			&cli.BoolFlag{Name: "apply", Usage: "Execute generated DDL against the target (default: emit SQL for review)"},
-			&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Value: "schema.sql", Usage: "Output file when not applying"},
+			&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Value: "schema.sql", Usage: "Output file for deterministic preview or optional export of verified AI SQL"},
 			&cli.StringFlag{Name: "source-schema", Usage: "Override source schema from config"},
 			&cli.StringFlag{Name: "target-schema", Usage: "Override target schema from config"},
 			&cli.BoolFlag{Name: "apply-suggested", Usage: "[experimental] On a single-expression render failure, splice the AI-translated fix into the plan and continue instead of aborting (requires an AI provider; AI-authored content is included and clearly marked)"},
