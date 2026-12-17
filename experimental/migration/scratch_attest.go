@@ -123,6 +123,8 @@ func verifyScratchPrivileges(ctx context.Context, conn *sql.Conn, slot scratchSl
 	return nil
 }
 
+// PostgreSQL can reorder WHERE predicates. The CASE keeps the sequence
+// privilege function from receiving an index, toast relation, or other object.
 const pgScratchPrivileges = `SELECT
   EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname=CURRENT_USER
     AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls))
@@ -139,9 +141,11 @@ const pgScratchPrivileges = `SELECT
       AND NOT pg_catalog.has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
     AND pg_catalog.has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
   AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname NOT IN ($1,'pg_catalog','information_schema') AND c.relkind='S'
-    AND pg_catalog.has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE'))`
+    WHERE n.nspname NOT IN ($1,'pg_catalog','information_schema')
+    AND CASE WHEN c.relkind='S' THEN pg_catalog.has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') ELSE false END)`
 
+// SQL Server exposes the marker table's inherited SELECT on its primary-key
+// constraint as well. The exception applies only to SELECT on those objects.
 const mssqlScratchPrivileges = `SELECT CONVERT(bit,CASE WHEN
   IS_SRVROLEMEMBER('sysadmin')=0 AND USER_NAME()<>'dbo'
   AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'SERVER') WHERE permission_name NOT IN ('CONNECT SQL','VIEW ANY DATABASE','VIEW ANY DEFINITION'))
@@ -159,8 +163,10 @@ const mssqlScratchPrivileges = `SELECT CONVERT(bit,CASE WHEN
       HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','ALTER')=1 OR
       HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','CONTROL')=1 OR
       HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','EXECUTE')=1 OR
-      ((s.name<>'smt_guard' OR o.name<>'lab_slot') AND
-       HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','SELECT')=1)))
+      (NOT (s.name='smt_guard' AND (
+        o.name='lab_slot' AND o.type='U' OR
+        o.type='PK' AND o.parent_object_id=OBJECT_ID(N'smt_guard.lab_slot',N'U')))
+       AND HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','SELECT')=1)))
   THEN 1 ELSE 0 END)`
 
 func verifyMySQLGrants(ctx context.Context, conn *sql.Conn, slot scratchSlotTrust, builder bool) error {

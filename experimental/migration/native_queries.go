@@ -5,8 +5,9 @@ package migration
 var postgresCatalogQueries = catalogQueries{
 	minimumMajor: 12,
 	settingNames: []string{"lc_collate", "timezone", "server_encoding", "standard_conforming_strings"},
-	environment: `SELECT pg_catalog.current_setting('server_version'), pg_catalog.current_setting('lc_collate'),
-	pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('server_encoding'), pg_catalog.current_setting('standard_conforming_strings')`,
+	environment: `SELECT pg_catalog.current_setting('server_version'), d.datcollate,
+	pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('server_encoding'), pg_catalog.current_setting('standard_conforming_strings')
+	FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()`,
 	tables: `SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 	WHERE n.nspname=$1 AND c.relkind IN ('r','p','f') ORDER BY c.relname`,
 	columns: `SELECT a.attname,a.attnum,CASE WHEN typ.typnamespace='pg_catalog'::pg_catalog.regnamespace
@@ -70,6 +71,8 @@ var postgresCatalogQueries = catalogQueries{
 	OR pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '%NULLS NOT DISTINCT%' ORDER BY 1,2`,
 }
 
+// The object UNION combines catalog column types and database-collated SQL
+// text. Alias the key column and collate mixed text explicitly before UNION.
 var mssqlCatalogQueries = catalogQueries{
 	minimumMajor: 14,
 	settingNames: []string{"collation", "compatibility_level", "ansi_nulls", "quoted_identifier", "arithabort", "ansi_warnings"},
@@ -92,20 +95,21 @@ var mssqlCatalogQueries = catalogQueries{
 	objects: `WITH t AS (SELECT t.object_id FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id
 	WHERE s.name=@p1 AND t.name=@p2)
 	SELECT i.name AS name, CASE WHEN i.is_primary_key=1 THEN 'primary' WHEN i.is_unique_constraint=1 THEN 'unique' WHEN i.is_unique=1 THEN 'unique_index' ELSE 'index' END AS kind,
-	CONVERT(int,k.key_ordinal) AS ordinal,c.name,k.is_descending_key,'','','','','',i.type_desc,COALESCE(i.filter_definition,''),
+	CONVERT(int,k.key_ordinal) AS ordinal,c.name AS key_column,k.is_descending_key,'','','','','',i.type_desc COLLATE DATABASE_DEFAULT,COALESCE(i.filter_definition,'') COLLATE DATABASE_DEFAULT,
 	CASE WHEN i.is_disabled=0 THEN 1 ELSE 0 END,CASE WHEN i.is_hypothetical=0 THEN 1 ELSE 0 END,CONVERT(bit,0)
 	FROM t JOIN sys.indexes i ON i.object_id=t.object_id
 	JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
 	JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=k.column_id WHERE k.key_ordinal>0
 	UNION ALL SELECT f.name,'foreign',k.constraint_column_id,c.name,CONVERT(bit,0),rs.name,rt.name,rc.name,
-	REPLACE(f.update_referential_action_desc,'_',' '),REPLACE(f.delete_referential_action_desc,'_',' '),'','',
+	REPLACE(f.update_referential_action_desc,'_',' ') COLLATE DATABASE_DEFAULT,
+	REPLACE(f.delete_referential_action_desc,'_',' ') COLLATE DATABASE_DEFAULT,'','',
 	CASE WHEN f.is_disabled=0 THEN 1 ELSE 0 END,CASE WHEN f.is_not_trusted=0 THEN 1 ELSE 0 END,CONVERT(bit,0)
 	FROM t JOIN sys.foreign_keys f ON f.parent_object_id=t.object_id
 	JOIN sys.foreign_key_columns k ON k.constraint_object_id=f.object_id
 	JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=k.parent_column_id
 	JOIN sys.tables rt ON rt.object_id=f.referenced_object_id JOIN sys.schemas rs ON rs.schema_id=rt.schema_id
 	JOIN sys.columns rc ON rc.object_id=rt.object_id AND rc.column_id=k.referenced_column_id
-	UNION ALL SELECT ck.name,'check',0,'',CONVERT(bit,0),'','','','','',ck.definition,'',
+	UNION ALL SELECT ck.name,'check',0,'',CONVERT(bit,0),'','','','','',ck.definition COLLATE DATABASE_DEFAULT,'',
 	CASE WHEN ck.is_disabled=0 THEN 1 ELSE 0 END,CASE WHEN ck.is_not_trusted=0 THEN 1 ELSE 0 END,CONVERT(bit,0)
 	FROM t JOIN sys.check_constraints ck ON ck.parent_object_id=t.object_id ORDER BY kind,name,ordinal`,
 	blockers: `WITH t AS (SELECT t.* FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id
@@ -150,7 +154,7 @@ var mysqlCatalogQueries = catalogQueries{
 	LEFT JOIN information_schema.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA=tc.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME=tc.CONSTRAINT_NAME AND k.TABLE_NAME=tc.TABLE_NAME
 	LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc ON rc.CONSTRAINT_SCHEMA=tc.CONSTRAINT_SCHEMA AND rc.CONSTRAINT_NAME=tc.CONSTRAINT_NAME AND rc.TABLE_NAME=tc.TABLE_NAME
 	LEFT JOIN information_schema.CHECK_CONSTRAINTS cc ON cc.CONSTRAINT_SCHEMA=tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME=tc.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE='CHECK'
-	), key_indexes AS (
+	), key_indexes (name,kind,ordinal,col,descending,ref_schema,ref_table,ref_col,on_update,on_delete,definition,predicate,enabled,trusted,deferred) AS (
 	SELECT i.INDEX_NAME,'index',i.SEQ_IN_INDEX,COALESCE(i.COLUMN_NAME,''),COALESCE(i.COLLATION='D',0),'','','','','',i.INDEX_TYPE,
 	COALESCE(i.EXPRESSION,''),i.IS_VISIBLE='YES',1,0
 	FROM scope s JOIN information_schema.STATISTICS i ON BINARY i.TABLE_SCHEMA=BINARY s.schema_name AND BINARY i.TABLE_NAME=BINARY s.table_name

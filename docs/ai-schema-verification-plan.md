@@ -1,6 +1,6 @@
 # AI-first schema translation and behavioral verification in SMT
 
-**Design record · 16 December 2026 · Native qualification pending**
+**Design record · 16 December 2026**
 
 ## Owner decisions and original implementation handoff
 

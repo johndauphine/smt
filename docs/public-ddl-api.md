@@ -333,8 +333,9 @@ lease journal to `NewNativeScratch`. Call `Attest` and pass the returned lab
 identities in the plan preflight or replay dependencies. Only `Plan` and
 `Replay` dispatch native scratch execution. They validate exact candidate
 bytes, attest the restricted sessions, compare native read-back, and confirm
-cleanup. This facade has no deployment operation. Native qualification is
-pending for every pair.
+cleanup. This facade has no deployment operation. The
+[feature matrix](experimental-ai-feature-matrix.md) records the completed
+native numeric qualification and tested versions.
 
 `NewHTTPModel` supplies separate OpenAI Responses and LM Studio clients with
 explicit per-origin and exact-endpoint consent. Its constructors use

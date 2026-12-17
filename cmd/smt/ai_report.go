@@ -266,7 +266,7 @@ func aiOperationError(err error) error {
 func writeAIReport(w io.Writer, report migration.Report) {
 	fmt.Fprintf(w, "AI migration %q (%q to %q): %q\n", report.RunID, report.SourceEngine, report.TargetEngine, report.Outcome)
 	fmt.Fprintf(w, "Tables %q. Required operations %q. Untested %q.\n", report.Tables, report.Required, report.Untested)
-	fmt.Fprintln(w, "Engine-pair qualification remains pending. The verdict applies to this run's frozen scope.")
+	fmt.Fprintln(w, "The verdict applies to this run's frozen scope. See the experimental feature matrix for native qualification.")
 	fmt.Fprintf(w, "Cases %d matched, %d different, %d unverified, %d excluded, %d proposed.\n",
 		report.Counts.Matched, report.Counts.Different, report.Counts.Unverified, report.Counts.Excluded, report.Counts.Proposed)
 	fmt.Fprintf(w, "Cases %d eligible, %d verified on the source, %d scored.\n",

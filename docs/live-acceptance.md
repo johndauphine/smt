@@ -164,8 +164,9 @@ Artifact:
 The hermetic scratch tests use scripted SQL connections and require neither a
 database nor a model. They exercise exact candidate bytes, typed parameters,
 identity reset, privilege refusals, cancellation and cleanup quarantine.
-The release checkpoint used the scripted nine-direction matrix and compiled
-the tagged harness. Native evidence requires a separately authorized run.
+The separately authorized nine-direction native run passed the numeric
+fixtures and model-free replay on the versions in the
+[feature matrix](experimental-ai-feature-matrix.md).
 
 The opt-in `smt_scratch_integration` suite takes a private, explicitly named
 synthetic JSON manifest through `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST`. It
@@ -179,8 +180,8 @@ uses a recorded independent test suite and exercises the candidate parser, sourc
 correction, privilege separation, and model-free replay. It consumes no model
 credits and provisions no databases.
 
-Each slot uses a dedicated database and pre-created namespace owned by the
-administrator, a read-only `lab_slot` marker in the separate administrator
+Each slot uses a dedicated database and an administrator-provisioned
+namespace, a read-only `lab_slot` marker in the separate administrator
 schema, verified TLS with an independent CA and server key pin, and distinct
 construction and test principals. The fixed marker table is
 `smt_guard.lab_slot` on PostgreSQL and SQL Server, or
@@ -188,7 +189,10 @@ construction and test principals. The fixed marker table is
 `marker` row per authorized namespace. The manifest records the SHA-256 of the
 marker, server/database/namespace identities, actual principal names, TLS
 route, and disallowed resources. Administrator provisioning and removal are
-outside the integration suite.
+outside the integration suite. In SQL Server, the builder owns only the
+designated schema so its newly created tables have the expected owner. Use
+slot-local rights for validation and remove inherited grants that exceed
+the scratch privilege allowlist.
 
 The matrix exercises bounded integers and exact decimals, numeric defaults,
 primary and unique constraints, composite foreign keys, and referential
@@ -212,11 +216,25 @@ database and the writer `SELECT, INSERT, UPDATE, DELETE` there. Keep global
 `PROCESS` on the separately administered definer. No peer principal or
 administrator session may write or rebuild tables while SMT owns the slot.
 
+MySQL 8.0 can check `PROCESS` against the invoker when the view reads
+`INNODB_TABLES` directly. For that server, the slot-filtered definer view
+can call a fixed, argument-free, administrator-owned
+`SQL SECURITY DEFINER` function declared `READS SQL DATA`. Fix its slot and
+sentinel in the function body. Grant routine execution only to the view
+definer, and keep the function and view immutable during the lease.
+Independently verify both definitions when provisioning and auditing the
+lab. This is part of the administrator's identity projection. Candidate
+DDL stays under the plain parser.
+
 The builder uses one bounded write-lock statement for the lease tables. The
 writer independently rechecks all identities and the plain InnoDB shape under
 those locks. The builder drops only those locked tables in child-first order.
 An unavailable, changed, partitioned, or ambiguous identity blocks removal.
 Keep standalone indexes and rebuilding DDL outside this MySQL scratch subset.
+The shape check gets engine and base-table type from
+[INFORMATION_SCHEMA.TABLES](https://dev.mysql.com/doc/refman/8.0/en/information-schema-tables-table.html)
+and partition state from
+[INFORMATION_SCHEMA.PARTITIONS](https://dev.mysql.com/doc/refman/8.0/en/information-schema-partitions-table.html).
 See [InnoDB table metadata](https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-tables-table.html),
 [MySQL view security](https://dev.mysql.com/doc/refman/8.4/en/create-view.html),
 and [MySQL table locks](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html).

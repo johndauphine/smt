@@ -29,7 +29,7 @@ type fakeScratchDB struct {
 	forcedInventory                                        []string
 	differentWriterSettings                                bool
 	metadataLocked, failMetadataLock, replaceWhenLocked    bool
-	denyIdentity, partitioned                              bool
+	denyIdentity, partitioned, wrongStorage                bool
 	cancelOnWrite                                          context.CancelFunc
 }
 
@@ -286,6 +286,12 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 			}
 			return metadataResult(3, rows...), nil
 		case strings.Contains(query, "FROM information_schema.PARTITIONS"):
+			if !strings.Contains(query, "JOIN information_schema.TABLES") || !strings.Contains(query, "t.ENGINE") {
+				d.t.Fatal("engine proof must read the table catalog independently of the partition catalog")
+			}
+			if d.wrongStorage {
+				return metadataResult(2, []driver.Value{int64(1), int64(0)}), nil
+			}
 			if d.partitioned {
 				return metadataResult(2, []driver.Value{int64(2), int64(0)}), nil
 			}
@@ -628,7 +634,7 @@ func TestScratchPreservesFractionalLiteralDifference(t *testing.T) {
 }
 
 func TestMySQLScratchCleanupLocksAndAttestation(t *testing.T) {
-	for _, scenario := range []string{"success", "replacement", "deny_before_ddl", "deny_at_cleanup", "partitioned", "lock_timeout"} {
+	for _, scenario := range []string{"success", "replacement", "deny_before_ddl", "deny_at_cleanup", "partitioned", "non_innodb", "lock_timeout"} {
 		t.Run(scenario, func(t *testing.T) {
 			factory, _, target, config := scratchFixture(t, "postgres", "mysql", false)
 			if scenario == "deny_before_ddl" {
@@ -656,6 +662,7 @@ func TestMySQLScratchCleanupLocksAndAttestation(t *testing.T) {
 			target.replaceWhenLocked = scenario == "replacement"
 			target.denyIdentity = scenario == "deny_at_cleanup"
 			target.partitioned = scenario == "partitioned"
+			target.wrongStorage = scenario == "non_innodb"
 			target.failMetadataLock = scenario == "lock_timeout"
 			err = session.Close(t.Context())
 			if target.metadataLocked {
@@ -670,5 +677,57 @@ func TestMySQLScratchCleanupLocksAndAttestation(t *testing.T) {
 				t.Fatalf("uncertain cleanup touched a table or failed to quarantine: %v / %v", target.ddl, err)
 			}
 		})
+	}
+}
+
+func TestMySQLRedactedForeignKeyRequiresUniqueStructuralAttribution(t *testing.T) {
+	catalog := matrixCatalog("mysql", "scratchwest", false)
+	names, err := FreezeNames(catalog, catalog.Profile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := nativeScratchSession{names: names, readbackCatalog: catalog}
+	orphan, ok := classifyScratchError("mysql", &gomysql.MySQLError{Number: 1216, SQLState: [5]byte{'2', '3', '0', '0', '0'}})
+	if !ok {
+		t.Fatal("restricted writer FK code was not recognized")
+	}
+	if _, known := classifyScratchError("mysql", &gomysql.MySQLError{Number: 1216, SQLState: [5]byte{'4', '2', '0', '0', '0'}}); known {
+		t.Fatal("unrelated SQLSTATE was accepted as a constraint rejection")
+	}
+	reference := Reason{RejectForeignKey, "stop", "fk_stop_routeid"}
+	insert, remove := Action{Op: Insert, Table: "stop"}, Action{Op: Delete, Table: "route"}
+	if got := session.logicalReason(insert, orphan); got == nil || *got != reference {
+		t.Fatalf("sole outgoing constraint was not attributed: %v", got)
+	}
+	if got := session.logicalReason(Action{Op: Update, Table: "stop"}, orphan); got != nil {
+		t.Fatal("an update with potential cascade effects was attributed")
+	}
+	parent, ok := classifyScratchError("mysql", &gomysql.MySQLError{Number: 1217, SQLState: [5]byte{'2', '3', '0', '0', '0'}})
+	if !ok || session.logicalReason(remove, parent) != nil {
+		t.Fatal("a cascading delete was attributed to its first foreign key")
+	}
+	for i, key := range catalog.Tables[1].Objects {
+		if key.Kind == ForeignObject {
+			catalog.Tables[1].Objects[i].OnDelete = "NO ACTION"
+			break
+		}
+	}
+	if got := session.logicalReason(remove, parent); got == nil || *got != reference {
+		t.Fatalf("sole restrictive incoming constraint was not attributed: %v", got)
+	}
+	for _, key := range catalog.Tables[1].Objects {
+		if key.Kind == ForeignObject {
+			key.Name = "other_foreign_key"
+			catalog.Tables[1].Objects = append(catalog.Tables[1].Objects, key)
+			break
+		}
+	}
+	session.readbackCatalog = catalog
+	session.names, err = FreezeNames(catalog, catalog.Profile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.logicalReason(insert, orphan) != nil || session.logicalReason(remove, parent) != nil {
+		t.Fatal("multiple possible foreign keys were attributed")
 	}
 }

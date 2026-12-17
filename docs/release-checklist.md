@@ -140,11 +140,12 @@ since v1.0.0 without reconstructing notes manually.
 
 ## Unreleased experimental migration gate
 
-The experimental AI create workflow has hermetic coverage and a tagged
-compile-only harness. Stable v1.4 release evidence above applies to the
+The experimental AI create workflow has hermetic coverage and a separate
+tagged native harness. Stable v1.4 release evidence above applies to the
 released deterministic and optional-review paths. The nine ordered
-experimental native directions require a separately authorized synthetic
-qualification run before any native support claim.
+experimental native directions passed a separately authorized synthetic
+qualification run for the numeric subset and engine
+versions in the [feature matrix](experimental-ai-feature-matrix.md).
 
 For the experimental candidate, run the hermetic suite, race detector,
 vet, lint and `make release-artifacts` with Go 1.25.7 outside any ambient Go

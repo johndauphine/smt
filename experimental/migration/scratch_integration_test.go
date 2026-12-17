@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -90,6 +92,8 @@ func TestNativeScratchAcceptance(t *testing.T) {
 					t.Fatalf("native environment, role separation or cleanup failed: %v / %v", envErr, closeErr)
 				}
 				catalog := matrixCatalog(engine, slot.trust.Namespace, !cell.RequiresMySQLIdentity)
+				// The production ScopedCatalog stores settings in canonical order.
+				slices.SortFunc(settings, func(a, b Setting) int { return strings.Compare(a.Name, b.Name) })
 				catalog.Profile, catalog.Settings = profile, settings
 				catalog.Profile.Namespace = slot.trust.Namespace
 				catalog.Description = describeCatalog(catalog)

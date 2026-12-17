@@ -74,8 +74,11 @@ func readMySQLIdentities(ctx context.Context, conn *sql.Conn, slot scratchSlotTr
 }
 
 func verifyMySQLPlainTable(ctx context.Context, conn *sql.Conn, slot scratchSlotTrust, table string) bool {
-	const query = `SELECT COUNT(*), COALESCE(SUM(PARTITION_NAME IS NULL AND ENGINE='InnoDB'),0)
-		FROM information_schema.PARTITIONS WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ?`
+	const query = `SELECT COUNT(*), COALESCE(SUM(p.PARTITION_NAME IS NULL AND p.SUBPARTITION_NAME IS NULL
+			AND BINARY t.ENGINE=BINARY 'InnoDB' AND t.TABLE_TYPE='BASE TABLE'),0)
+		FROM information_schema.PARTITIONS p JOIN information_schema.TABLES t
+		ON BINARY t.TABLE_SCHEMA=BINARY p.TABLE_SCHEMA AND BINARY t.TABLE_NAME=BINARY p.TABLE_NAME
+		WHERE BINARY p.TABLE_SCHEMA=BINARY ? AND BINARY p.TABLE_NAME=BINARY ?`
 	var total, plain int
 	return conn.QueryRowContext(ctx, query, slot.Namespace, table).Scan(&total, &plain) == nil && total == 1 && plain == 1
 }

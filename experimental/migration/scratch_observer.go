@@ -94,6 +94,11 @@ func classifyScratchError(engine string, err error) (nativeRejection, bool) {
 			r.category = RejectUnique
 		case 1264:
 			r.category = RejectRange
+		case 1216, 1217:
+			if string(native.SQLState[:]) != "23000" {
+				return r, false
+			}
+			r.category = RejectForeignKey
 		case 1451, 1452:
 			r.category = RejectForeignKey
 		case 3819:
@@ -405,6 +410,9 @@ func (s *nativeScratchSession) mysqlWarnings(ctx context.Context) ([]ScratchWarn
 }
 
 func (s *nativeScratchSession) logicalReason(a Action, r nativeRejection) *Reason {
+	if s.names.Profile.Engine == "mysql" && r.category == RejectForeignKey && (r.code == "1216" || r.code == "1217") {
+		return s.mySQLRestrictedForeignKey(a, r.code)
+	}
 	var found []Reason
 	columnCategory := r.category == RejectNull || r.category == RejectRange || r.category == RejectIdentity
 	for _, table := range s.readbackCatalog.Tables {
@@ -461,6 +469,41 @@ func (s *nativeScratchSession) logicalReason(a Action, r nativeRejection) *Reaso
 		return &found[0]
 	}
 	return nil
+}
+
+// Restricted MySQL writers can receive FK errors with redacted constraint
+// names. A plain INSERT can only violate an outgoing key on its own table. A
+// plain DELETE with exactly one incoming restrictive key cannot cascade.
+// Ambiguous keys, other operations, and incomplete metadata remain unverified.
+func (s *nativeScratchSession) mySQLRestrictedForeignKey(a Action, code string) *Reason {
+	child := code == "1216" && a.Op == Insert
+	parent := code == "1217" && a.Op == Delete
+	if (!child && !parent) || len(s.readbackCatalog.Gaps) != 0 {
+		return nil
+	}
+	physical, ok := s.names.lookup("table", a.Table, a.Table)
+	if !ok {
+		return nil
+	}
+	var found *Reason
+	for _, table := range s.readbackCatalog.Tables {
+		for _, obj := range table.Objects {
+			if obj.Kind != ForeignObject || !(child && table.Name == physical || parent && obj.RefTable == physical) {
+				continue
+			}
+			if found != nil || !obj.Enabled || !obj.Trusted || obj.Deferrable || obj.RefSchema != s.readbackCatalog.Profile.Namespace ||
+				(parent && obj.OnDelete != "RESTRICT" && obj.OnDelete != "NO ACTION") {
+				return nil
+			}
+			logicalTable, tableBound := s.logicalTable(table.Name)
+			logicalKey, keyBound := s.logicalName("constraint", logicalTable, obj.Name)
+			if !tableBound || !keyBound {
+				return nil
+			}
+			found = &Reason{RejectForeignKey, logicalTable, logicalKey}
+		}
+	}
+	return found
 }
 
 func (s *nativeScratchSession) logicalTable(physical string) (string, bool) {

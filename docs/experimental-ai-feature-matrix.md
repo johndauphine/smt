@@ -1,21 +1,23 @@
 # Experimental AI migration feature matrix
 
 **Matrix version 1.** This records what the adapters admit and what the
-hermetic suite exercises. Native qualification is pending in all nine
-ordered directions. The product checkpoint compiled the tagged harness and
-ran the scripted matrix without provider or database connections.
+hermetic suite exercises. On 17 December 2026 UTC, the native numeric
+suite and model-free replay passed all nine ordered directions in isolated
+synthetic labs. Versions tested were SQL Server 16.0.4250.1, PostgreSQL 17.11,
+and MySQL 8.0.46. The native record covers the matrix fixtures and pinned lab
+settings. The PostgreSQL mixed-type extension has hermetic evidence.
 
 | Source → target | Numeric schemas | Generated identity probe | Mixed typed schemas | Native outcome |
 |---|---|---|---|---|
-| SQL Server → SQL Server | Admitted | Yes | Unavailable | Pending |
-| SQL Server → PostgreSQL | Admitted | Yes | Unavailable | Pending |
-| SQL Server → MySQL | Requires identity-view attestation | Unavailable | Unavailable | Pending |
-| PostgreSQL → SQL Server | Admitted | Yes | Unavailable | Pending |
-| PostgreSQL → PostgreSQL | Admitted | Yes | Admitted within the types below | Pending |
-| PostgreSQL → MySQL | Requires identity-view attestation | Unavailable | Unavailable | Pending |
-| MySQL → SQL Server | Requires identity-view attestation | Unavailable | Unavailable | Pending |
-| MySQL → PostgreSQL | Requires identity-view attestation | Unavailable | Unavailable | Pending |
-| MySQL → MySQL | Requires identity-view attestation | Unavailable | Unavailable | Pending |
+| SQL Server → SQL Server | Admitted | Yes | Unavailable | Passed numeric suite |
+| SQL Server → PostgreSQL | Admitted | Yes | Unavailable | Passed numeric suite |
+| SQL Server → MySQL | Requires identity-view attestation | Unavailable | Unavailable | Passed numeric suite |
+| PostgreSQL → SQL Server | Admitted | Yes | Unavailable | Passed numeric suite |
+| PostgreSQL → PostgreSQL | Admitted | Yes | Admitted within the types below | Passed numeric suite |
+| PostgreSQL → MySQL | Requires identity-view attestation | Unavailable | Unavailable | Passed numeric suite |
+| MySQL → SQL Server | Requires identity-view attestation | Unavailable | Unavailable | Passed numeric suite |
+| MySQL → PostgreSQL | Requires identity-view attestation | Unavailable | Unavailable | Passed numeric suite |
+| MySQL → MySQL | Requires identity-view attestation | Unavailable | Unavailable | Passed numeric suite |
 
 MySQL auto-increment carries seed and session semantics outside the admitted
 catalog. The MySQL qualification scenarios use explicit parent IDs. MySQL

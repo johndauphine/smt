@@ -6,8 +6,8 @@ their effects on independently attested source and target scratch copies.
 The intended deployment database stays outside this workflow.
 
 All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
-coverage. Native qualification is pending for every direction. Check the
-[feature matrix](experimental-ai-feature-matrix.md) for admitted types.
+coverage and passed the scoped native numeric suite on the versions in
+the [feature matrix](experimental-ai-feature-matrix.md).
 
 ## Configure ordinary create
 
@@ -212,8 +212,9 @@ GOWORK=off go run ./examples/experimental-ai-migration "$proof_dir"
 smt ai report --data-dir "$proof_dir" --run go-example --json
 ```
 
-The opt-in native suite is a separate qualification gate. This checkpoint
-compiled the tagged harness without executing it.
+The opt-in native suite is a separate qualification gate. The completed
+nine-direction run used independently provisioned loopback-only labs and
+recorded model responses.
 
 The private file and durable journal paths require owner-only permissions
 and directory synchronization. Windows CLI cross-builds passed. Native

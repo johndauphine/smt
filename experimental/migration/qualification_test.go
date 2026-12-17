@@ -160,6 +160,7 @@ func exerciseMatrix(t *testing.T, req Request, deps Dependencies, good, unsafe, 
 		lines := strings.Split(probes, "\n")
 		lines = slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, `"id":"identity_rejection"`) })
 		probes = strings.ReplaceAll(strings.Join(lines, "\n"), `"table":"route","values":{}`, `"table":"route","values":{"routeid":{"bind":"int64","value":"41"}}`)
+		probes = strings.ReplaceAll(probes, `"values":{"isactive":null}`, `"values":{"routeid":{"bind":"int64","value":"41"},"isactive":null}`)
 	}
 	deps.TestAuthor = scratchFixtureModel(func(ModelRequest) (string, error) { return probes, nil })
 	run := func(scenario string, responses ...string) Result {
