@@ -332,9 +332,6 @@ func (o *aiOutput) write(b migration.Bundle) error {
 
 func (o *aiOutput) publish(script string) error {
 	name := filepath.Base(o.path)
-	if err := validAIOutput(o.root, name); err != nil {
-		return err
-	}
 	temp := ".smt-ai-" + uuid.NewString()
 	f, err := o.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -344,6 +341,24 @@ func (o *aiOutput) publish(script string) error {
 	_, writeErr := io.WriteString(f, script)
 	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return err
+	}
+	if o.original == nil {
+		// Publish the complete file atomically without replacing an entry
+		// that arrived after preflight.
+		err := o.root.Link(temp, name)
+		if os.IsExist(err) {
+			return fmt.Errorf("verified output destination appeared after preflight")
+		}
+		return err
+	}
+	current, err := aiOutputEntry(o.root, name)
+	if err != nil {
+		return err
+	}
+	if current == nil || !os.SameFile(o.original, current) ||
+		o.original.Mode() != current.Mode() || o.original.Size() != current.Size() ||
+		!o.original.ModTime().Equal(current.ModTime()) {
+		return fmt.Errorf("verified output destination changed after preflight")
 	}
 	return o.root.Rename(temp, name)
 }

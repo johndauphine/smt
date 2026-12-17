@@ -416,11 +416,12 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 }
 
 type aiOutput struct {
-	root *os.Root
-	path string
+	root     *os.Root
+	path     string
+	original os.FileInfo
 }
 
-func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir string) (*aiOutput, error) {
+func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir string) (_ *aiOutput, err error) {
 	path, err := filepath.Abs(c.String("out"))
 	if err != nil {
 		return nil, err
@@ -429,7 +430,21 @@ func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir
 	if err != nil {
 		return nil, fmt.Errorf("verified output parent is unavailable")
 	}
-	output := &aiOutput{path: filepath.Join(parent, filepath.Base(path))}
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = root.Close()
+		}
+	}()
+	name := filepath.Base(path)
+	original, err := aiOutputEntry(root, name)
+	if err != nil {
+		return nil, err
+	}
+	output := &aiOutput{root: root, path: filepath.Join(parent, name), original: original}
 	db := filepath.Join(dataDir, "migrate.db")
 	protected := append(aiProtectedFiles(c, cfg.Source.Password, labs), c.String("state-file"), db, db+"-wal", db+"-shm", db+"-journal")
 	if err := requireSeparateAIPath(output.path, protected); err != nil {
@@ -440,15 +455,6 @@ func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir
 			return nil, fmt.Errorf("verified output must be separate from evidence and leases")
 		}
 	}
-	root, err := os.OpenRoot(parent)
-	if err != nil {
-		return nil, err
-	}
-	if err := validAIOutput(root, filepath.Base(path)); err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	output.root = root
 	return output, nil
 }
 
@@ -586,20 +592,28 @@ func requireSeparateAIPath(path string, protected []string) error {
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if actual == path || (info != nil && other != nil && os.SameFile(info, other)) {
+		// Missing paths have no file identity. Reserve case variants that
+		// could resolve to the same entry once history creates it.
+		if actual == path || (info == nil && other == nil && strings.EqualFold(path, actual)) ||
+			(info != nil && other != nil && os.SameFile(info, other)) {
 			return fmt.Errorf("verified output may not replace configuration, trust, keys, credentials or state")
 		}
 	}
 	return nil
 }
 
-func validAIOutput(root *os.Root, name string) error {
-	if stat, err := root.Lstat(name); err == nil && !stat.Mode().IsRegular() {
-		return fmt.Errorf("verified output must be a regular file")
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
+func aiOutputEntry(root *os.Root, name string) (os.FileInfo, error) {
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	return nil
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("verified output must be a regular file")
+	}
+	return info, nil
 }
 
 func aiDataDir(c *cli.Context, configured string) (string, error) {

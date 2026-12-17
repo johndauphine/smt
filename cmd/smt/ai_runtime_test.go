@@ -562,6 +562,98 @@ func TestAIProtectsAliasesOfFilesAndEvidenceDirectories(t *testing.T) {
 	}
 }
 
+func TestAIVerifiedOutputReservesFirstRunHistoryNames(t *testing.T) {
+	for _, test := range []struct {
+		out, state string
+	}{
+		{out: "MIGRATE.DB"},
+		{out: "MIGRATE.DB-WAL"},
+		{out: "MIGRATE.DB-SHM"},
+		{out: "MIGRATE.DB-JOURNAL"},
+		{out: "HISTORY.YAML", state: "history.yaml"},
+	} {
+		t.Run(test.out, func(t *testing.T) {
+			f := newRuntimeFixture(t)
+			out := filepath.Join(f.base, test.out)
+			state := ""
+			var global []string
+			if test.state != "" {
+				state = filepath.Join(f.base, test.state)
+				global = []string{"--state-file", state}
+			}
+			_, err := f.call(global, []string{"create", "--lab-trust", f.trust, "--data-dir", f.base, "--out", out})
+			if exitCodeForError(err) != exitcodes.ConfigError || f.authCalls.Load() != 0 || f.labCalls.Load() != 0 || f.modelCalls.Load() != 0 {
+				t.Fatalf("first-run history collision reached dependencies: %v", err)
+			}
+			for _, path := range []string{out, filepath.Join(f.base, "migrate.db"), state} {
+				if path != "" {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Fatalf("first-run collision created %s: %v", filepath.Base(path), err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAIVerifiedOutputChecksDestinationAtPublication(t *testing.T) {
+	for _, scenario := range []string{"created", "replaced", "edited", "removed", "unchanged"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newRuntimeFixture(t)
+			out := filepath.Join(f.base, "review.sql")
+			const original = "original review"
+			const late = "review saved during rehearsal"
+			if scenario != "created" {
+				privateFixtureFile(t, out, []byte(original))
+			}
+			source := f.io.source
+			f.io.source = func(opts migration.NativeMetadataOptions) (migration.CatalogReader, error) {
+				switch scenario {
+				case "created", "edited":
+					privateFixtureFile(t, out, []byte(late))
+				case "replaced":
+					next := filepath.Join(f.base, "replacement.sql")
+					privateFixtureFile(t, next, []byte(late))
+					if err := os.Rename(next, out); err != nil {
+						t.Fatal(err)
+					}
+				case "removed":
+					if err := os.Remove(out); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return source(opts)
+			}
+
+			report, err := f.call(nil, f.createArgs())
+			want := late
+			if scenario == "unchanged" {
+				want = goodScript
+				if err != nil {
+					t.Fatalf("verified export did not replace the unchanged regular destination: %v", err)
+				}
+			} else if exitCodeForError(err) != exitcodes.IOError {
+				t.Errorf("export did not refuse the changed destination: %v", err)
+			}
+			if !strings.Contains(report, "verified_for_suite") {
+				t.Fatalf("rehearsal did not produce verified evidence: %s", report)
+			}
+			saved, err := migration.LoadEvidence(filepath.Join(f.base, "runs", f.oneRun(), "ai"), migration.EvidenceTrust{})
+			if err != nil || saved.Bundle.Report.Outcome != migration.VerifiedForSuite {
+				t.Fatalf("verified evidence did not survive publication: %v", err)
+			}
+			raw, err := os.ReadFile(out)
+			if scenario == "removed" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("export recreated the removed file: %v", err)
+				}
+			} else if err != nil || string(raw) != want {
+				t.Fatalf("unexpected destination contents: %q, %v", raw, err)
+			}
+		})
+	}
+}
+
 func requireSameFileOnFixtureFS(t *testing.T, original, alias string) {
 	t.Helper()
 	a, err := os.Stat(original)
