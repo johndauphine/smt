@@ -308,6 +308,8 @@ func ReadFile(path string, opts LoadOptions) ([]byte, error) {
 	return data, nil
 }
 
+var yamlTemplatePattern = regexp.MustCompile(`\$\{file:([^}]+)\}|\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
 // expandYAMLTemplates expands ${file:path} and ${env:VAR} templates in YAML string.
 // Also supports legacy ${VAR} syntax for backward compatibility.
 // This runs before YAML parsing to allow templates in any field.
@@ -319,10 +321,8 @@ func expandYAMLTemplates(yamlStr string) (string, error) {
 	// - file: allows any path characters (user responsibility to use safe paths)
 	// - env: restricted to valid env var names [A-Za-z_][A-Za-z0-9_]*
 	// - legacy ${VAR}: also restricted to valid env var names
-	pattern := regexp.MustCompile(`\$\{file:([^}]+)\}|\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
-
 	var firstErr error
-	result := pattern.ReplaceAllStringFunc(yamlStr, func(match string) string {
+	result := yamlTemplatePattern.ReplaceAllStringFunc(yamlStr, func(match string) string {
 		// If we've already encountered an error, leave subsequent matches unchanged
 		if firstErr != nil {
 			return match

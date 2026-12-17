@@ -4,17 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-const (
-	translatorInstructions  = "Return a complete ordered target CREATE script for the source schema and an empty scratch namespace. On correction return a complete replacement."
-	testAuthorInstructions  = "Return JSON with cases containing id and steps. Steps use op, table, and values or where as appropriate. Use source identifiers, plain numeric literals, tagged int64 parameters, null, or references to a column from exactly one previous inserted row. Use empty values for defaults. Explore normal and rejected writes across the required scope. Insert setup rows when needed before an update or delete. Do not include SQL or expected answers."
-	typedAuthorInstructions = ` Typed bindings use {"bind":"text","value":"example"} or the tags bytes (lowercase hex), date (YYYY-MM-DD), time (HH:MM:SS with up to six fractional digits), and local_timestamp (YYYY-MM-DDTHH:MM:SS with up to six fractional digits).`
-)
+const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
+Use the exact physical names supplied for all tables, columns, constraints and indexes. Keep object names unqualified. End each statement with a semicolon.
+Use CREATE TABLE, ALTER TABLE ADD CONSTRAINT, and CREATE [UNIQUE] INDEX on named columns. Declare primary, unique, foreign and check constraints as named table-level CONSTRAINT clauses. Define referenced tables before their foreign keys. Checks may join column-to-numeric-literal comparisons with AND.
+Use the target's integer types or DECIMAL/NUMERIC with explicit precision and scale. Defaults may be numeric literals or NULL. Preserve column and object semantics. Omit comments, Markdown, batch separators and session commands. No data statements, functions, triggers or schema creation.`
+
+const testAuthorInstructions = `Return raw JSON only: {"cases":[{"id":"example_case","steps":[...]}]}. Use 1 to %d cases with unique IDs matching [a-z][a-z0-9_]{0,63}, 1 to %d steps each, and at most %d KiB of UTF-8 JSON. Use exact source table and column names.
+Each step has "op" and "table". "insert" takes "values" ({} requests defaults). "update" needs nonempty "values" and "where". "delete" needs only a nonempty "where". Each "where" is a map of columns to equality values.
+Values can be null, plain decimal JSON numbers (no exponent), tagged signed 64-bit integers such as {"bind":"int64","value":"9007199254740993"}, or {"from":"SOURCE_TABLE","column":"SOURCE_COLUMN"} to read a column from exactly one earlier insert into that table in the same case.
+Cover each required operation successfully on every source table. Include separate cases that probe meaningful rejections. Use earlier inserts for setup where needed, including when insert is outside the required scope. Put prerequisite steps first and expected rejections last. Supply neither SQL nor expected results.`
+
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} or the tags bytes (lowercase hex), date (YYYY-MM-DD), time (HH:MM:SS with up to six fractional digits), and local_timestamp (YYYY-MM-DDTHH:MM:SS with up to six fractional digits). All tagged values are JSON strings.`
 
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if req.Draft && deps.Scratch == nil {
@@ -24,6 +31,7 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		req.Scope.Required = []Operation{Insert}
 	}
 	req.Scope.Required = slices.Clone(req.Scope.Required)
+	req.TargetOverrides = slices.Clone(req.TargetOverrides)
 	holdouts := make([]Case, 0, len(req.Holdouts))
 	for _, holdout := range req.Holdouts {
 		holdouts = append(holdouts, cloneCase(holdout))
@@ -62,6 +70,17 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
+	if req.Preflight != nil {
+		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
+		}
+		if !req.Preflight.matchesModels(deps.Translator, deps.TestAuthor) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "model_route_disagrees_with_preflight"})
+		}
+		if !req.Draft {
+			b.ScratchLeaseDigests = scratchLeaseDigests(req.Preflight.SourceScratch, req.Preflight.TargetScratch)
+		}
+	}
 	if native, ok := deps.Scratch.(interface {
 		ProtectsSource(ResourceIdentity, string) bool
 	}); ok {
@@ -74,14 +93,6 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		resource, address := source.SourceProtection()
 		if !native.ProtectsSource(resource, address) {
 			return finish(ctx, nil, b, &RunError{StagePreflight, "source_omitted_from_protection_inventory"})
-		}
-	}
-	if req.Preflight != nil {
-		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
-			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
-		}
-		if !req.Draft {
-			b.ScratchLeaseDigests = scratchLeaseDigests(req.Preflight.SourceScratch, req.Preflight.TargetScratch)
 		}
 	}
 	if native, ok := deps.Scratch.(*NativeScratch); ok &&
@@ -303,18 +314,27 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 
 func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 	description, _ := modelDescription(b.Catalog)
-	r := ModelRequest{ProtocolVersion: BundleVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
+	r := ModelRequest{ProtocolVersion: modelProtocolVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
-		r.Instructions = testAuthorInstructions
+		r.Instructions = fmt.Sprintf(testAuthorInstructions, maxCases, maxSteps, maxProposalBytes>>10)
 		r.RequiredActions = slices.Clone(b.Report.Required)
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += typedAuthorInstructions
 		}
 	} else {
-		r.Instructions = translatorInstructions
+		r.Instructions = fmt.Sprintf("%s Stay within %d KiB of SQL and %d lexical tokens.",
+			translatorInstructions, maxScriptBytes>>10, maxDDLTokens)
+		switch r.TargetEngine {
+		case "mssql":
+			r.Instructions += " Quote identifiers with brackets and declare identity as IDENTITY(seed, increment)."
+		case "postgres":
+			r.Instructions += " Double-quote identifiers. Use GENERATED ALWAYS or GENERATED BY DEFAULT AS IDENTITY, with explicit source-equivalent options."
+		case "mysql":
+			r.Instructions += " Quote identifiers with backticks. AUTO_INCREMENT is outside this DDL subset."
+		}
 		if hasTypedColumns(b.Catalog) {
-			r.Instructions += ` Use COLLATE pg_catalog."C" on the text columns and preserve local time and timestamp precision.`
+			r.Instructions += ` PostgreSQL also supports BYTEA, DATE, TIME and TIMESTAMP without time zones, and TEXT or VARCHAR with COLLATE pg_catalog."C". Preserve character bounds and fractional precision. Typed defaults are outside the subset.`
 		}
 		r.TargetNames = slices.Clone(b.TargetNames.Names)
 		r.TargetProfile = b.TargetNames.Profile
@@ -329,24 +349,45 @@ func callModel(ctx context.Context, report *Report, model Model, request ModelRe
 	// contribute only bounded labels, the role and numerical accounting.
 	call := response.Call
 	call.Role = request.Role
-	if len(call.Model) > 128 || strings.ContainsAny(call.Model, "\r\n\x00") {
+	if !modelIdentifier.MatchString(call.Model) {
 		call.Model = ""
 	}
+	failure := call.Failure
 	switch call.Finish {
-	case "completed", "stop", "incomplete", "length":
+	case "", "completed", "stop":
+	case "incomplete", "length":
+		if failure == "" {
+			failure = ProviderTruncated
+		}
 	default:
 		call.Finish = ""
-	}
-	if err != nil {
-		var provider *ProviderError
-		if errors.As(err, &provider) {
-			call.Failure = provider.Kind
-		} else {
-			call.Failure = ProviderUnavailable
+		if failure == "" {
+			failure = ProviderInvalidReply
 		}
+	}
+	var provider *ProviderError
+	switch {
+	case errors.As(err, &provider) && provider != nil:
+		call.Failure = checkedProviderFailure(provider.Kind)
+		err = &ProviderError{Kind: call.Failure, Status: provider.Status}
+	case err != nil:
+		call.Failure = ProviderUnavailable
+	case failure != "":
+		call.Failure = checkedProviderFailure(failure)
+		err = &ProviderError{Kind: call.Failure}
 	}
 	report.ModelCalls = append(report.ModelCalls, call)
 	return response, err
+}
+
+func checkedProviderFailure(failure ProviderFailure) ProviderFailure {
+	switch failure {
+	case ProviderPolicy, ProviderCredential, ProviderRateLimited, ProviderBilling, ProviderUnavailable,
+		ProviderCancelled, ProviderTimeout, ProviderTruncated, ProviderRefused, ProviderInvalidReply:
+		return failure
+	default:
+		return ProviderInvalidReply
+	}
 }
 
 func providerRunError(ctx context.Context, role Role, err error) error {
@@ -354,7 +395,7 @@ func providerRunError(ctx context.Context, role Role, err error) error {
 		return ctx.Err()
 	}
 	var provider *ProviderError
-	if errors.As(err, &provider) {
+	if errors.As(err, &provider) && provider != nil {
 		return &RunError{StageProvider, string(role) + "_" + string(provider.Kind)}
 	}
 	return &RunError{StageProvider, string(role) + "_failed"}
@@ -527,7 +568,7 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_replay_request"})
 	}
 	raw, _ := json.Marshal(saved)
-	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || saved.Version != BundleVersion {
+	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || !supportedBundleVersion(saved.Version) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_digest_or_version_invalid"})
 	}
 	if !validReplayBundle(saved) || !matchingPriorReplay(saved) {
@@ -559,6 +600,7 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 
 	// Detach all mutable data from the caller before invoking any dependency.
 	_ = json.Unmarshal(raw, &b)
+	b.Version = BundleVersion
 	b.ParentDigest = strings.ToLower(trustedDigest)
 	if b.RequireAttestedReplay {
 		b.ScratchLeaseDigests = scratchLeaseDigests(deps.Labs.Source, deps.Labs.Target)

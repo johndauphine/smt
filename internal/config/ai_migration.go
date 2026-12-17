@@ -95,6 +95,29 @@ func InspectGeneration(data []byte) (GenerationIntent, error) {
 	return out, nil
 }
 
+// InspectCreateGeneration retains legacy templates in YAML positions that
+// parse only after expansion, such as unquoted values in a flow mapping.
+// Substitutes carry no credentials and cannot enroll a migration in AI.
+func InspectCreateGeneration(data []byte) (GenerationIntent, error) {
+	intent, err := InspectGeneration(data)
+	if err == nil {
+		return intent, nil
+	}
+	const placeholder = "smt_legacy_template_placeholder"
+	masked := yamlTemplatePattern.ReplaceAll(data, []byte(placeholder))
+	if bytes.Equal(masked, data) {
+		return intent, err
+	}
+	safe, maskedErr := InspectGeneration(masked)
+	if maskedErr != nil || safe.Migration != nil {
+		return intent, err
+	}
+	if strings.Contains(safe.Mode, placeholder) {
+		safe.Mode = driver.SchemaGenerationDeterministic
+	}
+	return safe, nil
+}
+
 func (c AIMigration) Validate() error {
 	roles := []MigrationRole{c.Translator, c.TestAuthor}
 	hasAlias := false
@@ -250,7 +273,7 @@ func ReadProfileInput(path string) (*Config, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	intent, err := InspectGeneration(raw)
+	intent, err := InspectCreateGeneration(raw)
 	if err != nil {
 		return nil, nil, err
 	}

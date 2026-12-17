@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	maxProposalBytes = 64 << 10
-	maxScriptBytes   = 256 << 10
-	maxCases         = 40
-	maxSteps         = 6
-	maxNumberBytes   = 128
+	maxProposalBytes     = 64 << 10
+	maxScriptBytes       = 256 << 10
+	maxCases             = 40
+	maxSteps             = 6
+	maxNumberBytes       = 128
+	suiteEncodingVersion = 2
 )
 
 var (
@@ -253,7 +254,7 @@ func suiteDigest(catalog Catalog, scope []Operation, tests []FrozenCase, holdout
 		Scope    []Operation
 		Cases    []FrozenCase
 		Holdouts []FrozenCase `json:",omitempty"`
-	}{BundleVersion, catalog, scope, tests, holdouts})
+	}{suiteEncodingVersion, catalog, scope, tests, holdouts})
 }
 
 func validCase(c Case, catalog Catalog, scope []Operation) bool {

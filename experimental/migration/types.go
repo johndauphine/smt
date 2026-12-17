@@ -10,7 +10,11 @@ import (
 	"sync"
 )
 
-const BundleVersion = 2
+const (
+	BundleVersion        = 3
+	legacyBundleVersion  = 2
+	modelProtocolVersion = 2
+)
 
 type Operation string
 
@@ -104,6 +108,7 @@ type Correction struct {
 }
 
 type ModelResponse struct {
+	// Call is optional. An explicit failure or incomplete finish rejects the response.
 	Call ModelCall
 	// Content holds the complete response, as SQL text or a JSON proposal.
 	Content string

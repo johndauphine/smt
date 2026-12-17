@@ -22,6 +22,24 @@ func (p Preflight) Check(source, target string, draft bool) error {
 	return CheckLabPair(p.SourceScratch, p.TargetScratch, source, target)
 }
 
+func (p Preflight) matchesModels(translator, testAuthor Model) bool {
+	return p.Disclosure.matchesHTTPModel(p.Translator, translator) &&
+		p.Disclosure.matchesHTTPModel(p.TestAuthor, testAuthor)
+}
+
+func (d Disclosure) matchesHTTPModel(route ProviderRoute, model Model) bool {
+	builtIn, ok := model.(*HTTPModel)
+	if !ok {
+		return true
+	}
+	if builtIn == nil || (route.Kind != "" && route.Kind != builtIn.options.Kind) {
+		return false
+	}
+	endpoint, local, err := ModelEndpoint(builtIn.options.Kind, route)
+	return err == nil && route.Model == builtIn.options.Route.Model && endpoint == builtIn.endpoint &&
+		(local || (!d.LocalOnly && containsEndpoint(d.AllowedEndpoints, endpoint)))
+}
+
 // ScratchPair carries fresh independently attested replay leases. It contains
 // no model route or credential settings.
 type ScratchPair struct {

@@ -62,7 +62,7 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 	if err != nil {
 		return err
 	}
-	intent, err := config.InspectGeneration(raw)
+	intent, err := config.InspectCreateGeneration(raw)
 	if err != nil {
 		return configError(err.Error())
 	}

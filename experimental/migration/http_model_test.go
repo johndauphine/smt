@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,8 +15,87 @@ import (
 )
 
 func modelRequestFixture() ModelRequest {
-	return ModelRequest{Role: Translator, ProtocolVersion: BundleVersion, MaxOutputTokens: 128,
+	return ModelRequest{Role: Translator, ProtocolVersion: modelProtocolVersion, MaxOutputTokens: 128,
 		Instructions: "Return raw SQL", SourceDescription: "fixture schema only", TargetEngine: "postgres"}
+}
+
+type fixtureModelTransport func(*http.Request) (*http.Response, error)
+
+func (f fixtureModelTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type fixtureModelCatalog func(context.Context) (Catalog, error)
+
+func (f fixtureModelCatalog) ReadCatalog(ctx context.Context) (Catalog, error) { return f(ctx) }
+
+func TestPlanBindsBuiltInModelsToCurrentRoleAndConsent(t *testing.T) {
+	remote := ProviderRoute{Kind: OpenAIResponses, Model: "translator", Endpoint: "https://provider.invalid/v1"}
+	local := ProviderRoute{Kind: OpenAIResponses, Model: "test-author", Endpoint: "http://127.0.0.1:43123"}
+	consent := Disclosure{
+		AllowedOrigins: []string{"https://provider.invalid"}, AllowedEndpoints: []string{"https://provider.invalid/v1/responses"},
+	}
+	for _, test := range []struct {
+		name string
+		edit func(*Preflight)
+	}{
+		{name: "matching exact consent", edit: func(p *Preflight) { p.Translator.Endpoint += "/responses" }},
+		{name: "preflight declares local only", edit: func(p *Preflight) {
+			p.Disclosure = Disclosure{LocalOnly: true}
+			p.Translator.Endpoint = local.Endpoint
+		}},
+		{name: "origin consent without endpoint", edit: func(p *Preflight) { p.Disclosure.AllowedEndpoints = nil }},
+		{name: "different model", edit: func(p *Preflight) { p.Translator.Model = "other" }},
+		{name: "different transport", edit: func(p *Preflight) { p.Translator.Kind = LMStudioChat }},
+		{name: "different author route", edit: func(p *Preflight) { p.TestAuthor.Endpoint = "http://127.0.0.1:43124" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			preflight := Preflight{Translator: remote, TestAuthor: local, Disclosure: consent}
+			test.edit(&preflight)
+			reads, calls := 0, 0
+			model := func(route ProviderRoute, content string) *HTTPModel {
+				client, err := NewHTTPModel(HTTPModelOptions{Kind: route.Kind, Route: route, Key: "fixture", Consent: consent})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reply, err := json.Marshal(map[string]any{"status": "completed", "output": []any{map[string]any{
+					"type": "message", "role": "assistant", "status": "completed",
+					"content": []any{map[string]string{"type": "output_text", "text": content}},
+				}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.client.Transport = fixtureModelTransport(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if r.URL.String() != client.endpoint {
+						t.Errorf("unexpected bound endpoint: %s", r.URL)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(reply)))}, nil
+				})
+				return client
+			}
+			deps := Dependencies{
+				Translator: model(remote, `CREATE TABLE "tab" ("id" bigint NOT NULL);`),
+				TestAuthor: model(local, `{"cases":[{"id":"probe","steps":[{"op":"insert","table":"tab","values":{"id":1}}]}]}`),
+				Source: fixtureModelCatalog(func(context.Context) (Catalog, error) {
+					reads++
+					return Catalog{Engine: "postgres", Provenance: "fixture", Description: "fixture schema",
+						Tables: []Table{{Name: "tab", Columns: []string{"id"}}}}, nil
+				}),
+				Artifacts: &MemoryArtifacts{},
+			}
+			result, err := Plan(t.Context(), Request{RunID: "routecheck", SourceEngine: "postgres", TargetEngine: "postgres",
+				Draft: true, Preflight: &preflight}, deps)
+			if test.name == "matching exact consent" {
+				if err != nil || result.Bundle.Report.Outcome != DraftOnly || reads != 1 || calls != 2 {
+					t.Fatalf("matching consenting preflight did not produce a draft: %v (%d reads and %d calls)", err, reads, calls)
+				}
+				return
+			}
+			var blocked *RunError
+			if !errors.As(err, &blocked) || blocked.Stage != StagePreflight || reads != 0 || calls != 0 {
+				t.Fatalf("mismatched preflight progressed past routing: %v (%d reads and %d calls)", err, reads, calls)
+			}
+		})
+	}
 }
 
 func TestHTTPModelResponsesLocalChatAndRoutePolicy(t *testing.T) {

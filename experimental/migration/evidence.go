@@ -167,20 +167,11 @@ func (a *FileArtifacts) Save(ctx context.Context, id, encoded string) error {
 	}
 	defer root.RemoveAll(stage)
 
-	files := map[string][]byte{"bundle.json": []byte(encoded), "report.md": evidenceMarkdown(b)}
-	files["report.json"], err = json.Marshal(b.Report)
+	files, err := evidenceProjections(b)
 	if err != nil {
 		return err
 	}
-	if b.Report.Outcome == VerifiedForSuite {
-		selected, err := VerifiedSQL(b)
-		if err != nil {
-			return err
-		}
-		files["selected.sql"] = []byte(selected)
-	} else if b.Report.Outcome == DraftOnly && b.DraftScript != "" && b.Report.Selected == nil {
-		files["draft.sql"] = []byte(b.DraftScript)
-	}
+	files["bundle.json"] = []byte(encoded)
 	manifest := EvidenceManifest{Version: evidenceManifestVersion, RunID: id, BundleSHA256: sha(encoded), Files: make(map[string]string)}
 	for name, data := range files {
 		if err := ctx.Err(); err != nil {
@@ -216,9 +207,33 @@ func (a *FileArtifacts) Save(ctx context.Context, id, encoded string) error {
 	return errors.Join(syncEvidenceDir(root, run), syncEvidenceDir(root, "runs"))
 }
 
+// evidenceProjections derives the complete artifact set from the canonical bundle.
+// The authenticated bundle version determines the Markdown representation.
+func evidenceProjections(b Bundle) (map[string][]byte, error) {
+	report, err := json.Marshal(b.Report)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{"report.json": report, "report.md": evidenceMarkdown(b)}
+	if b.Report.Outcome == VerifiedForSuite {
+		script, err := VerifiedSQL(b)
+		if err != nil {
+			return nil, err
+		}
+		files["selected.sql"] = []byte(script)
+	} else if b.Report.Outcome == DraftOnly && b.DraftScript != "" && b.Report.Selected == nil {
+		files["draft.sql"] = []byte(b.DraftScript)
+	}
+	return files, nil
+}
+
+func supportedBundleVersion(version int) bool {
+	return version == BundleVersion || version == legacyBundleVersion
+}
+
 func decodeEvidence(raw []byte) (Bundle, error) {
 	var b Bundle
-	if err := strictEvidenceJSON(raw, &b); err != nil || b.Version != BundleVersion || !runIDPattern.MatchString(b.Report.RunID) {
+	if err := strictEvidenceJSON(raw, &b); err != nil || !supportedBundleVersion(b.Version) || !runIDPattern.MatchString(b.Report.RunID) {
 		return Bundle{}, fmt.Errorf("invalid or incompatible evidence bundle")
 	}
 	return b, nil
@@ -251,43 +266,37 @@ func LoadEvidence(dir string, trust EvidenceTrust) (LoadedEvidence, error) {
 	}
 	var manifest EvidenceManifest
 	if strictEvidenceJSON(manifestBytes, &manifest) != nil || manifest.Version != evidenceManifestVersion ||
-		len(manifest.Files) < 2 || len(manifest.Files) > 5 || !digestHex(manifest.BundleSHA256) ||
-		manifest.Files["bundle.json"] != manifest.BundleSHA256 || !digestHex(manifest.Files["report.json"]) {
+		!digestHex(manifest.BundleSHA256) || manifest.Files["bundle.json"] != manifest.BundleSHA256 {
 		return LoadedEvidence{}, fmt.Errorf("invalid evidence manifest")
 	}
 	authenticated, err := verifyEvidenceTrust(root, trust, manifestBytes, manifest.BundleSHA256)
 	if err != nil {
 		return LoadedEvidence{}, err
 	}
-	var bundleBytes []byte
-	for name, digest := range manifest.Files {
-		switch name {
-		case "bundle.json", "report.json", "report.md", "selected.sql", "draft.sql":
-		default:
-			return LoadedEvidence{}, fmt.Errorf("unexpected evidence artifact name")
-		}
-		raw, err := loadPrivate(root, name, MaxEvidenceBytes)
-		if err != nil || sha(string(raw)) != digest {
-			return LoadedEvidence{}, fmt.Errorf("evidence artifact digest mismatch")
-		}
-		if name == "bundle.json" {
-			bundleBytes = raw
-		}
+	bundleBytes, err := loadPrivate(root, "bundle.json", MaxEvidenceBytes)
+	if err != nil || sha(string(bundleBytes)) != manifest.BundleSHA256 {
+		return LoadedEvidence{}, fmt.Errorf("evidence bundle digest mismatch")
 	}
 	b, err := decodeEvidence(bundleBytes)
 	if err != nil || b.Report.RunID != manifest.RunID || jsonDigest(b) != manifest.BundleSHA256 {
 		return LoadedEvidence{}, fmt.Errorf("manifest and canonical bundle disagree")
 	}
-	if digest, ok := manifest.Files["selected.sql"]; ok {
-		script, err := VerifiedSQL(b)
-		if err != nil || sha(script) != digest {
-			return LoadedEvidence{}, fmt.Errorf("selected SQL disagrees with verified evidence")
-		}
-	} else if b.Report.Outcome == VerifiedForSuite {
-		return LoadedEvidence{}, fmt.Errorf("verified evidence is missing selected SQL")
+	expected, err := evidenceProjections(b)
+	if err != nil {
+		return LoadedEvidence{}, fmt.Errorf("invalid evidence artifacts")
 	}
-	if digest, ok := manifest.Files["draft.sql"]; ok && (b.Report.Outcome != DraftOnly || sha(b.DraftScript) != digest) {
-		return LoadedEvidence{}, fmt.Errorf("draft SQL disagrees with the evidence")
+	if len(manifest.Files) != 1+len(expected) {
+		return LoadedEvidence{}, fmt.Errorf("evidence manifest does not list the complete artifact set")
+	}
+	for name, projected := range expected {
+		digest := manifest.Files[name]
+		if sha(string(projected)) != digest {
+			return LoadedEvidence{}, fmt.Errorf("evidence artifact disagrees with the canonical bundle")
+		}
+		raw, err := loadPrivate(root, name, MaxEvidenceBytes)
+		if err != nil || sha(string(raw)) != digest {
+			return LoadedEvidence{}, fmt.Errorf("evidence artifact digest mismatch")
+		}
 	}
 	return LoadedEvidence{b, manifest.BundleSHA256, authenticated}, nil
 }
@@ -353,7 +362,7 @@ func matchingPriorReplay(b Bundle) bool {
 }
 
 func CheckReplayEvidence(b Bundle, digest string) error {
-	if !digestHex(digest) || !strings.EqualFold(jsonDigest(b), digest) || b.Version != BundleVersion || !validReplayBundle(b) || !matchingPriorReplay(b) {
+	if !digestHex(digest) || !strings.EqualFold(jsonDigest(b), digest) || !supportedBundleVersion(b.Version) || !validReplayBundle(b) || !matchingPriorReplay(b) {
 		return &RunError{StageReplay, "bundle_digest_version_or_evidence_invalid"}
 	}
 	return nil

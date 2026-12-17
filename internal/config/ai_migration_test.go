@@ -64,3 +64,26 @@ func TestMigrationRequiredOperationSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateRoutingKeepsLegacyFlowMappingTemplates(t *testing.T) {
+	t.Setenv("SMT_LEGACY_FLOW_PASSWORD", "fixture")
+	raw := []byte(`
+source: {type: postgres, host: localhost, database: source, user: reader, password: ${SMT_LEGACY_FLOW_PASSWORD}}
+target: {type: postgres}
+`)
+	if _, err := InspectGeneration(raw); err == nil {
+		t.Fatal("fixture unexpectedly parses before template substitution")
+	}
+	intent, err := InspectCreateGeneration(raw)
+	if err != nil || intent.Mode != "" || intent.Migration != nil {
+		t.Fatalf("legacy flow values changed generation routing: %+v, %v", intent, err)
+	}
+	cfg, err := LoadBytes(raw)
+	if err != nil || cfg.Source.Password != "fixture" {
+		t.Fatalf("legacy flow configuration did not load: %v", err)
+	}
+	withAI := append(raw, []byte("ai_migration: {provider: fixture}\n")...)
+	if _, err := InspectCreateGeneration(withAI); err == nil {
+		t.Fatal("legacy template substitution admitted AI routing from malformed raw YAML")
+	}
+}

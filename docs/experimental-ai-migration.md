@@ -130,7 +130,10 @@ Profile reads do not initialize checkpoint state or run migrations. Use a
 YAML file when a profile key is unavailable.
 
 A completed private run contains `bundle.json`, `manifest.json`,
-`report.json`, and `report.md` under `runs/RUN_ID/ai/`. Verified runs add
+`report.json`, and `report.md` under `runs/RUN_ID/ai/`. SMT checks both reports against
+the canonical bundle. New Markdown reports format observations as literal
+text. For older version 2 evidence, use the offline report command to read
+the authenticated bundle directly. Verified runs add
 `selected.sql`, retaining the exact candidate bytes. An explicit
 `create --out FILE` exports those bytes after verification and successful
 history recording. Drafts retain their proposal as `draft.sql`. Differences,

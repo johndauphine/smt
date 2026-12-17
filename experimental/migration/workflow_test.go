@@ -60,6 +60,7 @@ type scriptedModel struct {
 	calls  []m.ModelRequest
 	reply  []string
 	err    error
+	call   m.ModelCall
 	mutate func(m.ModelRequest)
 }
 
@@ -72,7 +73,7 @@ func (s *scriptedModel) Generate(_ context.Context, req m.ModelRequest) (m.Model
 	if index >= len(s.reply) {
 		return m.ModelResponse{}, s.err
 	}
-	return m.ModelResponse{Content: s.reply[index]}, nil
+	return m.ModelResponse{Content: s.reply[index], Call: s.call}, nil
 }
 
 type catalogReader struct {
@@ -287,6 +288,17 @@ func TestRoutesAndStopsCorrectIdentityAndReplay(t *testing.T) {
 		strings.Contains(initial.SourceDescription+initial.Instructions, "route_explicit_identity") {
 		t.Fatal("role inputs were not independent")
 	}
+	for _, snippet := range []string{`{"bind":"int64","value":"9007199254740993"}`,
+		`{"from":"SOURCE_TABLE","column":"SOURCE_COLUMN"}`, "every source table", "at most 64 KiB"} {
+		if !strings.Contains(tests.Instructions, snippet) {
+			t.Errorf("test-author instructions are missing %q", snippet)
+		}
+	}
+	for _, snippet := range []string{"named table-level CONSTRAINT", "physical names", "Double-quote", "semicolon"} {
+		if !strings.Contains(initial.Instructions, snippet) {
+			t.Errorf("translator instructions are missing %q", snippet)
+		}
+	}
 	if correction == nil || correction.PreviousScript != firstScript || correction.CaseID != "route_explicit_identity" ||
 		correction.Verdict != m.InvalidWrite || correction.Source.Reason.Category != m.RejectIdentity ||
 		correction.Target.Kind != m.Accepted || correction.Action.Values["RouteID"].Text != "100" {
@@ -354,6 +366,31 @@ func assertFrozen(t *testing.T, b m.Bundle, factory *scratch) {
 	}
 }
 
+func TestLegacyBundleReplaysWithCurrentEvidenceVersion(t *testing.T) {
+	req, deps, factory, _, _ := routeFixture(t, firstScript, correctedScript)
+	result, err := m.Plan(t.Context(), req, deps)
+	if err != nil || result.Bundle.Report.Outcome != m.VerifiedForSuite {
+		t.Fatalf("fixture did not verify: %v", err)
+	}
+	saved := result.Bundle
+	saved.Version = 2
+	raw, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if err := m.CheckReplayEvidence(saved, digest); err != nil {
+		t.Fatalf("previous evidence version could not be replayed: %v", err)
+	}
+	replay, err := m.Replay(t.Context(), "replayed_legacy", saved, digest, m.ReplayDependencies{
+		Scratch: factory, Artifacts: &m.MemoryArtifacts{},
+	})
+	if err != nil || replay.Bundle.Version != m.BundleVersion || replay.Bundle.ParentDigest != digest ||
+		replay.Bundle.Report.Outcome != m.VerifiedForSuite || replay.Bundle.Report.SuiteSHA != saved.Report.SuiteSHA {
+		t.Fatalf("legacy replay did not emit current linked evidence: %v", err)
+	}
+}
+
 func TestDecimalDifferenceAndRegressingThirdCandidate(t *testing.T) {
 	req, deps, factory, translator, tester := routeFixture(t, firstScript, correctedScript, regressingScript)
 	tester.reply[0] = proposalWith(decimalCase)
@@ -415,6 +452,54 @@ func TestRepeatedScriptAndProviderFailure(t *testing.T) {
 			t.Fatalf("provider failure called fallback or lost evidence: %s, %v", r.Outcome, err)
 		}
 	})
+}
+
+func TestExplicitIncompleteModelRepliesNeverReachCompilationOrCandidateValidation(t *testing.T) {
+	for _, role := range []m.Role{m.TestAuthor, m.Translator} {
+		for _, draft := range []bool{false, true} {
+			for _, test := range []struct {
+				name string
+				call m.ModelCall
+				want m.ProviderFailure
+			}{
+				{"length", m.ModelCall{Finish: "length"}, m.ProviderTruncated},
+				{"incomplete", m.ModelCall{Finish: "incomplete"}, m.ProviderTruncated},
+				{"reported failure", m.ModelCall{Finish: "completed", Failure: m.ProviderRefused}, m.ProviderRefused},
+				{"unknown failure", m.ModelCall{Failure: "private response text"}, m.ProviderInvalidReply},
+				{"unknown finish", m.ModelCall{Finish: "private response text"}, m.ProviderInvalidReply},
+			} {
+				t.Run(fmt.Sprintf("%s/draft=%t/%s", role, draft, test.name), func(t *testing.T) {
+					req, deps, factory, translator, tester := routeFixture(t, correctedScript)
+					req.Draft = draft
+					expectedCalls := 1
+					model := tester
+					if role == m.Translator {
+						expectedCalls = 2
+						model = translator
+					}
+					model.call = test.call
+					result, err := m.Plan(t.Context(), req, deps)
+					var runErr *m.RunError
+					report := result.Bundle.Report
+					if !errors.As(err, &runErr) || runErr.Stage != m.StageProvider ||
+						report.Outcome != m.Blocked || len(report.ModelCalls) != expectedCalls {
+						t.Fatalf("partial response was not blocked at the provider: %+v, %v", report, err)
+					}
+					call := report.ModelCalls[expectedCalls-1]
+					if call.Role != role || call.Failure != test.want ||
+						strings.Contains(err.Error()+call.Finish+string(call.Failure), "private response text") {
+						t.Fatalf("incorrect or unbounded provider diagnostics: %+v, %v", call, err)
+					}
+					if len(factory.validations) != 0 || result.Bundle.DraftScript != "" || report.Selected != nil {
+						t.Fatal("partial translation reached validation or publication")
+					}
+					if role == m.TestAuthor && (len(result.Bundle.Tests) != 0 || len(factory.opened) != 0) {
+						t.Fatal("partial test proposal reached compilation or rehearsal")
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestRejectionEvidenceAndRequiredCoverage(t *testing.T) {

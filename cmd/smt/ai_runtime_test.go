@@ -517,6 +517,94 @@ func TestAIExportAndStateProtectIndependentTrustMaterial(t *testing.T) {
 	}
 }
 
+func TestAIProtectsAliasesOfFilesAndEvidenceDirectories(t *testing.T) {
+	for _, test := range []string{"output hard link", "state hard link", "SQLite sidecar hard link", "case alias of trust", "case alias of evidence directory", "case alias before evidence exists"} {
+		t.Run(test, func(t *testing.T) {
+			f := newRuntimeFixture(t)
+			args := []string{"create", "--lab-trust", f.trust, "--data-dir", f.base}
+			var global []string
+			alias := filepath.Join(f.base, "alias")
+			switch test {
+			case "output hard link":
+				if err := os.Link(f.trust, alias); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--out", alias)
+			case "state hard link":
+				if err := os.Link(f.trust, alias); err != nil {
+					t.Fatal(err)
+				}
+				global = []string{"--state-file", alias}
+			case "SQLite sidecar hard link":
+				if err := os.Link(f.trust, filepath.Join(f.base, "migrate.db-shm")); err != nil {
+					t.Fatal(err)
+				}
+			case "case alias of trust":
+				alias = filepath.Join(f.base, "ADMIN-TRUST.JSON")
+				requireSameFileOnFixtureFS(t, f.trust, alias)
+				args = append(args, "--out", alias)
+			case "case alias of evidence directory":
+				dir := filepath.Join(f.base, "runs")
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				alias = filepath.Join(f.base, "RUNS")
+				requireSameFileOnFixtureFS(t, dir, alias)
+				global = []string{"--state-file", filepath.Join(alias, "state.yaml")}
+			case "case alias before evidence exists":
+				global = []string{"--state-file", filepath.Join(f.base, "RUNS", "state.yaml")}
+			}
+			_, err := f.call(global, args)
+			if exitCodeForError(err) != exitcodes.ConfigError || f.authCalls.Load() != 0 || f.labCalls.Load() != 0 || f.modelCalls.Load() != 0 {
+				t.Fatalf("aliased output or history path reached dependencies: %v", err)
+			}
+		})
+	}
+}
+
+func requireSameFileOnFixtureFS(t *testing.T, original, alias string) {
+	t.Helper()
+	a, err := os.Stat(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(alias)
+	if os.IsNotExist(err) {
+		t.Skip("fixture filesystem distinguishes case")
+	}
+	if err != nil || !os.SameFile(a, b) {
+		t.Fatalf("fixture alias does not identify the expected file: %v", err)
+	}
+}
+
+func TestStandaloneBundleReplayProtectsOriginalEvidence(t *testing.T) {
+	f := newRuntimeFixture(t)
+	if _, err := f.call(nil, f.createArgs()); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.base, "runs", f.oneRun(), "ai")
+	original := filepath.Join(dir, "report.json")
+	before, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := migration.LoadEvidence(dir, migration.EvidenceTrust{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayDir := filepath.Join(t.TempDir(), "replay")
+	labCalls := f.labCalls.Load()
+	_, err = f.call([]string{"--state-file", original}, []string{"ai", "replay", "--bundle", filepath.Join(dir, "bundle.json"),
+		"--digest", loaded.Digest, "--data-dir", replayDir, "--lab-trust", f.trust})
+	if exitCodeForError(err) != exitcodes.ConfigError || f.labCalls.Load() != labCalls {
+		t.Fatalf("replay attempted to use original evidence as history state: %v", err)
+	}
+	after, err := os.ReadFile(original)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("replay changed the original report: %v", err)
+	}
+}
+
 func TestAIIncompleteDeclaredScopeKeepsOutputAndReplays(t *testing.T) {
 	f := newRuntimeFixture(t)
 	privateFixtureFile(t, f.path, []byte(runtimeAIConfig+"  required_operations: [insert, update]\n"))

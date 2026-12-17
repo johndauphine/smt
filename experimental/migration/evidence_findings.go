@@ -110,9 +110,17 @@ func evidenceMarkdown(b Bundle) []byte {
 	var findings strings.Builder
 	WriteEvidenceFindings(&findings, b)
 	var out strings.Builder
-	fmt.Fprintf(&out, "# Experimental migration evidence\n\nRun %s from %s to %s recorded **%s**.\n\n",
-		html.EscapeString(r.RunID), html.EscapeString(r.SourceEngine), html.EscapeString(r.TargetEngine), html.EscapeString(string(r.Outcome)))
-	fmt.Fprintf(&out, "Required operations %s. Untested operations %s.\n\n", html.EscapeString(fmt.Sprint(r.Required)), html.EscapeString(fmt.Sprint(r.Untested)))
+	out.WriteString("# Experimental migration evidence\n\n")
+	legacy := b.Version == legacyBundleVersion
+	if legacy {
+		// Version 2 reports are retained byte-for-byte for integrity checks.
+		fmt.Fprintf(&out, "Run %s from %s to %s recorded **%s**.\n\n",
+			html.EscapeString(r.RunID), html.EscapeString(r.SourceEngine), html.EscapeString(r.TargetEngine), html.EscapeString(string(r.Outcome)))
+		fmt.Fprintf(&out, "Required operations %s. Untested operations %s.\n\n", html.EscapeString(fmt.Sprint(r.Required)), html.EscapeString(fmt.Sprint(r.Untested)))
+	} else {
+		writeMarkdownLiteral(&out, fmt.Sprintf("Run %s from %s to %s recorded %s.\nRequired operations %s. Untested operations %s.",
+			r.RunID, r.SourceEngine, r.TargetEngine, r.Outcome, r.Required, r.Untested))
+	}
 	fmt.Fprintf(&out, "%d matched, %d different, %d unverified, and %d excluded out of %d proposed cases.\n\n",
 		r.Counts.Matched, r.Counts.Different, r.Counts.Unverified, r.Counts.Excluded, r.Counts.Proposed)
 	fmt.Fprintf(&out, "%d eligible, %d verified on the source, and %d scored.\n\n",
@@ -122,7 +130,11 @@ func evidenceMarkdown(b Bundle) []byte {
 		for _, table := range r.SourceCoverage {
 			line := fmt.Sprintf("%q accepted operations %v, with supplied columns %q, observed columns %q and %d attributable rejections. Constraints without a rejection %q.",
 				table.Table, table.SuccessfulOperations, table.SuppliedColumns, table.ObservedColumns, len(table.Rejections), table.ConstraintsWithoutRejection)
-			out.WriteString(html.EscapeString(line) + "\n\n")
+			if legacy {
+				out.WriteString(html.EscapeString(line) + "\n\n")
+			} else {
+				writeMarkdownLiteral(&out, line)
+			}
 		}
 	}
 	if r.Holdout != nil {
@@ -131,10 +143,30 @@ func evidenceMarkdown(b Bundle) []byte {
 	}
 	if findings.Len() > 0 {
 		out.WriteString("## Exceptions\n\n")
-		out.WriteString(html.EscapeString(findings.String()))
+		if legacy {
+			out.WriteString(html.EscapeString(findings.String()))
+		} else {
+			writeMarkdownLiteral(&out, findings.String())
+		}
 	}
 	if r.Stop != "" {
-		fmt.Fprintf(&out, "\nWorkflow stopped with %s.\n", html.EscapeString(r.Stop))
+		if legacy {
+			fmt.Fprintf(&out, "\nWorkflow stopped with %s.\n", html.EscapeString(r.Stop))
+		} else {
+			writeMarkdownLiteral(&out, fmt.Sprintf("Workflow stopped with %s.", r.Stop))
+		}
 	}
 	return []byte(out.String())
+}
+
+// Indented code blocks keep arbitrary text inert in CommonMark, including
+// link and image syntax. Indent every line after normalizing line endings.
+func writeMarkdownLiteral(out *strings.Builder, text string) {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	for line := range strings.SplitSeq(strings.TrimSuffix(text, "\n"), "\n") {
+		out.WriteString("    ")
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	out.WriteByte('\n')
 }

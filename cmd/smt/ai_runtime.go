@@ -345,23 +345,20 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 	}
 	backend.setup = func(_ context.Context, _ *config.Config, translator, tester config.MigrationRole, p migration.Preflight) (migration.Dependencies, error) {
 		if !s.Draft {
-			state, err := aiStatePath(c, dataDir)
-			if err != nil {
-				return migration.Dependencies{}, err
-			}
 			for _, role := range []config.MigrationRole{translator, tester} {
 				provider, _, err := namedMigrationProvider(directory, role.Provider)
 				if err != nil {
 					return migration.Dependencies{}, err
 				}
 				if file := aiFileRef.FindStringSubmatch(provider.APIKey); len(file) == 2 {
-					if output != nil {
-						if err := output.requireSeparate(file[1]); err != nil {
-							return migration.Dependencies{}, configError(err.Error())
-						}
+					protected := []string{file[1]}
+					if output != nil && requireSeparateAIPath(output.path, protected) != nil {
+						return migration.Dependencies{}, configError("verified output must be separate from provider credentials")
 					}
-					if (&aiOutput{path: state}).requireSeparate(file[1]) != nil {
-						return migration.Dependencies{}, configError("AI history state must be separate from provider credentials")
+					for _, state := range aiStatePaths(c, dataDir) {
+						if requireSeparateAIPath(state, protected) != nil {
+							return migration.Dependencies{}, configError("AI history state must be separate from provider credentials")
+						}
 					}
 				}
 			}
@@ -435,10 +432,8 @@ func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir
 	output := &aiOutput{path: filepath.Join(parent, filepath.Base(path))}
 	db := filepath.Join(dataDir, "migrate.db")
 	protected := append(aiProtectedFiles(c, cfg.Source.Password, labs), c.String("state-file"), db, db+"-wal", db+"-shm", db+"-journal")
-	for _, file := range protected {
-		if err := output.requireSeparate(file); err != nil {
-			return nil, err
-		}
+	if err := requireSeparateAIPath(output.path, protected); err != nil {
+		return nil, err
 	}
 	for _, dir := range []string{filepath.Join(dataDir, "runs"), labs.JournalDirectory} {
 		if pathWithin(dir, output.path) {
@@ -469,33 +464,52 @@ func aiProtectedFiles(c *cli.Context, sourcePassword string, labs operatorLabs) 
 	return protected
 }
 
-func aiStatePath(c *cli.Context, dataDir string) (string, error) {
-	state := c.String("state-file")
-	if state == "" {
-		state = filepath.Join(dataDir, "migrate.db")
+func aiStatePaths(c *cli.Context, dataDir string) []string {
+	if state := c.String("state-file"); state != "" {
+		return []string{state}
 	}
-	if info, err := os.Lstat(state); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("AI history state path must not be a symlink")
-	} else if err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
-	return canonicalLocalPath(state)
+	db := filepath.Join(dataDir, "migrate.db")
+	return []string{db, db + "-wal", db + "-shm", db + "-journal"}
 }
 
 func checkAIStatePath(c *cli.Context, sourcePassword string, labs operatorLabs, dataDir string) error {
-	path, err := aiStatePath(c, dataDir)
-	if err != nil {
-		return err
-	}
-	output := aiOutput{path: path}
-	for _, file := range append(aiProtectedFiles(c, sourcePassword, labs), c.String("bundle")) {
-		if err := output.requireSeparate(file); err != nil {
-			return fmt.Errorf("AI history state must be separate from configuration, trust, evidence and credentials")
+	bundle := c.String("bundle")
+	bundleScope := bundle
+	if bundle != "" {
+		// A standalone copy can have history elsewhere in the same directory.
+		// When replaying bundle.json in a published run, protect its siblings too.
+		abs, err := canonicalLocalPath(bundle)
+		if err != nil {
+			return err
+		}
+		parent := filepath.Dir(abs)
+		if strings.EqualFold(filepath.Base(abs), "bundle.json") {
+			if _, err := os.Lstat(filepath.Join(parent, "manifest.json")); err == nil {
+				bundleScope = parent
+			} else if !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
-	for _, scope := range []string{filepath.Join(dataDir, "runs"), labs.JournalDirectory, c.String("bundle")} {
-		if pathWithin(scope, path) {
-			return fmt.Errorf("AI history state must be separate from evidence and leases")
+	protected := append(aiProtectedFiles(c, sourcePassword, labs), bundle)
+	scopes := []string{filepath.Join(dataDir, "runs"), labs.JournalDirectory, bundleScope}
+	for _, state := range aiStatePaths(c, dataDir) {
+		if info, err := os.Lstat(state); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("AI history state path must not be a symlink")
+		} else if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		path, err := canonicalLocalPath(state)
+		if err != nil {
+			return err
+		}
+		if err := requireSeparateAIPath(path, protected); err != nil {
+			return fmt.Errorf("AI history state must be separate from configuration, trust, evidence and credentials")
+		}
+		for _, scope := range scopes {
+			if pathWithin(scope, path) {
+				return fmt.Errorf("AI history state must be separate from evidence and leases")
+			}
 		}
 	}
 	return nil
@@ -509,8 +523,25 @@ func pathWithin(dir, path string) bool {
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(actual, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	dirInfo, err := os.Stat(actual)
+	for {
+		// A future evidence or journal directory may be created before the
+		// state write. Reserve names that could then resolve to that directory.
+		if path == actual || (os.IsNotExist(err) && strings.EqualFold(path, actual)) {
+			return true
+		}
+		if err == nil {
+			info, statErr := os.Stat(path)
+			if statErr == nil && os.SameFile(dirInfo, info) {
+				return true
+			}
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
 
 func canonicalLocalPath(path string) (string, error) {
@@ -534,16 +565,30 @@ func canonicalLocalPath(path string) (string, error) {
 	}
 }
 
-func (o *aiOutput) requireSeparate(file string) error {
-	if file == "" {
-		return nil
-	}
-	actual, err := canonicalLocalPath(file)
+func requireSeparateAIPath(path string, protected []string) error {
+	path, err := canonicalLocalPath(path)
 	if err != nil {
 		return err
 	}
-	if actual == o.path {
-		return fmt.Errorf("verified output may not replace configuration, trust, keys, credentials or state")
+	info, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, file := range protected {
+		if file == "" {
+			continue
+		}
+		actual, err := canonicalLocalPath(file)
+		if err != nil {
+			return err
+		}
+		other, err := os.Stat(actual)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if actual == path || (info != nil && other != nil && os.SameFile(info, other)) {
+			return fmt.Errorf("verified output may not replace configuration, trust, keys, credentials or state")
+		}
 	}
 	return nil
 }
