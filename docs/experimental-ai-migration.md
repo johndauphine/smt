@@ -237,7 +237,10 @@ steps each. Filters on a live source must include required parent tables.
 
 The connected sequence counts as one frozen case. Each update and delete
 selects the actual inserted primary key, including every composite part.
-A positive update must change the observed row. Every planned null probe
+A positive update must change the observed row. Before freezing, SMT can
+request a replacement suite when an update repeats the inserted values.
+If a parent update could have changed the column through a cascade, SMT
+checks the resulting row on the source. Every planned null probe
 must produce a verified source rejection on the intended column with no
 change to any observed table. Later writes still count. A failure in the
 source reference stops translation. Read the action and rejection counts

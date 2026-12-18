@@ -220,3 +220,62 @@ func TestConnectedRepairExhaustionAndDuplicateCases(t *testing.T) {
 		t.Fatal("expected a static repair for the missing null probe", f)
 	}
 }
+
+func TestConnectedNoOpRepairedBeforeFreeze(t *testing.T) {
+	c, scope, raw := chainProposal(t)
+	for _, value := range []string{"2", "2.00", `{"from":"node7","column":"qty"}`} {
+		t.Run(value, func(t *testing.T) {
+			b := Bundle{Catalog: c, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mysql"}}
+			calls := 0
+			reply := scratchFixtureModel(func(r ModelRequest) (string, error) {
+				calls++
+				if calls == 1 {
+					return strings.Replace(raw, `"qty":3`, `"qty":`+value, 1), nil
+				}
+				f := r.TestFeedback
+				if f == nil || f.Issue != "update_repeats_inserted_values" || f.Table != "node7" || f.Step != 2 || f.Operation != Update || r.Correction != nil {
+					t.Fatalf("unexpected static feedback %+v", f)
+				}
+				return raw, nil
+			})
+			cases, err := proposeTests(t.Context(), &b, reply, 1)
+			if err != nil || calls != 2 || len(cases) != 1 || cases[0].Steps[15].Values["qty"].Text != "3" {
+				t.Fatalf("unchanged update escaped repair: %d calls, %v", calls, err)
+			}
+		})
+	}
+}
+
+func TestConnectedUpdatePreservesPossibleChanges(t *testing.T) {
+	c, scope, raw := chainProposal(t)
+	cases, err := decodeProposal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := cases[0].Steps
+	if first[0].Table != "node7" {
+		t.Fatal("expected last child first")
+	}
+	layout := connectedLayout(c, scope)
+	if !strings.Contains(connectedPrompt(layout), `"node0" primary key ["id"], omit the null probe.`) {
+		t.Fatal("optional-only table was asked to supply a probe")
+	}
+	// One unchanged field must not invalidate a multi-column change.
+	first[1].Values["parent"] = first[0].Values["parent"]
+	if _, f := connectCases(cases, layout); f.Issue != "" {
+		t.Fatal(f)
+	}
+	delete(first[1].Values, "qty")
+	if _, f := connectCases(cases, layout); f.Issue != "update_repeats_inserted_values" {
+		t.Fatal(f)
+	}
+	// With a cascading parent update, the original value may now differ.
+	for i, obj := range c.Tables[0].Objects {
+		if obj.Kind == ForeignObject {
+			c.Tables[0].Objects[i].OnUpdate = "CASCADE"
+		}
+	}
+	if _, f := connectCases(cases, connectedLayout(c, scope)); f.Issue != "" {
+		t.Fatal(f)
+	}
+}

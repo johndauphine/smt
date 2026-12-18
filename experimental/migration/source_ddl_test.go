@@ -216,3 +216,12 @@ func TestSurveySourceFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceDDLUninitializedScratchFailsClosed(t *testing.T) {
+	for _, scratch := range []*NativeScratch{nil, {}} {
+		result, err := Plan(t.Context(), Request{RunID: "missing_scratch", SourceEngine: "postgres", TargetEngine: "mysql", SourceDDL: "CREATE TABLE sample (id INT);"}, Dependencies{Scratch: scratch})
+		if err == nil || result.Bundle.Report.Outcome != Blocked || result.Bundle.Report.Stop != "native_scratch_requires_attested_protection" {
+			t.Fatal("unconfigured native adapter did not fail closed", err, result.Bundle.Report.Stop)
+		}
+	}
+}

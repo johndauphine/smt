@@ -28,6 +28,7 @@ type connectedTable struct {
 	name                   string
 	insertsOnly            bool
 	keys, writable, probes []string
+	cascadeColumns         []string
 }
 
 // Retain independent short cases for small schemas, partial scopes and
@@ -47,6 +48,9 @@ func connectedLayout(c Catalog, scope []Operation) []connectedTable {
 				plan.keys = obj.Columns
 			case ForeignObject:
 				deps[t.Name] = append(deps[t.Name], obj.RefTable)
+				if obj.OnUpdate == "CASCADE" || obj.OnUpdate == "SET NULL" || obj.OnUpdate == "SET DEFAULT" {
+					plan.cascadeColumns = append(plan.cascadeColumns, obj.Columns...)
+				}
 			}
 		}
 		if !insertsOnly && len(plan.keys) == 0 {
@@ -84,7 +88,11 @@ func connectedPrompt(layout []connectedTable) string {
 	}
 	b.WriteString(connectedIntro + connectedInstructions)
 	for _, t := range layout {
-		fmt.Fprintf(&b, "%q primary key %q, choose one null probe from %q.\n", t.name, t.keys, t.probes)
+		if len(t.probes) == 0 {
+			fmt.Fprintf(&b, "%q primary key %q, omit the null probe.\n", t.name, t.keys)
+		} else {
+			fmt.Fprintf(&b, "%q primary key %q, choose one null probe from %q.\n", t.name, t.keys, t.probes)
+		}
 	}
 	return b.String()
 }
@@ -137,6 +145,32 @@ func (t connectedTable) check(a Action, i int) TestFeedback {
 	return f
 }
 
+// Catch obvious no-ops while the author can still replace the proposal.
+// If a parent update could already have changed a value, leave the decision
+// to the actual source observation. No frozen case is rewritten here.
+func (t connectedTable) repeatsInsert(insert, update Action) bool {
+	for col, v := range update.Values {
+		if slices.Contains(t.cascadeColumns, col) {
+			return false
+		}
+		if v == (Value{Kind: Reference, From: t.name, Column: col}) {
+			continue
+		}
+		initial, ok := insert.Values[col]
+		if !ok {
+			return false
+		}
+		if initial == v {
+			continue
+		}
+		if (v.Kind == Number || v.Kind == Int64) && (initial.Kind == Number || initial.Kind == Int64) && canonicalNumber(v.Text) == canonicalNumber(initial.Text) {
+			continue
+		}
+		return false
+	}
+	return len(update.Values) > 0
+}
+
 // The small per-table wire format stays bounded by maxSteps. Only this
 // catalog-derived composition can exceed that bound in the frozen program.
 func connectCases(cases []Case, layout []connectedTable) (Case, TestFeedback) {
@@ -168,6 +202,9 @@ func connectCases(cases []Case, layout []connectedTable) (Case, TestFeedback) {
 		if t.insertsOnly {
 			combined.ID = connectedInsertID
 			continue
+		}
+		if t.repeatsInsert(steps[0], steps[1]) {
+			return Case{}, TestFeedback{Issue: "update_repeats_inserted_values", Table: t.name, Step: 2, Operation: Update}
 		}
 		updates = append(updates, steps[1])
 		if len(steps) == 4 {
