@@ -1,4 +1,4 @@
-.PHONY: build clean test test-short test-coverage test-so2010 test-crm-acceptance test-crm-fixtures-load test-crm-ci test-dbs-wait test-live-ai release-artifacts release-checksums run install check setup-hooks fmt lint
+.PHONY: build clean test test-short test-coverage test-so2010 test-crm-acceptance test-crm-fixtures-load test-crm-ci test-dbs-wait test-live-ai test-ai-crm release-artifacts release-checksums run install check setup-hooks fmt lint
 
 # Build variables
 BINARY_NAME=smt
@@ -68,6 +68,17 @@ test-crm-acceptance:
 	mkdir -p .acceptance-artifacts/crm
 	SMT_E2E_CRM=1 CRM_REPORT_DIR=$(CURDIR)/.acceptance-artifacts/crm $(GOTEST) -count=1 -v -run TestCRM_DeterministicAcceptanceMatrix ./internal/orchestrator/
 	@echo "CRM report: $(CURDIR)/.acceptance-artifacts/crm/crm_acceptance_matrix.json"
+
+# Opt in with a new private output path, a synthetic scratch manifest and
+# the explicit OpenAI acceptance settings. No fixture loader or deployment.
+test-ai-crm:
+	@out="$$SMT_AI_FULL_CRM_AUTONOMOUS"; test -n "$$out" && test ! -e "$$out" && test ! -L "$$out" || \
+		{ echo "Set SMT_AI_FULL_CRM_AUTONOMOUS to a new absolute directory"; exit 1; }
+	GOWORK=off $(GOTEST) -tags smt_scratch_integration -count=1 -timeout=90m -v -run '^TestAutonomousFullCRM$$' ./experimental/migration
+	@for result in frozen input matrix; do \
+		test -s "$$SMT_AI_FULL_CRM_AUTONOMOUS/$$result.json" || \
+			{ echo "Missing $$result.json. The autonomous CRM gate did not complete."; exit 1; }; \
+	done
 
 test-crm-fixtures-load:
 	docker cp testdata/crm/crm_mssql.sql mssql-test:/tmp/

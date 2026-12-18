@@ -247,70 +247,71 @@ authorization to send the pinned synthetic SQL files to OpenAI. Use UTC
 on both connections. MySQL requires strict mode, identity increment and
 offset of one, SQL notes enabled and room for at least two diagnostics.
 The gate checks the builder and writer independently before creating
-tables. Supply
-`SMT_AI_OPENAI_ACCEPTANCE_MODEL` and `SMT_AI_OPENAI_ACCEPTANCE_KEY` through
-the process environment. Generation spends credits. The first invocation
-requests nine independent test suites. The second requests nine translations.
-Preserve the first generation log and response hashes before starting the
-second call. No candidate or database observation goes to the test author.
+tables. Supply `SMT_AI_OPENAI_ACCEPTANCE_MODEL` and
+`SMT_AI_OPENAI_ACCEPTANCE_KEY` through the process environment. Generation spends credits. Point
+`SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST` at a private nine-pair manifest, as
+described [below](#scratch-lab-provisioning). Run the following command
+from a clean checkout. The output directory must be new and absolute.
 
 ```sh
 set -eu
 umask 077
-export CRM_DIR="$(mktemp -d)"
-run_crm_gate() {
-  GOWORK=off go test -tags smt_scratch_integration -count=1 -parallel=3 \
-    -timeout=40m -v ./experimental/migration -run "$1"
-}
-SMT_AI_FULL_CRM_ROLE=test_author SMT_AI_FULL_CRM_GENERATE="$CRM_DIR/suites" \
-  run_crm_gate '^TestGenerateFullCRM$' > "$CRM_DIR/suites.log"
-SMT_AI_FULL_CRM_ROLE=translator SMT_AI_FULL_CRM_GENERATE="$CRM_DIR/ddls" \
-  run_crm_gate '^TestGenerateFullCRM$' > "$CRM_DIR/ddls.log"
-unset SMT_AI_OPENAI_ACCEPTANCE_KEY
+export SMT_AI_FULL_CRM_AUTONOMOUS="$(mktemp -d)/run"
+make test-ai-crm
 ```
 
-Review the supplied model, reported model, roles and hashes in the logs.
-The following example creates a private input file from those hashes.
-Record its output digest independently. To investigate a failed translation,
-save the failed response, request a fresh complete script in a new directory
-and update only that direction's DDL pin from the new log. Keep the suite
-and its hash unchanged. Never edit the SQL.
+The command runs the entire matrix once, with up to three concurrent
+model requests. It serializes database sessions across directions so a
+manifest may reuse slots. Every occurrence of the same scratch database
+must use the same lease journal directory to preserve quarantine across
+directions. All pairs undergo attestation and source catalog
+inspection before disclosure. Each independent author gets at most three
+calls, including any repairs prompted by protocol or source schema findings.
+The author sees no candidate, database observations or translation feedback.
+All author calls finish before SMT records the accepted suites in
+`frozen.json` and starts any translation. A failed proposal fails its pair.
+The remaining pairs keep their own results.
+
+For each frozen suite SMT observes the source twice on fresh leases.
+An unstable reference or invalid scenario stops that direction. The same
+bounded translation loop used by the experimental planner requests up to five
+complete scripts per direction. SMT supplies only the previous candidate
+and bounded diagnostics from the grammar, recognized DDL rejections, catalog
+comparison or behavioral checks. It never patches a response. A direction stops
+on repeated scripts, unverified provider identity, uncertain execution,
+unconfirmed cleanup, unstable replay or exhaustion. For a successful
+direction the script passes the full grammar and catalog checks and matches
+all 60 actions, with stable repeats on both sides. No model calls occur
+during replay. The maximum request count is 72 across nine directions.
+
+**Interpreting the result**
+
+- The process exits successfully only when all nine directions pass.
+  A skipped test, a reused output directory or missing evidence fails the gate.
+  `matrix.json` records every direction, attempt, response digest, applied
+  feedback and stop reason. `FirstPass` requires one call per role. `Passed`
+  includes automatic repairs. Review failed directions even if others pass.
+- A successful matrix emits `input.json` with SMT's selected response pins
+  and prints its digest. Preserve the complete private run directory and
+  the separately recorded matrix and input digests. Paths in the manifest
+  are absolute. Keep generated SQL, tests and observations out of Git.
+- A person or outside assistant choosing a candidate, supplying a correction
+  or restarting an individual direction disqualifies that run as autonomous.
+  Keep such investigations separate. After a fix, launch a fresh full matrix.
+
+The older `TestGenerateFullCRM`, `TestFullCRMValidate`, `TestFullCRMBuild`
+and `TestFullCRMBehavior` gates remain available for diagnostics and
+reproducing previously saved evidence. For model-free verification, supply
+the successful input file in `SMT_AI_FULL_CRM_INPUT`, its independently
+recorded digest in `SMT_AI_FULL_CRM_SHA256`, the original model name and
+the scratch manifest. Unset the OpenAI key and use a fresh absolute
+`SMT_AI_FULL_CRM_RESULTS` directory for each build or behavior invocation.
+Autonomous qualification rejects these manual input, result, role and
+generation settings.
 
 ```sh
-export SMT_AI_FULL_CRM_INPUT="$CRM_DIR/input.json"
-python3 - <<'PY'
-from hashlib import sha256
-import itertools, json, os, pathlib, re
-root = pathlib.Path(os.environ["CRM_DIR"]).resolve()
-index = {}
-for a, b in itertools.product(("mssql", "postgres", "mysql"), repeat=2):
-    cell = a + "_to_" + b
-    entry = index[cell] = {}
-    for key, role, folder in [("Suite", "test_author", "suites"),
-                              ("DDL", "translator", "ddls")]:
-        log = (root / (folder + ".log")).read_text()
-        path = root / folder / (cell + ".json")
-        digest = sha256(path.read_bytes()).hexdigest()
-        if not re.search(r"CRM " + cell + " " + role +
-                         r" .*finish=completed .*digest=" + digest, log):
-            raise ValueError(cell + " " + role)
-        entry[key] = dict(Path=str(path), Digest=digest)
-file = pathlib.Path(os.environ["SMT_AI_FULL_CRM_INPUT"])
-with file.open("x") as out:
-    json.dump(index, out, indent=2)
-print(sha256(file.read_bytes()).hexdigest())
-PY
-```
-
-Export the independently recorded digest as `SMT_AI_FULL_CRM_SHA256` and
-set `SMT_AI_SCRATCH_ACCEPTANCE_MANIFEST` to the private nine-pair manifest.
-Use separate output directories. Confirm that each gate lists all nine
-directions and that no selected test skipped. Keep all outputs private.
-
-```sh
-run_crm_gate '^TestFullCRM(Policy|Shape|DefaultKinds|Domains|CheckBindings|Contract|Values|Rounding|Compare|Validate)$'
-SMT_AI_FULL_CRM_RESULTS="$CRM_DIR/catalogs" run_crm_gate '^TestFullCRMBuild$'
-SMT_AI_FULL_CRM_RESULTS="$CRM_DIR/observations" run_crm_gate '^TestFullCRMBehavior$'
+GOWORK=off go test -tags smt_scratch_integration -count=1 -timeout=40m -v \
+  ./experimental/migration -run '^TestFullCRMBehavior$'
 ```
 
 Each candidate must parse in full before execution. Only 15 ordered table

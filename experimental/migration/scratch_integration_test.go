@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,23 @@ import (
 type acceptanceScratchPair struct {
 	Options    NativeScratchOptions
 	JournalDir string
+}
+
+// Reopening a slot through another direction must see the same durable
+// quarantine marker, even when that direction has a new scratch factory.
+func consistentLeaseJournals(pairs []acceptanceScratchPair) bool {
+	paths := make(map[ResourceIdentity]string)
+	for _, p := range pairs {
+		i := p.Options.Inventory
+		dir := filepath.Clean(p.JournalDir)
+		for _, slot := range []LabTrust{i.Source, i.Target} {
+			if prev, ok := paths[slot.Resource]; ok && prev != dir {
+				return false
+			}
+			paths[slot.Resource] = dir
+		}
+	}
+	return true
 }
 
 // The manifest supplies lab coordinates only. The ordered directions,
@@ -48,6 +66,9 @@ func scratchAcceptanceEntries(t *testing.T) map[[2]string]acceptanceScratchPair 
 	var pairs []acceptanceScratchPair
 	if decoder.Decode(&pairs) != nil || decoder.Decode(new(any)) != io.EOF {
 		t.Fatal("invalid acceptance pair manifest")
+	}
+	if !consistentLeaseJournals(pairs) {
+		t.Fatal("a reused scratch resource must share one lease journal directory")
 	}
 	cells := QualificationMatrix()
 	entries := make(map[[2]string]acceptanceScratchPair)

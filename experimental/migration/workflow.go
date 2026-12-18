@@ -202,57 +202,38 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	r.SourceCoverage = summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)
 	r.Counts = countCases(b.Tests, b.Source, nil, len(r.Excluded))
 
-	var feedback *Correction
-	seen := make(map[string]bool)
-	r.Stop = "budget_exhausted"
-	for range req.MaxAttempts {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		r.DDLCalls++
-		candidate, err := callModel(ctx, r, deps.Translator, modelRequest(*b, Translator, feedback))
-		if err != nil {
-			r.Attempts = append(r.Attempts, Attempt{Stage: StageProvider, Issue: "translator_failed"})
-			return providerRunError(ctx, Translator, err)
-		}
-		script := candidate.Content
-		digest := sha(script)
-		if len(script) > maxScriptBytes || !utf8.ValidString(script) {
-			r.Attempts = append(r.Attempts, Attempt{ScriptSHA: digest, Stage: StagePolicy, Issue: "script_size_or_encoding"})
-			r.Stop = "script_size_or_encoding"
-			break
-		}
-		if seen[digest] {
-			r.Attempts = append(r.Attempts, Attempt{Script: script, ScriptSHA: digest, Stage: StagePolicy, Issue: "repeated_script"})
-			r.Stop = "repeated_script"
-			break
-		}
-		seen[digest] = true
-
-		attempt, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
-		attempt.Counts = countCases(b.Tests, b.Source, attempt.Cases, len(r.Excluded))
-		r.Attempts = append(r.Attempts, attempt)
-		if err != nil {
-			return err
-		}
-		if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
-			(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
-			i := len(r.Attempts) - 1
-			r.Selected = &i
-			r.Counts = attempt.Counts
-		}
-		if attemptOutcome(*r) == VerifiedForSuite {
-			r.Stop = "suite_matched"
-			break
-		}
-		feedback = correction(attempt, b.Source, b.Tests)
-		if feedback != nil {
-			feedback.Detail = correctionDetail(deps.Scratch, attempt, b.Catalog, b.TargetNames)
-		}
-		if feedback == nil {
-			r.Stop = "no_correctable_evidence"
-			break
-		}
+	steps := translationSteps{
+		generate: func(feedback *Correction) (string, error) {
+			candidate, err := callModel(ctx, r, deps.Translator, modelRequest(*b, Translator, feedback))
+			if err != nil {
+				return "", providerRunError(ctx, Translator, err)
+			}
+			return candidate.Content, nil
+		},
+		evaluate: func(script string) (Attempt, error) {
+			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
+			a.Counts = countCases(b.Tests, b.Source, a.Cases, len(r.Excluded))
+			return a, err
+		},
+		decide: func(attempt Attempt) (bool, *Correction) {
+			if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
+				(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
+				i := len(r.Attempts) - 1
+				r.Selected = &i
+				r.Counts = attempt.Counts
+			}
+			if attemptOutcome(*r) == VerifiedForSuite {
+				return true, nil
+			}
+			feedback := correction(attempt, b.Source, b.Tests)
+			if feedback != nil {
+				feedback.Detail = correctionDetail(deps.Scratch, attempt, b.Catalog, b.TargetNames)
+			}
+			return false, feedback
+		},
+	}
+	if err := steps.run(ctx, req.MaxAttempts, r); err != nil {
+		return err
 	}
 	if r.Selected != nil {
 		if err := rehearseSelection(ctx, b, deps.Scratch); err != nil {
@@ -279,6 +260,66 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			r.Stop = "holdout_differences"
 		case r.Holdout.Counts.Unverified > 0:
 			r.Stop = "holdout_evidence_incomplete"
+		}
+	}
+	return nil
+}
+
+// Both Plan and the full CRM qualification use this loop. Only the evaluator
+// can authorize another call. A provider or infrastructure failure is terminal.
+type translationSteps struct {
+	generate func(*Correction) (string, error)
+	evaluate func(string) (Attempt, error)
+	decide   func(Attempt) (verified bool, feedback *Correction)
+}
+
+func (steps translationSteps) run(ctx context.Context, budget int, r *Report) error {
+	var feedback *Correction
+	seen := make(map[string]bool)
+	r.Stop = "budget_exhausted"
+	for range budget {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r.DDLCalls++
+		script, err := steps.generate(feedback)
+		if err != nil {
+			r.Attempts = append(r.Attempts, Attempt{Stage: StageProvider, Issue: "translator_failed"})
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		digest := sha(script)
+		if len(script) > maxScriptBytes || !utf8.ValidString(script) {
+			r.Attempts = append(r.Attempts, Attempt{ScriptSHA: digest, Stage: StagePolicy, Issue: "script_size_or_encoding"})
+			r.Stop = "script_size_or_encoding"
+			break
+		}
+		if seen[digest] {
+			r.Attempts = append(r.Attempts, Attempt{Script: script, ScriptSHA: digest, Stage: StagePolicy, Issue: "repeated_script"})
+			r.Stop = "repeated_script"
+			break
+		}
+		seen[digest] = true
+
+		attempt, err := steps.evaluate(script)
+		r.Attempts = append(r.Attempts, attempt)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var verified bool
+		verified, feedback = steps.decide(attempt)
+		if verified {
+			r.Stop = "suite_matched"
+			break
+		}
+		if feedback == nil {
+			r.Stop = "no_correctable_evidence"
+			break
 		}
 	}
 	return nil

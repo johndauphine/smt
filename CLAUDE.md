@@ -10,6 +10,14 @@ the [feature matrix](docs/experimental-ai-feature-matrix.md), and the
 Resume implementation from the relevant topic branch and its verified
 checkpoint. The scratch-only policy below governs implementation.
 
+For AI migration acceptance, SMT must run unattended after configuration
+and lab provisioning. Keep retries, feedback and candidate selection inside
+SMT. Report first-attempt passes, automatic recoveries and failures separately.
+Preserve failed attempts. Outside guidance, edited SQL, hand-picked responses
+or retried individual directions count as assisted diagnostics. Use a fresh
+[full CRM run](docs/live-acceptance.md#full-15-table-crm-acceptance) to
+establish autonomous results.
+
 ## Branch and commit workflow
 
 Follow the repository's [agent guide](AGENTS.md). Commit reviewed changes that

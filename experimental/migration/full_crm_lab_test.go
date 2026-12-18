@@ -71,44 +71,60 @@ func crmDBError(err error) string {
 	return "unknown or transport error"
 }
 
-func (l crmLab) capture(t *testing.T, target bool, observe func(*nativeScratchSession, crmCapture)) crmCapture {
-	t.Helper()
-	ctx := t.Context()
-	f, pair := acceptanceFactory(t, l.options)
+// Only this bounded error type can trigger a translation retry. An uncertain
+// execution, attestation failure or failed cleanup never reaches a model.
+type crmFinding struct {
+	stage         Stage
+	issue, detail string
+}
+
+func (f *crmFinding) Error() string { return f.issue + ": " + f.detail }
+
+func (l crmLab) capture(ctx context.Context, target bool, observe func(*nativeScratchSession, crmCapture) error) (out crmCapture, err error) {
+	f, err := NewNativeScratch(l.options)
+	if err != nil {
+		return out, err
+	}
+	pair, err := f.Attest(ctx)
+	if err != nil {
+		return out, err
+	}
 	if !f.checkAttestedPair(pair) {
-		t.Fatal("lab pair attestation failed")
+		return out, fmt.Errorf("lab pair attestation failed")
 	}
 	slot, script, program := f.runner.source, l.plan.source, l.plan.spec.source
 	if target {
 		slot, script, program = f.runner.target, l.plan.script, l.plan.program
 		checked, err := parseFullCRM(l.cell.Target, script, l.plan.spec)
 		if err != nil || jsonDigest(checked.spans) != jsonDigest(program.spans) {
-			t.Fatal("candidate policy changed")
+			return out, fmt.Errorf("candidate policy changed")
 		}
 		program = checked
-	} else if script != fullCRMFixture(t, l.cell.Source) {
-		t.Fatal("source pin changed")
+	} else if sha(script) != crmFixturePins[l.cell.Source] {
+		return out, fmt.Errorf("source pin changed")
 	}
 	s, err := f.runner.lease(ctx, slot)
 	if err != nil {
-		t.Fatal(err)
+		return out, err
 	}
 	defer func() {
-		if err := s.Close(ctx); err != nil {
-			t.Fatal(err)
+		if closeErr := s.Close(ctx); closeErr != nil {
+			// Cleanup failure takes precedence even over a correctable rejection.
+			err = fmt.Errorf("unconfirmed CRM cleanup: %w", closeErr)
 		}
 	}()
 	s.program = program
 	if err := crmSessions(ctx, s); err != nil {
-		t.Fatal(err)
+		return out, err
 	}
 	for i, span := range program.spans {
 		table := program.createAt[i]
 		if err := s.executeDDL(ctx, script[span.Start:span.End]); err != nil {
 			if ctx.Err() != nil || schemaRejectionCode(slot.trust.Resource.Engine, err) == "" {
 				s.uncertain = true
+				return out, fmt.Errorf("unconfirmed statement %d at %d (%s)", i+1, span.Start, crmDBError(err))
 			}
-			t.Fatalf("target=%t statement %d at %d failed (%s)", target, i+1, span.Start, crmDBError(err))
+			return out, &crmFinding{StageBuild, "statement_rejected", fmt.Sprintf("statement %d at offset %d failed (%s)", i+1, span.Start, crmDBError(err))}
 		}
 		if table == "" {
 			// The index lifetime is tied to its table.
@@ -117,32 +133,32 @@ func (l crmLab) capture(t *testing.T, target bool, observe func(*nativeScratchSe
 		id, err := s.tableIdentity(ctx, table)
 		if err != nil {
 			s.uncertain = true
-			t.Fatal(err)
+			return out, err
 		}
 		s.created[table] = id
 	}
 	readCtx, cancel := s.operationContext(ctx)
 	defer cancel()
-	capture, err := crmInspect(readCtx, s, l.plan.spec)
+	out, err = crmInspect(readCtx, s, l.plan.spec)
 	if err != nil {
-		t.Fatal(err)
+		return out, err
 	}
-	if !target && l.cell.Source == "mysql" && len(capture.AutoUpdates) != 5 {
-		t.Fatal("source auto-update metadata missing")
+	if !target && l.cell.Source == "mysql" && len(out.AutoUpdates) != 5 {
+		return out, fmt.Errorf("source auto-update metadata missing")
 	}
-	if observe != nil {
-		if !s.holdsLock(readCtx) {
-			t.Fatal("lease lost before writes")
-		}
-		if _, err := verifyScratchIdentity(readCtx, s.writer.Conn, slot.trust, false, true, s.denied); err != nil {
-			t.Fatal(err)
-		}
-		if err := verifyScratchPrivileges(readCtx, s.writer.Conn, slot.trust, false); err != nil {
-			t.Fatal(err)
-		}
-		observe(s, capture)
+	if observe == nil {
+		return out, nil
 	}
-	return capture
+	if !s.holdsLock(readCtx) {
+		return out, fmt.Errorf("lease lost before writes")
+	}
+	if _, err := verifyScratchIdentity(readCtx, s.writer.Conn, slot.trust, false, true, s.denied); err != nil {
+		return out, err
+	}
+	if err := verifyScratchPrivileges(readCtx, s.writer.Conn, slot.trust, false); err != nil {
+		return out, err
+	}
+	return out, observe(s, out)
 }
 
 // Verify both connections before creating tables. In particular the
@@ -267,7 +283,10 @@ func TestFullCRMBuild(t *testing.T) {
 	crmRun(t, func(t *testing.T, l crmLab, path string) {
 		var src crmCapture
 		for _, target := range []bool{false, true} {
-			c := l.capture(t, target, nil)
+			c, err := l.capture(t.Context(), target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			digest := fullSave(t, fmt.Sprintf("%s_%t.json", path, target), c)
 			t.Logf("target=%t %s %s columns=%d PK=%d FK=%d checks=%d generated=%d identities=%d digest=%s", target, c.Engine, c.Version, c.Columns, c.PrimaryKeys, c.ForeignKeys, c.Checks, c.Generated, c.Identities, digest)
 			if !target {
