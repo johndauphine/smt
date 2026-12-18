@@ -16,6 +16,7 @@ import (
 type crmScripted struct {
 	requests []ModelRequest
 	replies  []string
+	role     Role
 }
 
 func (m *crmScripted) Generate(_ context.Context, r ModelRequest) (ModelResponse, error) {
@@ -25,7 +26,7 @@ func (m *crmScripted) Generate(_ context.Context, r ModelRequest) (ModelResponse
 	}
 	content := m.replies[0]
 	m.replies = m.replies[1:]
-	return ModelResponse{Call: ModelCall{Model: "fixture", ReportedModel: "fixture", Finish: "completed"}, Content: content, ColumnLists: r.Role == TestAuthor}, nil
+	return ModelResponse{Call: ModelCall{Role: m.role, Model: "fixture", ReportedModel: "fixture", Finish: "completed"}, Content: content, ColumnLists: r.Role == TestAuthor}, nil
 }
 
 // These parser probes and observations never reach a real database.
@@ -47,6 +48,34 @@ func crmScriptedPair(t *testing.T) (*crmAuto, *crmScripted, string) {
 	return a, m, script
 }
 
+// Build a protocol-valid proposal against a minimal scripted catalog. The
+// placeholder values exercise binding and freezing without executing writes.
+func crmScriptedProposal(spec crmSpec) (string, crmCapture) {
+	var cases []string
+	var catalog crmCapture
+	for _, table := range spec.tables {
+		keys := crmPK(table.name)
+		var selector []string
+		for _, key := range keys {
+			selector = append(selector, fmt.Sprintf(`{"column":%q,"value":1}`, key))
+		}
+		for _, col := range table.columns {
+			if slices.Contains(keys, col) {
+				continue
+			}
+			catalog.Tables = append(catalog.Tables, Table{Name: table.name, ColumnFacts: []ColumnFact{{Name: col}}})
+			cases = append(cases, fmt.Sprintf(`{"id":%q,"steps":[
+				{"op":"insert","table":%[2]q,"values":[{"column":%[3]q,"value":1}]},
+				{"op":"update","table":%[2]q,"values":[{"column":%[3]q,"value":2}],"where":[%[4]s]},
+				{"op":"update","table":%[2]q,"values":[{"column":%[3]q,"value":null}],"where":[%[4]s]},
+				{"op":"delete","table":%[2]q,"where":[%[4]s]}]}`,
+				strings.ToLower(table.name), table.name, col, strings.Join(selector, ",")))
+			break
+		}
+	}
+	return `{"cases":[` + strings.Join(cases, ",") + `]}`, catalog
+}
+
 func crmFakeRun() crmRunEvidence {
 	steps := make([]crmStep, crmActionCount)
 	for i := range steps {
@@ -57,6 +86,17 @@ func crmFakeRun() crmRunEvidence {
 
 func TestFullCRMAutomaticCorrection(t *testing.T) {
 	a, m, sql := crmScriptedPair(t)
+	proposal, catalog := crmScriptedProposal(a.lab.plan.spec)
+	if err := a.record("catalog", catalog); err != nil {
+		t.Fatal(err)
+	}
+	m.replies = []string{"malformed", proposal}
+	if err := a.freeze(t.Context(), catalog); err != nil || len(m.requests) != 2 ||
+		m.requests[1].TestFeedback == nil || a.result.Suite != a.result.AuthorCalls[1] {
+		t.Fatal("author repair failed", err)
+	}
+	pins := map[string]crmPin{a.result.Direction: a.result.Suite}
+	m.requests = nil
 	rejected := strings.Replace(sql, "id INT", "id INT COLLATE unsupported", 1)
 	m.replies = []string{rejected, sql, sql + " ", sql + "  ", sql + "   "}
 	reads := 0
@@ -80,7 +120,7 @@ func TestFullCRMAutomaticCorrection(t *testing.T) {
 		}
 		return crmFakeRun(), nil
 	}
-	if err := a.qualify(t.Context(), crmCapture{}); err != nil {
+	if err := a.qualify(t.Context(), catalog); err != nil {
 		t.Fatal(err)
 	}
 	if a.result.Stop != "suite_matched" || len(m.requests) != 5 || reads != 6 || m.requests[0].Correction != nil {
@@ -105,23 +145,29 @@ func TestFullCRMAutomaticCorrection(t *testing.T) {
 	if !strings.Contains(m.requests[1].Correction.Detail, "Latin1_General_100_BIN2") || !strings.Contains(m.requests[3].Correction.Detail, "null-propagating") || !strings.Contains(m.requests[4].Correction.Detail, "companies.name") {
 		t.Fatal("missing actionable diagnostic")
 	}
-	r, _ := crmSummary("fixture", "", []*crmAuto{a})
+	r, _ := crmSummary("fixture", "", pins, []*crmAuto{a})
 	if r.Passed != 1 || r.FirstPass != 0 || r.Matched != crmActionCount {
 		t.Fatal("wrong score")
 	}
-	if err := a.verifyEvidence(); err != nil {
-		t.Fatal(err)
+	if r, _ := crmSummary("fixture", "", nil, []*crmAuto{a}); r.Passed != 0 {
+		t.Fatal("accepted a suite missing from the frozen manifest")
 	}
+	replay := a.result.Evidence["target-05-repeat"]
+	delete(a.result.Evidence, "target-05-repeat")
+	if r, _ := crmSummary("fixture", "", pins, []*crmAuto{a}); r.Passed != 0 {
+		t.Fatal("accepted a missing replay")
+	}
+	a.result.Evidence["target-05-repeat"] = replay
 	if err := os.WriteFile(a.result.Attempts[0].Pin.Path, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if a.verifyEvidence() == nil {
+	if r, selected := crmSummary("fixture", "", pins, []*crmAuto{a}); r.Passed != 0 || len(selected) != 0 || len(r.Directions) != 1 {
 		t.Fatal("tampered failed attempt accepted")
 	}
 }
 
 func TestFullCRMAutomaticStops(t *testing.T) {
-	for _, reason := range []string{"repeated_script", "budget_exhausted", "provider", "source", "cleanup", "replay", "incomplete", "cancelled"} {
+	for _, reason := range []string{"repeated_script", "budget_exhausted", "provider", "source", "cleanup", "replay", "replay_cleanup", "incomplete", "cancelled", "cancelled_replay"} {
 		t.Run(reason, func(t *testing.T) {
 			a, m, sql := crmScriptedPair(t)
 			for i := range crmTranslationLimit {
@@ -149,6 +195,14 @@ func TestFullCRMAutomaticStops(t *testing.T) {
 					return crmRunEvidence{}, errors.New("unconfirmed cleanup")
 				case "cancelled":
 					cancel()
+				case "cancelled_replay", "replay_cleanup":
+					if reads == 2 {
+						if reason == "replay_cleanup" {
+							return crmRunEvidence{}, errors.New("unconfirmed cleanup")
+						}
+						cancel()
+					}
+					return crmFakeRun(), nil
 				case "incomplete":
 					return crmRunEvidence{}, nil
 				case "replay":
@@ -169,6 +223,14 @@ func TestFullCRMAutomaticStops(t *testing.T) {
 				if err != nil || count != 2 || reads != 1 || a.result.Stop != reason {
 					t.Fatal(reason, err, reads)
 				}
+			case "replay_cleanup":
+				if err == nil || !strings.Contains(err.Error(), "unconfirmed cleanup") || count != 1 {
+					t.Fatal("lost replay cleanup failure", err, count)
+				}
+			case "cancelled_replay":
+				if !errors.Is(err, context.Canceled) || count != 1 || a.result.Stop == "suite_matched" {
+					t.Fatal("cancelled replay accepted", err, a.result.Stop)
+				}
 			case "source":
 				if err == nil || count != 0 {
 					t.Fatal("source failure reached translator")
@@ -178,7 +240,7 @@ func TestFullCRMAutomaticStops(t *testing.T) {
 					t.Fatal("retried terminal failure", reason, err, count)
 				}
 			}
-			r, chosen := crmSummary("fixture", "", []*crmAuto{a})
+			r, chosen := crmSummary("fixture", "", nil, []*crmAuto{a})
 			if r.Passed != 0 || len(chosen) > 0 {
 				t.Fatal("false autonomous pass")
 			}
@@ -204,31 +266,89 @@ func TestFullCRMAutomaticAuthor(t *testing.T) {
 
 func TestFullCRMAutomaticPhases(t *testing.T) {
 	var pairs []*crmAuto
+	// Use the same offline fixture in each scheduling slot.
 	for _, c := range QualificationMatrix() {
-		pairs = append(pairs, &crmAuto{lab: crmLab{cell: c}, result: crmDirection{Direction: c.Source + "_to_" + c.Target}})
+		a, m, sql := crmScriptedPair(t)
+		a.result.Direction = c.Source + "_to_" + c.Target
+		proposal, catalog := crmScriptedProposal(a.lab.plan.spec)
+		if err := a.record("catalog", catalog); err != nil {
+			t.Fatal(err)
+		}
+		m.replies = []string{proposal, sql}
+		a.observe = func(context.Context, crmLab, bool, *crmCapture) (crmRunEvidence, error) {
+			return crmFakeRun(), nil
+		}
+		pairs = append(pairs, a)
 	}
 	runCRMPhase(pairs, func(a *crmAuto) error {
 		if a == pairs[0] {
 			return fmt.Errorf("invalid proposal")
 		}
-		a.result.Suite.Digest = "frozen"
-		return nil
+		_, catalog := crmScriptedProposal(a.lab.plan.spec)
+		return a.freeze(t.Context(), catalog)
 	})
+	pins := make(map[string]crmPin)
+	for _, p := range pairs[1:] {
+		pins[p.result.Direction] = p.result.Suite
+	}
 	runCRMPhase(pairs, func(a *crmAuto) error {
 		if a == pairs[0] {
 			t.Error("failed author retried")
 		}
 		for _, p := range pairs[1:] {
-			if p.result.Suite.Digest != "frozen" {
+			if p.result.Suite.Digest == "" {
 				t.Error("translator started before freeze barrier")
 			}
 		}
-		a.result.Attempts = []crmTrial{{Stage: StageBehavior, Matched: crmActionCount}}
-		a.result.Stop = "suite_matched"
-		return nil
+		_, catalog := crmScriptedProposal(a.lab.plan.spec)
+		return a.qualify(t.Context(), catalog)
 	})
-	r, selected := crmSummary("fixture", "", pairs)
-	if len(r.Directions) != 9 || r.Passed != 8 || len(selected) != 8 || r.Matched != 480 {
+	r, selected := crmSummary("fixture", "", pins, pairs)
+	if len(r.Directions) != 9 || r.Passed != 8 || r.FirstPass != 8 || len(selected) != 8 || r.Matched != 480 {
 		t.Fatal("omitted partial direction or false matrix pass")
+	}
+}
+
+func TestFullCRMAutomaticCancelledTranslation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	steps := translationSteps{
+		generate: func(*Correction) (string, error) {
+			cancel()
+			return "cancelled", nil
+		},
+		evaluate: func(string) (Attempt, error) {
+			t.Fatal("started evaluation after cancellation")
+			return Attempt{}, nil
+		},
+	}
+	if err := steps.run(ctx, 1, &Report{}); !errors.Is(err, context.Canceled) {
+		t.Fatal("lost cancellation", err)
+	}
+}
+
+func TestFullCRMAutomaticSharedJournal(t *testing.T) {
+	one := acceptanceScratchPair{JournalDir: "/lab/a"}
+	one.Options.Inventory.Source.Resource.Database = "shared"
+	one.Options.Inventory.Target.Resource.Database = "target"
+	two := acceptanceScratchPair{JournalDir: "/lab/b"}
+	two.Options.Inventory.Source.Resource.Database = "source"
+	two.Options.Inventory.Target.Resource = one.Options.Inventory.Source.Resource
+	if consistentLeaseJournals([]acceptanceScratchPair{one, two}) {
+		t.Fatal("reused slot could bypass its quarantine")
+	}
+	two.JournalDir = "/lab/a/"
+	if !consistentLeaseJournals([]acceptanceScratchPair{one, two}) {
+		t.Fatal("reused slot refused with the same journal")
+	}
+}
+
+func TestFullCRMAutomaticRoleMismatch(t *testing.T) {
+	a, m, _ := crmScriptedPair(t)
+	m.role = Translator
+	proposal, catalog := crmScriptedProposal(a.lab.plan.spec)
+	m.replies = []string{proposal}
+	if a.freeze(t.Context(), catalog) == nil || a.result.Suite.Digest != "" || len(m.requests) != 1 {
+		t.Fatal("conflicting response role accepted or retried")
 	}
 }

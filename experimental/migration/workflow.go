@@ -287,6 +287,9 @@ func (steps translationSteps) run(ctx context.Context, budget int, r *Report) er
 			r.Attempts = append(r.Attempts, Attempt{Stage: StageProvider, Issue: "translator_failed"})
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		digest := sha(script)
 		if len(script) > maxScriptBytes || !utf8.ValidString(script) {
 			r.Attempts = append(r.Attempts, Attempt{ScriptSHA: digest, Stage: StagePolicy, Issue: "script_size_or_encoding"})
@@ -303,6 +306,9 @@ func (steps translationSteps) run(ctx context.Context, budget int, r *Report) er
 		attempt, err := steps.evaluate(script)
 		r.Attempts = append(r.Attempts, attempt)
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var verified bool

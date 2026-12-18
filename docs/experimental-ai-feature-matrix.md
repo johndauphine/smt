@@ -73,19 +73,26 @@ for a new autonomous verdict.
 
 ### Unattended qualification
 
-On 18 December 2026 UTC a single unattended run used OpenAI
-`gpt-6.3-astra` for both roles. SMT froze all nine test suites before
-translation. Eight directions passed on the first script. For PostgreSQL
-to SQL Server, the grammar refused the first two scripts. SMT issued both
-correction requests and the third script passed. No operator selected
-responses or supplied feedback.
+On 18 December 2026 UTC two independent runs used OpenAI
+`gpt-6.3-astra` for both roles. Each started with fresh databases.
+SMT accepted all nine first test proposals and froze the suites before
+translation. SMT supplied all feedback and selected the scripts.
 
-All nine directions matched 60 actions each, including a total of 135
-required-column rejections. The 36 source and target runs produced
-stable repeat observations. The run used PostgreSQL 16.13, SQL Server 16.0.4250.1
-and MySQL 8.0.46. These results cover one fresh run of the pinned
-fixtures and the scope limitations below. They do not predict a model’s
-success rate on other runs or schemas.
+| Run | First attempt | Automatic recovery | Failed | DDL calls |
+| --- | ---: | ---: | ---: | ---: |
+| Initial implementation | 8 | 1 | 0 | 11 |
+| After review fixes | 8 | 1 | 0 | 12 |
+
+PostgreSQL to SQL Server needed corrections in both runs. The grammar
+rejected the first two scripts each time. The third script passed in the
+initial run. In the second run, SMT detected a text type or width mismatch
+on `type_smoke.s_inline_max` in the third script. The fourth passed.
+
+Each run matched 540 actions across the nine directions, including 135
+required-column rejections. All 36 source and target observations per run
+were stable on repeat. The labs used PostgreSQL 16.13, SQL Server 16.0.4250.1
+and MySQL 8.0.46. These results apply to the pinned fixtures and the scope
+below. They do not predict success rates for other schemas or runs.
 
 ### Historical assisted qualification
 

@@ -262,7 +262,9 @@ make test-ai-crm
 
 The command runs the entire matrix once, with up to three concurrent
 model requests. It serializes database sessions across directions so a
-manifest may reuse slots. All pairs undergo attestation and source catalog
+manifest may reuse slots. Every occurrence of the same scratch database
+must use the same lease journal directory to preserve quarantine across
+directions. All pairs undergo attestation and source catalog
 inspection before disclosure. Each independent author gets at most three
 calls, including any repairs prompted by protocol or source schema findings.
 The author sees no candidate, database observations or translation feedback.
@@ -285,6 +287,7 @@ during replay. The maximum request count is 72 across nine directions.
 **Interpreting the result**
 
 - The process exits successfully only when all nine directions pass.
+  A skipped test, a reused output directory or missing evidence fails the gate.
   `matrix.json` records every direction, attempt, response digest, applied
   feedback and stop reason. `FirstPass` requires one call per role. `Passed`
   includes automatic repairs. Review failed directions even if others pass.

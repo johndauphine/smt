@@ -72,8 +72,13 @@ test-crm-acceptance:
 # Opt in with a new private output path, a synthetic scratch manifest and
 # the explicit OpenAI acceptance settings. No fixture loader or deployment.
 test-ai-crm:
-	@test -n "$$SMT_AI_FULL_CRM_AUTONOMOUS" || { echo "Set SMT_AI_FULL_CRM_AUTONOMOUS to a new absolute directory"; exit 1; }
+	@out="$$SMT_AI_FULL_CRM_AUTONOMOUS"; test -n "$$out" && test ! -e "$$out" && test ! -L "$$out" || \
+		{ echo "Set SMT_AI_FULL_CRM_AUTONOMOUS to a new absolute directory"; exit 1; }
 	GOWORK=off $(GOTEST) -tags smt_scratch_integration -count=1 -timeout=90m -v -run '^TestAutonomousFullCRM$$' ./experimental/migration
+	@for result in frozen input matrix; do \
+		test -s "$$SMT_AI_FULL_CRM_AUTONOMOUS/$$result.json" || \
+			{ echo "Missing $$result.json. The autonomous CRM gate did not complete."; exit 1; }; \
+	done
 
 test-crm-fixtures-load:
 	docker cp testdata/crm/crm_mssql.sql mssql-test:/tmp/

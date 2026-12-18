@@ -60,14 +60,19 @@ func (a *crmAuto) ask(ctx context.Context, req ModelRequest, n int) (string, crm
 		return "", crmPin{}, err
 	}
 	resp, err := a.model.Generate(ctx, req)
-	resp.Call.Role = req.Role
+	if resp.Call.Role == "" {
+		resp.Call.Role = req.Role
+	}
 	path := filepath.Join(a.dir, fmt.Sprintf("%s-%02d.json", req.Role, n))
 	digest, saveErr := saveCRM(path, fullResponse{a.lab.cell.Source, a.lab.cell.Target, sha(req.SourceDescription), a.name, req.Role, resp})
 	if saveErr != nil {
 		return "", crmPin{}, saveErr
 	}
 	pin := crmPin{path, digest}
-	if err != nil || resp.Call.Failure != "" || resp.Call.Finish != "completed" || resp.Call.Model != a.name || !confirmedOpenAIModel(a.name, resp.Call.ReportedModel) || resp.ColumnLists != (req.Role == TestAuthor) {
+	if ctx.Err() != nil {
+		return "", pin, ctx.Err()
+	}
+	if err != nil || resp.Call.Role != req.Role || resp.Call.Failure != "" || resp.Call.Finish != "completed" || resp.Call.Model != a.name || !confirmedOpenAIModel(a.name, resp.Call.ReportedModel) || resp.ColumnLists != (req.Role == TestAuthor) {
 		return "", pin, fmt.Errorf("incomplete or unconfirmed %s response", req.Role)
 	}
 	return resp.Content, pin, nil
@@ -80,7 +85,7 @@ func reviewCRMProposal(content string, spec crmSpec, catalog crmCapture) ([]Case
 	if err != nil {
 		return nil, TestFeedback{Issue: "invalid_test_protocol"}
 	}
-	if crmValidateActions(spec, cases) != nil {
+	if crmValidateActions(spec, cases) != nil || len(catalog.Tables) != len(cases) {
 		return nil, TestFeedback{Issue: "require_four_ordered_actions_per_table_with_exact_columns_and_keys"}
 	}
 	for i, tbl := range catalog.Tables {
@@ -119,25 +124,48 @@ func (a *crmAuto) record(name string, value any) error {
 	return err
 }
 
-// On a valid catalog, execute twice on fresh leases. Unstable replay or
-// unconfirmed cleanup cannot be used to ask the model for another script.
-func (a *crmAuto) repeat(ctx context.Context, target bool, expected *crmCapture, label string) (crmRunEvidence, error) {
+func (a *crmAuto) observeOnce(ctx context.Context, target bool, expected *crmCapture, label string) (crmRunEvidence, error) {
+	if err := ctx.Err(); err != nil {
+		return crmRunEvidence{}, err
+	}
 	run, err := a.observe(ctx, a.lab, target, expected)
 	if saveErr := a.record(label, run); saveErr != nil {
+		if err != nil {
+			// A missing record makes even a correctable finding terminal.
+			return run, fmt.Errorf("%v (saving evidence: %w)", err, saveErr)
+		}
 		return run, saveErr
 	}
 	if err != nil {
 		return run, err
 	}
+	if err := ctx.Err(); err != nil {
+		return run, err
+	}
 	if len(run.Steps) != crmActionCount {
 		return run, fmt.Errorf("incomplete observations")
 	}
-	again, err := a.observe(ctx, a.lab, target, &run.Capture)
-	if saveErr := a.record(label+"-repeat", again); saveErr != nil {
-		return run, saveErr
+	return run, nil
+}
+
+// On a valid catalog, execute twice on fresh leases. Unstable replay or
+// unconfirmed cleanup cannot be used to ask the model for another script.
+func (a *crmAuto) repeat(ctx context.Context, target bool, expected *crmCapture, label string) (crmRunEvidence, error) {
+	run, err := a.observeOnce(ctx, target, expected, label)
+	if err != nil {
+		return run, err
 	}
-	if err != nil || jsonDigest(run.Steps) != jsonDigest(again.Steps) {
-		return run, fmt.Errorf("unstable or failed replay")
+	again, err := a.observeOnce(ctx, target, &run.Capture, label+"-repeat")
+	if err != nil {
+		// A finding seen only on repeat is unstable, never retryable.
+		var finding *crmFinding
+		if errors.As(err, &finding) {
+			return run, fmt.Errorf("unstable replay: %v", err)
+		}
+		return run, fmt.Errorf("failed replay: %w", err)
+	}
+	if jsonDigest(run.Steps) != jsonDigest(again.Steps) {
+		return run, fmt.Errorf("unstable replay")
 	}
 	return run, nil
 }
@@ -266,7 +294,21 @@ func verifyCRMPin(p crmPin) error {
 	return nil
 }
 
-func (a *crmAuto) verifyEvidence() error {
+func (a *crmAuto) verifyEvidence(frozen crmPin) error {
+	r := a.result
+	if r.Stop == "suite_matched" {
+		if len(r.AuthorCalls) == 0 || len(r.AuthorCalls) > crmAuthorLimit ||
+			r.Suite != frozen || r.Suite != r.AuthorCalls[len(r.AuthorCalls)-1] ||
+			len(r.Attempts) == 0 || len(r.Attempts) > crmTranslationLimit {
+			return fmt.Errorf("missing or inconsistent frozen selection")
+		}
+		final := fmt.Sprintf("target-%02d", len(r.Attempts))
+		for _, key := range []string{"catalog", "source", "source-repeat", final, final + "-repeat"} {
+			if r.Evidence[key] == "" {
+				return fmt.Errorf("missing %s evidence", key)
+			}
+		}
+	}
 	for _, p := range a.result.AuthorCalls {
 		if err := verifyCRMPin(p); err != nil {
 			return err
@@ -285,11 +327,18 @@ func (a *crmAuto) verifyEvidence() error {
 	return nil
 }
 
-func crmSummary(model, frozen string, pairs []*crmAuto) (crmMatrix, map[string]crmInput) {
+func crmSummary(model, frozen string, pins map[string]crmPin, pairs []*crmAuto) (crmMatrix, map[string]crmInput) {
 	summary := crmMatrix{Model: model, FrozenSHA256: frozen}
 	selected := map[string]crmInput{}
 	for _, p := range pairs {
 		r := p.result
+		if err := p.verifyEvidence(pins[r.Direction]); err != nil {
+			if r.Stop == "suite_matched" {
+				r.Stop = "failed: " + err.Error()
+			} else {
+				r.Stop += " (evidence: " + err.Error() + ")"
+			}
+		}
 		if r.Stop == "suite_matched" && len(r.Attempts) > 0 {
 			trial := r.Attempts[len(r.Attempts)-1]
 			if trial.Matched == crmActionCount && trial.Stage == StageBehavior && trial.Issue == "" {
@@ -381,7 +430,8 @@ func TestAutonomousFullCRM(t *testing.T) {
 	for _, p := range pairs {
 		if p.result.Stop == "" {
 			if err := verifyCRMPin(p.result.Suite); err != nil {
-				t.Fatal(err)
+				p.result.Stop = "failed: " + err.Error()
+				continue
 			}
 			pins[p.result.Direction] = p.result.Suite
 		}
@@ -393,15 +443,10 @@ func TestAutonomousFullCRM(t *testing.T) {
 		t.Logf("%s DDL calls=%d stop=%s", p.result.Direction, len(p.result.Attempts), p.result.Stop)
 		return err
 	})
-	summary, selected := crmSummary(name, frozen, pairs)
 	if err := verifyCRMPin(crmPin{filepath.Join(dir, "frozen.json"), frozen}); err != nil {
 		t.Fatal(err)
 	}
-	for _, pair := range pairs {
-		if err := pair.verifyEvidence(); err != nil {
-			t.Fatal(err)
-		}
-	}
+	summary, selected := crmSummary(name, frozen, pins, pairs)
 	if len(selected) == 9 {
 		summary.InputSHA256 = fullSave(t, filepath.Join(dir, "input.json"), selected)
 	}

@@ -167,6 +167,9 @@ func (l crmLab) scenario(ctx context.Context, target bool, expected *crmCapture)
 				}
 				stepCtx, cancel := s.operationContext(ctx)
 				step, err := crmAct(stepCtx, s, c, i, phase, l.plan.cases[i].Steps[phase])
+				if stepCtx.Err() != nil {
+					err = stepCtx.Err()
+				}
 				cancel()
 				run.Steps = append(run.Steps, step)
 				if err != nil {

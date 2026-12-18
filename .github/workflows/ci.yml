@@ -37,6 +37,15 @@ jobs:
           -run '^TestFullCRM(Automatic.*|Contract|Policy|Shape|Compare|DefaultKinds|Domains|CheckBindings|Rounding|Values)$'
           ./experimental/migration
 
+      - name: Verify a skipped CRM run cannot pass
+        run: |
+          export SMT_AI_FULL_CRM_AUTONOMOUS="$RUNNER_TEMP/skipped-crm"
+          if GOFLAGS=-skip=TestAutonomousFullCRM make test-ai-crm >"$RUNNER_TEMP/skipped-crm.log" 2>&1; then
+            echo "The CRM gate accepted a skipped run"
+            exit 1
+          fi
+          grep -F 'Missing frozen.json' "$RUNNER_TEMP/skipped-crm.log"
+
   race:
     name: Race Tests
     runs-on: ubuntu-latest
