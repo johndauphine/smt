@@ -16,6 +16,7 @@ type crmStep struct {
 	Table        string
 	Op           Operation
 	Phase        int
+	Probe        string `json:",omitempty"`
 	Affected     int64
 	Rejection    string
 	Code         string
@@ -23,11 +24,16 @@ type crmStep struct {
 	State        crmState
 }
 type crmRunEvidence struct {
-	Capture crmCapture
-	Steps   []crmStep
+	Capture     crmCapture
+	Steps       []crmStep
+	EmailChecks []crmStep `json:",omitempty"`
 }
 
-func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase int, action Action) (crmStep, error) {
+func (r crmRunEvidence) stable(other crmRunEvidence) bool {
+	return jsonDigest(r.Steps) == jsonDigest(other.Steps) && jsonDigest(r.EmailChecks) == jsonDigest(other.EmailChecks)
+}
+
+func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase int, action Action, check string) (crmStep, error) {
 	var step crmStep
 	table := c.Tables[i]
 	step.Table, step.Op, step.Phase = strings.ToLower(table.Name), action.Op, phase
@@ -38,21 +44,30 @@ func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase
 	if !s.holdsLock(ctx) {
 		return step, fmt.Errorf("lease lost before action")
 	}
+	var nativeDetail string
 	result, execErr := s.writer.ExecContext(ctx, stmt, args...)
 	if execErr != nil {
 		step.Code = crmDBError(execErr)
 		rejection, ok := classifyScratchError(c.Engine, execErr)
-		if ok && (phase != 2 || rejection.category != RejectNull) {
-			return step, &crmFinding{StageBehavior, "unexpected_rejection", fmt.Sprintf("table %s phase %d rejected (%s)", step.Table, phase+1, rejection.category)}
-		}
 		if !ok {
 			return step, fmt.Errorf("unexpected rejection %s", step.Code)
 		}
-		column := sortedKeys(action.Values)[0]
-		if !matchesNativeObject(table.Name, column, rejection, true) || c.Engine == "postgres" && rejection.detail != table.Name {
-			return step, fmt.Errorf("unattributed NOT NULL rejection %s", step.Code)
+		nativeDetail = rejection.detail
+		switch {
+		case check != "":
+			if !crmNamedCheck(c.Engine, table, check, rejection) {
+				return step, fmt.Errorf("unattributed CHECK rejection %s", step.Code)
+			}
+			step.Rejection = "check:" + check
+		case phase == 2 && rejection.category == RejectNull:
+			column := sortedKeys(action.Values)[0]
+			if !matchesNativeObject(table.Name, column, rejection, true) || c.Engine == "postgres" && rejection.detail != table.Name {
+				return step, fmt.Errorf("unattributed NOT NULL rejection %s", step.Code)
+			}
+			step.Rejection = "null:" + column
+		default:
+			return step, &crmFinding{StageBehavior, "unexpected_rejection", fmt.Sprintf("table %s phase %d rejected (%s)", step.Table, phase+1, rejection.category)}
 		}
-		step.Rejection = "null:" + column
 	} else {
 		step.Affected, err = result.RowsAffected()
 		if err != nil || step.Affected != 1 {
@@ -63,7 +78,7 @@ func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase
 		}
 	}
 	if c.Engine == "mysql" {
-		step.RoundingNote, err = crmDiagnostics(ctx, s, table, step)
+		step.RoundingNote, err = crmDiagnostics(ctx, s, table, step, nativeDetail)
 		if err != nil {
 			return step, err
 		}
@@ -78,7 +93,7 @@ func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase
 // MySQL emits a Note even for the native fixture's ordinary rounding of
 // a generated DECIMAL(15,2). Check its exact provenance and the stored
 // arithmetic. Never waive a Warning, a different field, or a second note.
-func crmDiagnostics(ctx context.Context, s *nativeScratchSession, table Table, step crmStep) (bool, error) {
+func crmDiagnostics(ctx context.Context, s *nativeScratchSession, table Table, step crmStep, nativeDetail string) (bool, error) {
 	rows, err := s.writer.QueryContext(ctx, "SHOW WARNINGS LIMIT 2")
 	if err != nil {
 		return false, fmt.Errorf("missing MySQL diagnostics")
@@ -91,8 +106,8 @@ func crmDiagnostics(ctx context.Context, s *nativeScratchSession, table Table, s
 		if rows.Scan(&level, &code, &message) != nil {
 			return false, fmt.Errorf("invalid MySQL diagnostics")
 		}
-		if level == "Error" && code == 1048 && step.Rejection != "" {
-			// Already attributed by the driver error, prior to this query.
+		if level == "Error" && step.Rejection != "" && step.Code == fmt.Sprintf("mysql %d", code) && message == nativeDetail {
+			// Only the exact error already attributed by the driver is expected.
 		} else if crmRoundingNote(table, step, level, code, message) {
 			rounding = true
 		} else {
@@ -166,7 +181,7 @@ func (l crmLab) scenario(ctx context.Context, target bool, expected *crmCapture)
 					i = 14 - k
 				}
 				stepCtx, cancel := s.operationContext(ctx)
-				step, err := crmAct(stepCtx, s, c, i, phase, l.plan.cases[i].Steps[phase])
+				step, err := crmAct(stepCtx, s, c, i, phase, l.plan.cases[i].Steps[phase], "")
 				if stepCtx.Err() != nil {
 					err = stepCtx.Err()
 				}
@@ -188,6 +203,11 @@ func (l crmLab) scenario(ctx context.Context, target bool, expected *crmCapture)
 				}
 				prior = step.State
 			}
+			if phase == 1 {
+				if err := l.checkEmails(ctx, s, &run, prior); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -197,6 +217,9 @@ func (l crmLab) scenario(ctx context.Context, target bool, expected *crmCapture)
 func (l crmLab) runScenario(t *testing.T, target bool, path string, expected *crmCapture) crmRunEvidence {
 	t.Helper()
 	run, err := l.scenario(t.Context(), target, expected)
+	if err == nil {
+		err = run.complete(l.cell.Source)
+	}
 	if err != nil {
 		digest := fullSave(t, path+".partial.json", run)
 		t.Fatalf("target=%t %v, partial=%s", target, err, digest)
@@ -290,17 +313,17 @@ func TestFullCRMBehavior(t *testing.T) {
 	crmRun(t, func(t *testing.T, l crmLab, path string) {
 		src := l.runScenario(t, false, path+"_source", nil)
 		again := l.runScenario(t, false, path+"_source_repeat", &src.Capture)
-		if jsonDigest(src.Steps) != jsonDigest(again.Steps) {
+		if !src.stable(again) {
 			t.Fatal("unstable source observations")
 		}
 		dst := l.runScenario(t, true, path+"_target", &src.Capture)
 		replay := l.runScenario(t, true, path+"_target_repeat", &dst.Capture)
-		if jsonDigest(dst.Steps) != jsonDigest(replay.Steps) {
+		if !dst.stable(replay) {
 			t.Fatal("target replay changed observations")
 		}
 		crmScope(t, src.Capture, dst.Capture)
 		matched, diffs := crmCompare(src.Steps, dst.Steps)
-		t.Logf("source and target replay stable, matched=%d/60 different=%v", matched, diffs)
+		t.Logf("source and target replay stable, matched=%d/60 different=%v email_checks=%d", matched, diffs, len(dst.EmailChecks))
 		if matched != 60 {
 			t.Error("full CRM behavior differed")
 		}

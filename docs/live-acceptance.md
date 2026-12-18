@@ -337,11 +337,25 @@ comparison or behavioral checks. It never patches a response. A direction stops
 on repeated scripts, unverified provider identity, uncertain execution,
 unconfirmed cleanup, unstable replay or exhaustion. For a successful
 direction the script passes the full grammar and catalog checks and matches
-all 60 actions, with stable repeats on both sides. No model calls occur
-during replay. The maximum request count is 72 across nine directions.
+all 60 generated actions and every applicable email check, with stable
+repeats on both sides. No model calls occur during replay. The maximum
+request count is 72 across nine directions.
+
+Only the PostgreSQL fixture defines `chk_emp_email` and `chk_cust_email`.
+For each of its three target engines, SMT also tries 12 invalid addresses
+on each of the two rows after the successful updates. Six contain an
+embedded space, tab, line feed, vertical tab, form feed or carriage return.
+The others exercise missing or repeated separators and empty address parts.
+The source and target must reject each bound update through the same named
+check and leave all 15 tables unchanged. A confirmed target acceptance
+triggers a translation retry with the field and failure category. The
+test suite stays frozen. An unverified source, ambiguous rejection or
+incomplete observation stops the direction.
 
 **Interpreting the result**
 
+- A complete matrix reports 540 generated actions in `Matched` and 72
+  additional controls in `EmailChecks`. Replays do not increase either count.
 - The process exits successfully only when all nine directions pass.
   A skipped test, a reused output directory or missing evidence fails the gate.
   `matrix.json` records every direction, attempt, response digest, applied
