@@ -125,7 +125,18 @@ func FreezeNames(catalog Catalog, profile EngineProfile, replacements []NameBind
 		} else {
 			physical = name
 			if caps.Engine != catalog.Engine {
-				physical = driver.NormalizeIdentifier(caps.Engine, name)
+				// MySQL's primary key always has a table-local name.
+				// On SQL Server and PostgreSQL its target name instead
+				// competes with other schema objects. Bind it before
+				// either the model or the compiler sees the mapping.
+				switch {
+				case objectKind == PrimaryObject && caps.Engine == "mysql":
+					physical = "PRIMARY"
+				case objectKind == PrimaryObject && catalog.Engine == "mysql":
+					physical = driver.NormalizeIdentifier(caps.Engine, "pk_"+table)
+				default:
+					physical = driver.NormalizeIdentifier(caps.Engine, name)
+				}
 			}
 		}
 		if !valid(physical) {

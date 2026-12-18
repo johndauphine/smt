@@ -26,7 +26,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit. Use a small set of complete cases covering direct writes on every table first, then targeted rejection cases that violate just one rule at the final step.`
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if req.Draft && deps.Scratch == nil {
@@ -73,7 +73,7 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
 		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
 		req.MaxTestRepairs < 0 || req.MaxTestRepairs > 2 ||
-		deps.Source == nil || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
+		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
 	if req.Preflight != nil {
@@ -87,7 +87,16 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 			b.ScratchLeaseDigests = scratchLeaseDigests(req.Preflight.SourceScratch, req.Preflight.TargetScratch)
 		}
 	}
-	if native, ok := deps.Scratch.(interface {
+	if req.SourceDDL != "" {
+		native, ok := deps.Scratch.(*NativeScratch)
+		if !ok || req.Draft || req.Preflight == nil || native.inventory.Source.Resource.Engine != req.SourceEngine {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "ddl_input_requires_native_source_rehearsal"})
+		}
+		if err := ValidateSourceDDL(req.SourceEngine, req.SourceDDL); err != nil {
+			return finish(ctx, nil, b, &RunError{StagePolicy, "source_ddl_refused"})
+		}
+		deps.Source = ddlCatalogReader{native.runner, req.SourceDDL}
+	} else if native, ok := deps.Scratch.(interface {
 		ProtectsSource(ResourceIdentity, string) bool
 	}); ok {
 		source, ok := deps.Source.(interface {
@@ -117,6 +126,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	r := &b.Report
 	catalog, err := deps.Source.ReadCatalog(ctx)
 	if err != nil {
+		// Preserve file failure codes even if cancellation coincides with
+		// unconfirmed cleanup. Never surface arbitrary adapter error text.
+		if failure, ok := err.(*RunError); ok && req.SourceDDL != "" {
+			return failure
+		}
 		return dependencyError(ctx, StagePreflight, "catalog_unavailable")
 	}
 	if !validCatalog(catalog, r.SourceEngine) {
@@ -198,6 +212,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if err != nil {
 		return err
 	}
+	for i, test := range b.Tests {
+		if connected(test.Case) && b.Source[i].Issue != "" {
+			return &RunError{StageReference, b.Source[i].Issue}
+		}
+	}
 	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
 	r.SourceCoverage = summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)
 	r.Counts = countCases(b.Tests, b.Source, nil, len(r.Excluded))
@@ -246,12 +265,18 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	latest, err := deps.Source.ReadCatalog(ctx)
-	if err != nil {
-		return dependencyError(ctx, StageReference, "catalog_recheck_failed")
-	}
-	if jsonDigest(latest) != jsonDigest(b.Catalog) {
-		return &RunError{StageReference, "source_catalog_changed"}
+	// A file is frozen at admission. Reinstalling it could generate
+	// different implicit constraint names (especially on SQL Server).
+	// Each reference run already checked a fresh copy against that first
+	// materialization. Only a live catalog can drift during translation.
+	if req.SourceDDL == "" {
+		latest, err := deps.Source.ReadCatalog(ctx)
+		if err != nil {
+			return dependencyError(ctx, StageReference, "catalog_recheck_failed")
+		}
+		if jsonDigest(latest) != jsonDigest(b.Catalog) {
+			return &RunError{StageReference, "source_catalog_changed"}
+		}
 	}
 	r.Outcome = attemptOutcome(*r)
 	if r.Holdout != nil {
@@ -362,7 +387,12 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 	r := ModelRequest{ProtocolVersion: modelProtocolVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
-		r.Instructions = fmt.Sprintf(testAuthorInstructions, maxCases, maxSteps, maxProposalBytes>>10)
+		if layout := connectedLayout(b.Catalog, b.Report.Required); len(layout) > 0 {
+			r.Instructions = connectedPrompt(layout)
+		} else {
+			r.Instructions = fmt.Sprintf(testAuthorInstructions, maxCases, maxSteps, maxProposalBytes>>10)
+			r.Instructions += " Use a small set of complete cases covering direct writes on every table first, then targeted rejection cases that violate just one rule at the final step."
+		}
 		r.RequiredActions = slices.Clone(b.Report.Required)
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += typedAuthorInstructions
@@ -376,7 +406,7 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 		case "postgres":
 			r.Instructions += " Double-quote identifiers. Use GENERATED ALWAYS or GENERATED BY DEFAULT AS IDENTITY, with explicit source-equivalent options."
 		case "mysql":
-			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. AUTO_INCREMENT and standalone indexes are outside this DDL subset."
+			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. Use only CREATE TABLE statements in parent-first order. Put every foreign key constraint and every secondary INDEX name (columns) inside its CREATE TABLE. No ALTER TABLE, standalone indexes, AUTO_INCREMENT, ENGINE or table options."
 		}
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text, binary and local timestamps use exactly these target declarations respectively: "

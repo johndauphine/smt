@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -66,11 +67,15 @@ func dataDirFlag() cli.Flag {
 }
 
 func readPrivateOperatorFile(filename string, limit int64) ([]byte, error) {
+	return readOperatorFile(filename, limit, true)
+}
+
+func readOperatorFile(filename string, limit int64, private bool) ([]byte, error) {
 	if filename == "" {
 		return nil, fmt.Errorf("an explicit private file path is required")
 	}
 	st, err := os.Lstat(filename)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > limit {
+	if err != nil || !st.Mode().IsRegular() || private && st.Mode().Perm()&0077 != 0 || st.Size() > limit {
 		return nil, fmt.Errorf("operator file must be private, regular, and within the size limit")
 	}
 	f, err := os.Open(filename)
@@ -226,6 +231,13 @@ func (t operatorLabs) checkCreate(cfg *config.Config, draft bool) error {
 		cfg.Source.Krb5Conf != "" || cfg.Source.Keytab != "" || cfg.Source.Realm != "" || cfg.Source.SPN != "" {
 		return fmt.Errorf("AI source metadata requires independently pinned TLS and password authentication")
 	}
+	if !draft && !t.Labs.Protects(source.Resource, source.Route.Address) {
+		return fmt.Errorf("administrator inventory omits the selected source server or address")
+	}
+	return t.checkDestination(cfg, draft)
+}
+
+func (t operatorLabs) checkDestination(cfg *config.Config, draft bool) error {
 	descriptor := config.TargetConfig{Type: cfg.Target.Type, Schema: cfg.Target.Schema}
 	if cfg.Target != descriptor {
 		return fmt.Errorf("AI migration target configuration permits only a dialect and schema descriptor")
@@ -235,9 +247,6 @@ func (t operatorLabs) checkCreate(cfg *config.Config, draft bool) error {
 	}
 	if err := t.checkScratch(); err != nil {
 		return err
-	}
-	if !t.Labs.Protects(source.Resource, source.Route.Address) {
-		return fmt.Errorf("administrator inventory omits the selected source server or address")
 	}
 	if t.SourceAlias != cfg.AIMigration.Scratch.Source || t.TargetAlias != cfg.AIMigration.Scratch.Target ||
 		t.Labs.Source.Resource.Engine != cfg.Source.Type || t.Labs.Target.Resource.Engine != cfg.Target.Type {
@@ -290,7 +299,21 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 	if err != nil {
 		return nil, err
 	}
-	if err := labs.checkCreate(cfg, s.Draft); err != nil {
+	fromFile := c.IsSet("source-ddl")
+	if fromFile {
+		if s.Draft {
+			return nil, fmt.Errorf("file input requires source scratch")
+		}
+		// A file needs no metadata credential. If metadata trust was supplied,
+		// it still declares a protected server and cannot be silently ignored.
+		if !reflect.ValueOf(labs.Metadata).IsZero() && (labs.Metadata.Check() != nil ||
+			!labs.Labs.Protects(labs.Metadata.Resource, labs.Metadata.Route.Address)) {
+			return nil, fmt.Errorf("file rehearsal must preserve the declared metadata server protection")
+		}
+		if err := labs.checkDestination(cfg, false); err != nil {
+			return nil, err
+		}
+	} else if err := labs.checkCreate(cfg, s.Draft); err != nil {
 		return nil, err
 	}
 	if s.Draft && !migration.SupportedTargetVersion(cfg.Target.Type, cfg.AIMigration.TargetVersion) {
@@ -363,14 +386,17 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 				}
 			}
 		}
-		password, err := resolveAIReference(cfg.Source.Password)
-		if err != nil {
-			return migration.Dependencies{}, err
-		}
-		source, err := edge.source(migration.NativeMetadataOptions{Trust: labs.Metadata, Password: password,
-			Include: cfg.Migration.IncludeTables, Exclude: cfg.Migration.ExcludeTables})
-		if err != nil {
-			return migration.Dependencies{}, err
+		var source migration.CatalogReader
+		if !fromFile {
+			password, err := resolveAIReference(cfg.Source.Password)
+			if err != nil {
+				return migration.Dependencies{}, err
+			}
+			source, err = edge.source(migration.NativeMetadataOptions{Trust: labs.Metadata, Password: password,
+				Include: cfg.Migration.IncludeTables, Exclude: cfg.Migration.ExcludeTables})
+			if err != nil {
+				return migration.Dependencies{}, err
+			}
 		}
 		model := func(role config.MigrationRole, route migration.ProviderRoute) (migration.Model, error) {
 			provider, _, err := namedMigrationProvider(directory, role.Provider)
@@ -460,7 +486,7 @@ func openAIOutput(c *cli.Context, cfg *config.Config, labs operatorLabs, dataDir
 
 func aiProtectedFiles(c *cli.Context, sourcePassword string, labs operatorLabs) []string {
 	configPath, _ := configPathOf(c)
-	protected := []string{configPath, c.String("lab-trust"), c.String("evidence-key"), c.String("verify-key"), secrets.GetSecretsPath()}
+	protected := []string{configPath, c.String("source-ddl"), c.String("lab-trust"), c.String("evidence-key"), c.String("verify-key"), secrets.GetSecretsPath()}
 	for _, ref := range []string{sourcePassword, labs.SourceCredentials.Builder, labs.SourceCredentials.Writer,
 		labs.TargetCredentials.Builder, labs.TargetCredentials.Writer} {
 		if file := aiFileRef.FindStringSubmatch(ref); len(file) == 2 {

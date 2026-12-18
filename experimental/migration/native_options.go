@@ -152,7 +152,13 @@ func (f *NativeScratch) Attest(ctx context.Context) (ScratchPair, error) {
 	}
 	return pair, err
 }
-func (f *NativeScratch) ProtectionDigest() string { return f.runner.protection }
+func (f *NativeScratch) ProtectionDigest() string {
+	if f == nil || f.runner == nil {
+		// Plan and Replay require a verified inventory digest before use.
+		return ""
+	}
+	return f.runner.protection
+}
 func (f *NativeScratch) Validate(ctx context.Context, r ValidationRequest) (bool, error) {
 	return f.runner.Validate(ctx, r)
 }

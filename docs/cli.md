@@ -221,6 +221,11 @@ credentials, or checkpoint writes. All remote roles require per-invocation
 fidelity, and lossy fallback. See the [operator guide](experimental-ai-migration.md)
 and [feature matrix](experimental-ai-feature-matrix.md).
 
+Use `smt create --source-ddl FILE` with a dialect-only `source.type` to
+rehearse an operator-supplied schema SQL file. It requires both scratch
+slots and rejects live connection details, table filters, `--source-schema`,
+drafts and deterministic mode. See [file input and accepted DDL](experimental-ai-migration.md#use-a-source-sql-file).
+
 Ordinary AI create saves exact verified SQL under its private run directory.
 Use `--out FILE` for an explicit export after successful verification.
 Drafts, differences and errors preserve an existing file. Set

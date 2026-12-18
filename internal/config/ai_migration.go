@@ -204,11 +204,25 @@ func (c AIMigration) Roles() (MigrationRole, MigrationRole) {
 // legacy global defaults, or password expansion. Only a later admitted
 // runner may construct clients.
 func RawAIConfig(data []byte) (*Config, error) {
+	return rawAIConfig(data, false)
+}
+
+// RawAIFileConfig permits only a dialect descriptor for a source file. A
+// live database, table filter or implicit dialect would make the input unclear.
+func RawAIFileConfig(data []byte) (*Config, error) {
+	return rawAIConfig(data, true)
+}
+
+func rawAIConfig(data []byte, sourceFile bool) (*Config, error) {
 	var cfg Config
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("invalid configuration for AI generation")
+	}
+	if sourceFile && (cfg.Source.Type == "" || cfg.Source != (SourceConfig{Type: cfg.Source.Type}) ||
+		len(cfg.Migration.IncludeTables)+len(cfg.Migration.ExcludeTables) != 0) {
+		return nil, fmt.Errorf("source DDL requires only source.type and no live source or table filters")
 	}
 	if cfg.Source.Type == "" {
 		cfg.Source.Type = "mssql"
@@ -218,7 +232,7 @@ func RawAIConfig(data []byte) (*Config, error) {
 	}
 	cfg.Source.Type = driver.Canonicalize(cfg.Source.Type)
 	cfg.Target.Type = driver.Canonicalize(cfg.Target.Type)
-	if cfg.Source.Host == "" || cfg.Source.Database == "" || !isValidDriverType(cfg.Source.Type) ||
+	if !sourceFile && (cfg.Source.Host == "" || cfg.Source.Database == "") || !isValidDriverType(cfg.Source.Type) ||
 		!isValidDriverType(cfg.Target.Type) || cfg.AIMigration == nil {
 		return nil, fmt.Errorf("AI generation requires a source and supported engine pair")
 	}

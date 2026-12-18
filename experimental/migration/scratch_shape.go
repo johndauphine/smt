@@ -190,6 +190,13 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 				}
 				object += "CHECK (" + strings.Join(parts, " AND ") + ")"
 			case IndexObject, UniqueIndexObject:
+				if c.Engine == "mysql" {
+					if obj.Kind != IndexObject {
+						return "", fmt.Errorf("unsupported MySQL unique index")
+					}
+					fields = append(fields, "INDEX "+quote("index", name, obj.Name)+" "+columns(name, obj.Columns, obj.Desc))
+					continue
+				}
 				unique := ""
 				if obj.Kind == UniqueIndexObject {
 					unique = "UNIQUE "

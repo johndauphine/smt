@@ -31,6 +31,9 @@ type Scope struct {
 }
 
 type Request struct {
+	// SourceDDL replaces a live catalog reader with a source-dialect script.
+	// Only an attested native rehearsal may materialize it in source scratch.
+	SourceDDL       string
 	RunID           string
 	SourceEngine    string
 	TargetEngine    string

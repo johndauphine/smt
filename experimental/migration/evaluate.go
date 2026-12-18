@@ -40,6 +40,8 @@ func referenceIssue(c Case, first, second []StepObservation, firstIssue, secondI
 		return "source_observations_disagree"
 	case first[len(first)-1].Step != len(c.Steps):
 		return "source_setup_rejected"
+	case connected(c):
+		return connectedReferenceIssue(c, first)
 	default:
 		return ""
 	}
@@ -195,7 +197,7 @@ func normalizeObservation(catalog Catalog, c Case, steps []StepObservation) ([]S
 				return result, "write_effect_unconfirmed"
 			}
 		case Rejected:
-			if i != len(steps)-1 || *step.Affected < 0 || !verifiedReason(catalog, step.Reason) {
+			if i != len(steps)-1 && !nullProbe(c, i) || *step.Affected < 0 || !verifiedReason(catalog, step.Reason) {
 				return result, "rejection_unconfirmed"
 			}
 		default:
@@ -348,7 +350,7 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 		if warningStep == 0 && (slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified)) {
 			warningStep = i + 1
 		}
-		if src.Kind == Rejected && warningStep == 0 {
+		if src.Kind == Rejected && i == len(source)-1 && warningStep == 0 {
 			return MatchedRejection, i + 1
 		}
 	}

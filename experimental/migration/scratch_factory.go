@@ -275,23 +275,9 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 	if err != nil {
 		return nil, Build{}, err
 	}
-	s.program, s.catalog, s.names, s.side = parsed, cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
-	for i, span := range parsed.spans {
-		if err := s.executeDDL(ctx, script[span.Start:span.End]); err != nil {
-			if code := schemaRejectionCode(req.Engine, err); ctx.Err() == nil && code != "" {
-				return s, Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d, byte %d, database rejection code %s", i+1, span.Start, code)}, nil
-			}
-			s.uncertain = true
-			return s, Build{}, fmt.Errorf("candidate DDL outcome could not be confirmed")
-		}
-		if table := parsed.createAt[i]; table != "" {
-			identity, err := s.tableIdentity(ctx, table)
-			if err != nil {
-				s.uncertain = true
-				return s, Build{}, err
-			}
-			s.created[table] = identity
-		}
+	s.catalog, s.names, s.side = cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
+	if build, err := s.installProgram(ctx, script, parsed); err != nil || build.Fidelity == BuildRejected {
+		return s, build, err
 	}
 	readCtx, cancel := s.operationContext(ctx)
 	defer cancel()
@@ -303,6 +289,30 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 	s.readbackCatalog = readback
 	build, err := compareScratchCatalog(req.SourceCatalog, readback, req.Names, req.Side == TargetSide && req.SourceCatalog.Engine != req.Engine)
 	return s, build, err
+}
+
+// installProgram executes only spans produced by a complete grammar pass.
+// Track each created table immediately so partial builds can be retired safely.
+func (s *nativeScratchSession) installProgram(ctx context.Context, script string, parsed parsedDDL) (Build, error) {
+	s.program = parsed
+	for i, span := range parsed.spans {
+		if err := s.executeDDL(ctx, script[span.Start:span.End]); err != nil {
+			if code := schemaRejectionCode(s.slot.trust.Resource.Engine, err); ctx.Err() == nil && code != "" {
+				return Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d, byte %d, database rejection code %s", i+1, span.Start, code)}, nil
+			}
+			s.uncertain = true
+			return Build{}, fmt.Errorf("candidate DDL outcome could not be confirmed")
+		}
+		if table := parsed.createAt[i]; table != "" {
+			identity, err := s.tableIdentity(ctx, table)
+			if err != nil {
+				s.uncertain = true
+				return Build{}, err
+			}
+			s.created[table] = identity
+		}
+	}
+	return Build{}, nil
 }
 
 func (s *nativeScratchSession) operationContext(ctx context.Context) (context.Context, context.CancelFunc) {

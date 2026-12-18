@@ -62,6 +62,50 @@ value, including hexadecimal digits for binary data. A pass covers the
 tested values and operations. It says nothing about maximum native capacities
 or general collation equivalence.
 
+## Ordinary CLI survey schema
+
+On 18 December 2026 UTC the built `smt create` executable ran unattended on
+a new [ocean survey schema](live-acceptance.md#ordinary-cli-survey-acceptance).
+SMT read live catalog metadata from three isolated source servers. It used
+OpenAI `gpt-6.3-astra` in separate calls for tests and translation, with
+independent source and target labs for each pair. No operator chose a
+candidate or retried a direction. All nine first test proposals and first
+translations passed. No model correction was needed in this run.
+
+| Source and target | PostgreSQL 16.13 | MySQL 8.0.46 | SQL Server 16.0.4250.1 |
+| --- | --- | --- | --- |
+| PostgreSQL 16.13 | First attempt | First attempt | First attempt |
+| MySQL 8.0.46 | First attempt | First attempt | First attempt |
+| SQL Server 16.0.4250.1 | First attempt | First attempt | First attempt |
+
+Each of the nine connected cases exercised all 15 tables. All 540 actions
+matched. These included 135 required-column rejections with identical
+logical reasons and unchanged state. The catalog checks covered 179 columns,
+24 foreign keys, 24 secondary indexes, 15 primary keys, 10 unique constraints
+and 13 checks per direction. Each exported script matched the selected
+candidate bytes. All nine separate digest-authenticated replays passed
+without model calls.
+
+Separate eight-table CLI tests used scripted model responses against real
+databases. Two early live-source passes stopped for all three SQL Server
+source pairs. The first exposed an overly broad metadata grant. The next
+exposed differing arithmetic session settings. Restricting the grant to
+the synthetic schema and aligning the metadata session with scratch fixed
+both. The subsequent full matrix passed. For file input, a fresh scripted
+matrix forced a bad key reference, a refused statement and a changed numeric
+default in each direction. All nine recovered within the configured budgets
+and replayed. The file grammar also has offline checks for all three survey
+scripts.
+
+These tests qualify the portable declarations above, including numeric
+defaults, composite keys, acyclic relationships, descending index columns
+and the tested write scope. SMT maps primary keys to MySQL's table-local
+`PRIMARY` name and derives a table-specific name in the other direction.
+Catalog equivalence and the tested writes do not establish identical
+collations, capacities, behavior under concurrent writes, or coverage of
+every constraint violation. The survey uses explicit IDs. The wider CRM
+types and dialect features below remain specific to that separate gate.
+
 ## Full CRM fixture
 
 **Release baseline.** The v1.5.0 rerun using Astra for both roles had
