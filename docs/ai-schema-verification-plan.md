@@ -18,6 +18,16 @@ The implementation follows the repository's reviewed scratch-only policy.
 
 ### What is settled
 
+**Acceptance requires autonomy.** Provision isolated labs and configure
+the model and budgets before launch. SMT must generate and freeze tests,
+validate whole scripts, diagnose failures, request replacements, choose
+the result and verify replay on its own. Assistance from a person or a
+second AI supervising the run disqualifies that result. Preserve it as
+diagnostic evidence and count the original direction as an autonomous
+failure. Keep scores for first responses and automatic recovery separate.
+The [full CRM gate](live-acceptance.md#full-15-table-crm-acceptance)
+implements this rule for the pinned 15-table schemas.
+
 - AI authors the entire candidate and every replacement. AI also generates the behavioral test plan. Neither a deterministic translation nor a list of known mistakes is supplied to either initial request. Existing mechanical checks remain independent safeguards.
 - The source engine supplies expected behavior. SMT validates, executes, scores and reports deterministically. No AI judges its own answers. No hand patches, test-specific conversion rules, modified application writes or input adapters.
 - One SMT executable with built-in drivers. Use a configured hosted provider or a local inference server such as LM Studio. No local database installation, helper executable, Python or Docker requirement for operators. Docker remains useful for development and CI.

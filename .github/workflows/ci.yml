@@ -31,6 +31,12 @@ jobs:
       - name: Run hermetic unit suite
         run: go test ./... -count=1
 
+      - name: Exercise autonomous CRM feedback and scoring offline
+        run: >-
+          go test -tags smt_scratch_integration -count=1
+          -run '^TestFullCRM(Automatic.*|Contract|Policy|Shape|Compare|DefaultKinds|Domains|CheckBindings|Rounding|Values)$'
+          ./experimental/migration
+
   race:
     name: Race Tests
     runs-on: ubuntu-latest

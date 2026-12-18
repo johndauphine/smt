@@ -64,6 +64,31 @@ or general collation equivalence.
 
 ## Full CRM fixture
 
+**Release baseline.** The v1.5.0 rerun using Astra for both roles had
+seven first-attempt passes. MySQL and PostgreSQL to SQL Server required
+outside guidance. The final 540 matching actions demonstrate the behavior
+of those selected scripts. Only seven directions succeeded unaided.
+Use the [unattended matrix](live-acceptance.md#full-15-table-crm-acceptance)
+for a new autonomous verdict.
+
+### Unattended qualification
+
+On 18 December 2026 UTC a single unattended run used OpenAI
+`gpt-6.3-astra` for both roles. SMT froze all nine test suites before
+translation. Eight directions passed on the first script. For PostgreSQL
+to SQL Server, the grammar refused the first two scripts. SMT issued both
+correction requests and the third script passed. No operator selected
+responses or supplied feedback.
+
+All nine directions matched 60 actions each, including a total of 135
+required-column rejections. The 36 source and target runs produced
+stable repeat observations. The run used PostgreSQL 16.13, SQL Server 16.0.4250.1
+and MySQL 8.0.46. These results cover one fresh run of the pinned
+fixtures and the scope limitations below. They do not predict a model’s
+success rate on other runs or schemas.
+
+### Historical assisted qualification
+
 On 17 December 2026 UTC the [full fixture gate](live-acceptance.md#full-15-table-crm-acceptance)
 exercised the 15 native tables in each of the nine directions on PostgreSQL
 16.13, SQL Server 16.0.4250.1 and MySQL 8.0.46. The native fixtures have

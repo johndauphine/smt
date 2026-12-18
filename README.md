@@ -103,6 +103,11 @@ the native numeric suite and a four-table CRM suite with mixed data types.
 See the [feature matrix](docs/experimental-ai-feature-matrix.md) for tested
 versions and limits.
 
+The separately gated [15-table CRM benchmark](docs/live-acceptance.md#full-15-table-crm-acceptance)
+runs all nine directions with `make test-ai-crm` after lab provisioning.
+SMT freezes independent model-generated suites, requests corrections when
+needed, and reports first-attempt and recovered results separately.
+
 Start with the [operator guide](docs/experimental-ai-migration.md), the
 [migration YAML](docs/examples/ai-migration.yaml.example), and the independent
 [lab trust template](docs/examples/ai-lab-trust.json). The Go host

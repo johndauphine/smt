@@ -42,7 +42,10 @@ func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase
 	if execErr != nil {
 		step.Code = crmDBError(execErr)
 		rejection, ok := classifyScratchError(c.Engine, execErr)
-		if phase != 2 || !ok || rejection.category != RejectNull {
+		if ok && (phase != 2 || rejection.category != RejectNull) {
+			return step, &crmFinding{StageBehavior, "unexpected_rejection", fmt.Sprintf("table %s phase %d rejected (%s)", step.Table, phase+1, rejection.category)}
+		}
+		if !ok {
 			return step, fmt.Errorf("unexpected rejection %s", step.Code)
 		}
 		column := sortedKeys(action.Values)[0]
@@ -56,7 +59,7 @@ func crmAct(ctx context.Context, s *nativeScratchSession, c crmCapture, i, phase
 			return step, fmt.Errorf("did not affect exactly one row")
 		}
 		if phase == 2 {
-			return step, fmt.Errorf("accepted a NULL write to expected required column")
+			return step, &crmFinding{StageBehavior, "accepted_required_null", fmt.Sprintf("accepted NULL for %s.%s", step.Table, sortedKeys(action.Values)[0])}
 		}
 	}
 	if c.Engine == "mysql" {
@@ -132,29 +135,29 @@ func crmRoundedTotal(row map[string]any) bool {
 	return ok && result.Cmp(rounded) != 0 && total.Cmp(rounded) == 0
 }
 
-func (l crmLab) runScenario(t *testing.T, target bool, path string, expected *crmCapture) crmRunEvidence {
-	t.Helper()
+// The original pinned-input gates and autonomous evaluation use the same
+// catalog, write and readback checks. Preserve partial evidence on failure.
+func (l crmLab) scenario(ctx context.Context, target bool, expected *crmCapture) (crmRunEvidence, error) {
 	var run crmRunEvidence
-	l.capture(t, target, func(s *nativeScratchSession, c crmCapture) {
+	_, err := l.capture(ctx, target, func(s *nativeScratchSession, c crmCapture) error {
 		run.Capture = c
 		if expected != nil {
 			if err := crmShape(*expected, c); err != nil {
-				digest := fullSave(t, path+".partial.json", run)
-				t.Fatalf("refused before writes: %v, partial=%s", err, digest)
+				return &crmFinding{StageStructure, "catalog_difference", err.Error()}
 			}
 		}
 		if !target {
 			for i, table := range c.Tables {
 				if err := c.checkCase(table, l.plan.cases[i]); err != nil {
-					t.Fatal(err)
+					return err
 				}
 			}
 		}
-		ctx, cancel := s.operationContext(t.Context())
-		prior, err := crmSnapshot(ctx, s, c)
+		read, cancel := s.operationContext(ctx)
+		prior, err := crmSnapshot(read, s, c)
 		cancel()
 		if err != nil || len(prior) != 0 {
-			t.Fatalf("initial state was not verified empty: %v", err)
+			return fmt.Errorf("initial state was not verified empty: %v", err)
 		}
 		for phase := range 4 {
 			for k := range 15 {
@@ -162,31 +165,39 @@ func (l crmLab) runScenario(t *testing.T, target bool, path string, expected *cr
 				if phase == 3 {
 					i = 14 - k
 				}
-				ctx, cancel := s.operationContext(t.Context())
-				step, err := crmAct(ctx, s, c, i, phase, l.plan.cases[i].Steps[phase])
+				stepCtx, cancel := s.operationContext(ctx)
+				step, err := crmAct(stepCtx, s, c, i, phase, l.plan.cases[i].Steps[phase])
 				cancel()
+				run.Steps = append(run.Steps, step)
 				if err != nil {
-					run.Steps = append(run.Steps, step)
-					digest := fullSave(t, path+".partial.json", run)
-					t.Fatalf("target=%t %s phase %d %s: %v, partial=%s", target, step.Table, phase+1, step.Op, err, digest)
+					return fmt.Errorf("%s phase %d %s: %w", step.Table, phase+1, step.Op, err)
 				}
-				expected := 15
+				expectedRows := 15
 				if phase == 0 {
-					expected = k + 1
+					expectedRows = k + 1
 				}
 				if phase == 3 {
-					expected = 14 - k
+					expectedRows = 14 - k
 				}
 				_, present := step.State[step.Table]
-				if len(step.State) != expected || present != (phase != 3) || phase == 1 && jsonDigest(prior[step.Table]) == jsonDigest(step.State[step.Table]) ||
-					phase == 2 && jsonDigest(step.State) != jsonDigest(prior) {
-					t.Fatalf("unexpected change or no-op on %s phase %d", step.Table, phase+1)
+				if len(step.State) != expectedRows || present != (phase != 3) || phase == 1 && jsonDigest(prior[step.Table]) == jsonDigest(step.State[step.Table]) || phase == 2 && jsonDigest(step.State) != jsonDigest(prior) {
+					return &crmFinding{StageBehavior, "unexpected_change", fmt.Sprintf("unexpected change or no-op on %s phase %d", step.Table, phase+1)}
 				}
-				run.Steps = append(run.Steps, step)
 				prior = step.State
 			}
 		}
+		return nil
 	})
+	return run, err
+}
+
+func (l crmLab) runScenario(t *testing.T, target bool, path string, expected *crmCapture) crmRunEvidence {
+	t.Helper()
+	run, err := l.scenario(t.Context(), target, expected)
+	if err != nil {
+		digest := fullSave(t, path+".partial.json", run)
+		t.Fatalf("target=%t %v, partial=%s", target, err, digest)
+	}
 	digest := fullSave(t, path+".json", run)
 	t.Logf("capture target=%t %s steps=%d state=%s evidence=%s", target, run.Capture.Engine, len(run.Steps), jsonDigest(run.Steps), digest)
 	return run
