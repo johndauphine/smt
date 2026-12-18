@@ -6,6 +6,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
+SMT 1.6 can translate and test a set of related tables from a SQL file or
+live source metadata. Once you configure the models and isolated databases,
+the experimental workflow runs unattended. Deterministic DDL generation
+remains the default.
+
+### Added
+
+- **Source SQL files** ([#258](https://github.com/johndauphine/smt/pull/258)).
+  Use `smt create --source-ddl FILE` with the
+  [file configuration](https://github.com/johndauphine/smt/blob/v1.6.0/docs/experimental-ai-migration.md#use-a-source-sql-file).
+  SMT validates the entire file before connecting, records its SHA-256
+  digest and reads the schema back from an isolated source database.
+- **Tests across related tables.** For supported schemas of 7 to 40 tables,
+  SMT can insert parents before children, use the inserted keys for updates
+  and delete children first. Reports count matched actions and rejected
+  writes. A rejected write must have the same reason and resulting data on
+  both databases.
+
+### Changed
+
+- **Automatic corrections.** SMT can ask the test author to replace an
+  update that repeats the inserted values before it freezes the suite.
+  It evaluates translations against observed source behavior and stops
+  if it cannot confirm execution or cleanup.
+- **Unattended CRM benchmark** ([#257](https://github.com/johndauphine/smt/pull/257)).
+  The separate 15-table benchmark uses the same retry and selection logic
+  as the CLI. It records every attempt and distinguishes first-pass results,
+  automatic recoveries and failures across all nine database directions.
+- SMT derives MySQL primary key names, supports inline secondary indexes
+  in MySQL rehearsal and aligns SQL Server session settings between live
+  catalog inspection and scratch databases.
+
+### Upgrade notes
+
+- Existing deterministic configurations and renderer version 21 are
+  unchanged. AI rehearsal requires isolated scratch databases. AI generation
+  refuses `--apply`. Remote model calls require `--allow-cloud`.
+- Verification covers the frozen suite and declared operations. The default
+  scope is insert only. Set `ai_migration.required_operations` to
+  `[insert, update, delete]` for all three operations. See the
+  [tested schemas and limits](https://github.com/johndauphine/smt/blob/v1.6.0/docs/experimental-ai-feature-matrix.md#ordinary-cli-survey-schema).
+
 ## [1.5.0] - 2026-12-17
 
 SMT 1.5 adds source fidelity checks and an experimental way to test
@@ -344,6 +388,7 @@ Releases before 0.10.0 are listed on the
 history since v0.9.0:
 [`v0.9.0...v0.10.0`](https://github.com/johndauphine/smt/compare/v0.9.0...v0.10.0).
 
+[1.6.0]: https://github.com/johndauphine/smt/releases/tag/v1.6.0
 [1.5.0]: https://github.com/johndauphine/smt/releases/tag/v1.5.0
 [1.4.0]: https://github.com/johndauphine/smt/releases/tag/v1.4.0
 [1.0.0]: https://github.com/johndauphine/smt/releases/tag/v1.0.0

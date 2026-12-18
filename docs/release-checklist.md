@@ -1,15 +1,15 @@
-# SMT v1.5.0 Release Checklist
+# SMT v1.6.0 Release Checklist
 
 ## Current Release Status
 
-The [v1.5.0 release page](https://github.com/johndauphine/smt/releases/tag/v1.5.0)
+The [v1.6.0 release page](https://github.com/johndauphine/smt/releases/tag/v1.6.0)
 lists the publication date, binaries and checksums. The
-[annotated tag](https://github.com/johndauphine/smt/tree/v1.5.0) identifies
-the source revision. See the [changelog](../CHANGELOG.md#150---2026-12-17)
-for upgrade notes and the [previous release](https://github.com/johndauphine/smt/releases/tag/v1.4.0)
-for v1.4.0 artifacts.
+[annotated tag](https://github.com/johndauphine/smt/tree/v1.6.0) identifies
+the source revision. See the [changelog](../CHANGELOG.md#160---2026-12-18)
+for upgrade notes and the [previous release](https://github.com/johndauphine/smt/releases/tag/v1.5.0)
+for v1.5.0 artifacts.
 
-## v1.5 Scope
+## v1.6 Scope
 
 The stable CLI surface is `init`, `create`, `sync`, `drift`, `snapshot`,
 `snapshot list`, `health-check`, `profile`, `init-secrets`, and `history`.
@@ -22,8 +22,10 @@ SQL Server to PostgreSQL. Renderer version 21 preserves the legacy output.
 Regenerate saved plans before applying them after an upgrade.
 
 The [experimental AI workflow](experimental-ai-migration.md) provides
-drafts, scratch rehearsal, offline reporting and model-free replay. It
-refuses deployment. The CLI and Go API support the scope documented in the
+drafts, scratch rehearsal, offline reporting and model-free replay.
+Rehearsal accepts live metadata or a source file via `--source-ddl` and
+can test related tables in dependency order. AI generation refuses
+deployment. The CLI and Go API support the scope documented in the
 [feature matrix](experimental-ai-feature-matrix.md). The separate full CRM
 fixture exercises additional types under a test-only policy.
 
@@ -130,7 +132,7 @@ make test-live-ai
 Build artifacts and checksums from a clean checkout of the release commit.
 
 ```bash
-VERSION=v1.5.0 make release-checksums
+VERSION=v1.6.0 make release-checksums
 (cd dist && shasum -a 256 -c checksums.txt)
 ```
 
@@ -146,8 +148,8 @@ file belong on the public release.
 
 Confirm that review is complete and there are no unresolved release blockers.
 Require Unit Tests, Race Tests, Lint, Build CLI and CRM Fixture Matrix to
-pass on the release commit. Create the annotated `v1.5.0` tag on that
-revision. Use the `CHANGELOG.md` section for 1.5.0 as the release body.
+pass on the release commit. Create the annotated `v1.6.0` tag on that
+revision. Use the `CHANGELOG.md` section for 1.6.0 as the release body.
 Verify the version string and check the SHA-256 digests again after
 downloading the assets from GitHub.
 

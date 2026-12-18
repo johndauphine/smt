@@ -6,11 +6,13 @@ SMT is the schema-only counterpart to [DMT](https://github.com/johndauphine/dmt)
 
 ## Release Status
 
-[SMT v1.5.0](https://github.com/johndauphine/smt/releases/tag/v1.5.0)
-adds SQL Server to PostgreSQL fidelity checks and an experimental AI
-migration workflow. Both are opt-in. The release includes binaries for
-Linux x86-64, macOS Apple silicon and Windows x86-64 with SHA-256 checksums.
-See the [release notes](CHANGELOG.md#150---2026-12-17) and
+[SMT v1.6.0](https://github.com/johndauphine/smt/releases/tag/v1.6.0)
+lets the experimental AI workflow translate and test related tables from
+a live catalog or a source SQL file. SMT can retry failed translations
+and verify the chosen script in isolated databases. Deterministic generation
+remains the default. The release includes binaries for Linux x86-64, macOS
+Apple silicon and Windows x86-64 with SHA-256 checksums.
+See the [release notes](CHANGELOG.md#160---2026-12-18) and
 [release checklist](docs/release-checklist.md#current-release-status).
 
 ## Supported databases
@@ -46,7 +48,7 @@ make build
 ```
 
 Run `./smt` with no arguments to launch the TUI. See `./smt --help` for command
-help and [docs/cli.md](docs/cli.md) for the v1.5 CLI surface contract.
+help and [docs/cli.md](docs/cli.md) for the v1.6 CLI surface contract.
 
 ## Commands
 
@@ -54,6 +56,7 @@ help and [docs/cli.md](docs/cli.md) for the v1.5 CLI surface contract.
 |---------|--------------|
 | `smt init` | build a `config.yaml` with a guided wizard (`--non-interactive` + per-field flags for scripting; `--print` to stdout) |
 | `smt create` | generate `schema.sql` by default, or rehearse a translation when AI migration is configured |
+| `smt create --source-ddl FILE` | use a source SQL file for experimental AI rehearsal in isolated databases |
 | `smt create --apply` | execute the deterministic plan against the configured target |
 | `smt create --draft-only` | check an experimental AI proposal without executing it |
 | `smt ai report` | inspect saved AI migration evidence offline |
