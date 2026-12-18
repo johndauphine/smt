@@ -28,6 +28,21 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			return nil, providerRunError(ctx, TestAuthor, err)
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
+		if layout := connectedLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
+			scenario, finding := connectCases(cases, layout)
+			if finding.Issue == "" {
+				cases = []Case{scenario}
+				finding = reviewProposal(cases, b.Catalog, r.Required)
+			}
+			if finding.Issue == "" {
+				return cases, nil
+			}
+			if len(r.TestRepairs) >= repairs {
+				return nil, &RunError{StageProposal, finding.Issue}
+			}
+			r.TestRepairs = append(r.TestRepairs, finding)
+			continue
+		}
 		if len(r.TestRepairs) < repairs {
 			var finding TestFeedback
 			if err != nil {
@@ -60,6 +75,9 @@ func reviewProposal(cases []Case, catalog Catalog, required []Operation) TestFee
 	planned := make(map[[2]string]bool)
 	for i, c := range cases {
 		for j, step := range c.Steps {
+			if nullProbe(c, j) {
+				continue
+			}
 			table, _ := catalog.table(step.Table)
 			negative := false
 			for _, col := range table.ColumnFacts {

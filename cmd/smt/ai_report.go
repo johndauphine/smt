@@ -302,13 +302,25 @@ func writeAIReport(w io.Writer, report migration.Report) {
 		inspect = len(report.Attempts) - 1
 	}
 	if inspect >= 0 {
+		matchedSteps, rejections := 0, 0
 		for _, c := range report.Attempts[inspect].Cases {
+			if !c.Control && (c.Verdict == migration.MatchedAcceptance || c.Verdict == migration.MatchedRejection) {
+				matchedSteps += len(c.Target)
+				for _, step := range c.Target {
+					if step.Kind == migration.Rejected {
+						rejections++
+					}
+				}
+			}
 			if c.Control {
 				fmt.Fprintf(w, "Control %q verdict %q.\n", c.ID, c.Verdict)
 			}
 			if c.Verdict != migration.MatchedAcceptance && c.Verdict != migration.MatchedRejection {
 				fmt.Fprintf(w, "Case %q step %d: %q %q\n", c.ID, c.Step, c.Verdict, c.Issue)
 			}
+		}
+		if matchedSteps > 0 {
+			fmt.Fprintf(w, "Matched %d generated actions including %d rejected writes.\n", matchedSteps, rejections)
 		}
 	}
 	if report.Stop != "" {

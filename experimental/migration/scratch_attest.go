@@ -13,6 +13,14 @@ type scratchSQL struct {
 	setup                                     []string
 }
 
+// A metadata connection uses the same explicit session semantics as
+// the scratch copies. In particular the driver default for ARITHABORT
+// differs from the lab setting. No server or database setting is changed.
+func sqlServerCatalogSettings() []string {
+	return []string{"SET QUOTED_IDENTIFIER ON", "SET ANSI_NULLS ON", "SET ANSI_WARNINGS ON",
+		"SET ANSI_NULL_DFLT_ON ON", "SET ARITHABORT ON", "SET NUMERIC_ROUNDABORT OFF", "SET IMPLICIT_TRANSACTIONS OFF", "SET XACT_ABORT OFF"}
+}
+
 // Inventory also covers PostgreSQL routines, operators and types that
 // can affect resolution of otherwise built-in names. No application data
 // is read. Leave pg_catalog implicit so PostgreSQL searches it before
@@ -50,8 +58,7 @@ func scratchDialectSQL(slot scratchSlotTrust) scratchSQL {
 				@LockOwner='Session',@LockTimeout=0,@DbPrincipal='public'; SELECT CONVERT(bit,CASE WHEN @status>=0 THEN 1 ELSE 0 END)`,
 			unlock: `DECLARE @status int; EXEC @status=sys.sp_releaseapplock @Resource=@p1,
 				@LockOwner='Session',@DbPrincipal='public'; SELECT CONVERT(bit,CASE WHEN @status>=0 THEN 1 ELSE 0 END)`,
-			setup: []string{"SET LOCK_TIMEOUT 2000", "SET QUOTED_IDENTIFIER ON", "SET ANSI_NULLS ON", "SET ANSI_WARNINGS ON",
-				"SET ANSI_NULL_DFLT_ON ON", "SET ARITHABORT ON", "SET NUMERIC_ROUNDABORT OFF", "SET IMPLICIT_TRANSACTIONS OFF", "SET XACT_ABORT OFF"},
+			setup: append([]string{"SET LOCK_TIMEOUT 2000"}, sqlServerCatalogSettings()...),
 		}
 	default:
 		return scratchSQL{

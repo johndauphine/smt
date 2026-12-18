@@ -95,13 +95,17 @@ APIs. See [the CLI fidelity contract](docs/cli.md#opt-in-fidelity-profiles),
 ## Experimental AI migration
 
 An explicit `ai_migration` block lets ordinary `smt create` select an
-independent translator and test author. SMT rehearses the proposal and frozen
-synthetic writes in administrator-designated scratch labs. The reviewed SQL,
+independent translator and test author. Read metadata from a live source
+or supply a schema file with [`--source-ddl`](docs/experimental-ai-migration.md#use-a-source-sql-file).
+SMT freezes synthetic tests before translation, compares actual source and
+target behavior in administrator-designated scratch labs, and requests
+bounded corrections when a candidate fails verification. The reviewed SQL,
 scoped verdict, and offline replay evidence go into a private run directory.
-This mode has no deployment operation. All nine ordered directions passed
-the native numeric suite and a four-table CRM suite with mixed data types.
-See the [feature matrix](docs/experimental-ai-feature-matrix.md) for tested
-versions and limits.
+This mode has no deployment operation. The compiled CLI passed all nine
+ordered directions on a [15-table ocean survey](docs/live-acceptance.md#ordinary-cli-survey-acceptance)
+using live metadata and independently generated tests. See the
+[feature matrix](docs/experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
+for tested versions, coverage and limits.
 
 The separately gated [15-table CRM benchmark](docs/live-acceptance.md#full-15-table-crm-acceptance)
 runs all nine directions with `make test-ai-crm` after lab provisioning.

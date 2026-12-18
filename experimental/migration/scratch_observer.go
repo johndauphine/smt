@@ -146,7 +146,11 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 	// Recompile trusted actions and require agreement with frozen evidence.
 	// A caller cannot inject SQL by constructing CompiledStep or altering a
 	// previously validated candidate.
-	if !caseIDPattern.MatchString(test.Case.ID) || !validCase(test.Case, s.catalog, []Operation{Insert, Update, Delete}) ||
+	scope := []Operation{Insert, Update, Delete}
+	if connected(test.Case) && test.Case.ID == connectedInsertID {
+		scope = []Operation{Insert}
+	}
+	if !caseIDPattern.MatchString(test.Case.ID) || !validProgram(test.Case, s.catalog, scope, true) ||
 		test.Digest != jsonDigest(test.Case.Steps) || test.Actions.Version != CompilerVersion ||
 		pairActions(test.Actions.Source, test.Actions.Target).Digest != test.Actions.Digest {
 		return nil, fmt.Errorf("frozen scratch action evidence is invalid")
@@ -239,7 +243,7 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 		}
 		ob.Tables = after
 		out = append(out, ob)
-		if ob.Kind == Rejected {
+		if ob.Kind == Rejected && !nullProbe(test.Case, i) {
 			break
 		}
 		if action.Op == Insert && ob.Affected != nil && *ob.Affected == 1 {

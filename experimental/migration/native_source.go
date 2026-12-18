@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
-
 	"strings"
 	"time"
 )
@@ -118,6 +117,11 @@ func (s *nativeMetadataSource) ReadCatalog(ctx context.Context) (Catalog, error)
 			THEN 1 ELSE 0 END)`, t.Namespace).Scan(&allowed)
 		if err != nil || !allowed {
 			return Catalog{}, fmt.Errorf("SQL Server metadata principal is not read-only")
+		}
+		for _, setting := range sqlServerCatalogSettings() {
+			if _, err := pinned.ExecContext(ctx, setting); err != nil {
+				return Catalog{}, fmt.Errorf("could not set metadata session semantics")
+			}
 		}
 	}
 	reader := ScopedCatalog{Metadata: NativeCatalog{Query: pinned.Conn, Engine: t.Resource.Engine, VisibilityAttested: true},

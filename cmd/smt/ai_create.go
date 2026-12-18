@@ -76,6 +76,10 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 	if err != nil {
 		return configError(err.Error())
 	}
+	fromFile := c.IsSet("source-ddl")
+	if fromFile && (mode == migration.Deterministic || selection.Draft || c.IsSet("source-schema") || c.String("source-ddl") == "") {
+		return configError("--source-ddl requires AI rehearsal, a file and no --source-schema")
+	}
 	if mode == migration.Deterministic {
 		cfg, err := config.LoadBytes(raw)
 		if err != nil {
@@ -89,7 +93,11 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		}
 		return runDeterministicCreate(c, cfg, profile, path)
 	}
-	cfg, err := config.RawAIConfig(raw)
+	readConfig := config.RawAIConfig
+	if fromFile {
+		readConfig = config.RawAIFileConfig
+	}
+	cfg, err := readConfig(raw)
 	if err != nil {
 		return configError(err.Error())
 	}
@@ -113,6 +121,17 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 			return configError(err.Error())
 		}
 	}
+	var sourceDDL string
+	if fromFile {
+		input, err := readOperatorFile(c.String("source-ddl"), migration.MaxSourceDDLBytes, false)
+		if err != nil {
+			return configError("source DDL must be a readable, regular SQL file within the size limit")
+		}
+		sourceDDL = string(input)
+		if err := migration.ValidateSourceDDL(cfg.Source.Type, sourceDDL); err != nil {
+			return configError("source DDL refused: " + err.Error())
+		}
+	}
 	if backend == nil {
 		backend, err = configuredCreate(c, cfg, selection, edge, profile)
 		if err != nil {
@@ -125,7 +144,7 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 
 	ctx, cancel := withSignalCancel(c.Context, c.Duration("shutdown-timeout"))
 	defer cancel()
-	return runAICreate(ctx, c, backend, cfg, selection)
+	return runAICreate(ctx, c, backend, cfg, selection, sourceDDL)
 }
 
 func enabled(value *bool) bool { return value != nil && *value }
@@ -162,7 +181,7 @@ func sameDatabase(conn config.ScratchConnection, engine, host, database string) 
 		canonicalHost(host) == canonicalHost(conn.Host) && strings.EqualFold(database, conn.Database)
 }
 
-func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, cfg *config.Config, s migration.Selection) error {
+func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, cfg *config.Config, s migration.Selection, sourceDDL string) error {
 	translator, tester := cfg.AIMigration.Roles()
 	p := migration.Preflight{Disclosure: migration.Disclosure{LocalOnly: !s.AllowCloud}}
 	for i, role := range []config.MigrationRole{translator, tester} {
@@ -216,6 +235,9 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	fmt.Fprintln(c.App.Writer, "Generation mode ai selected by migration configuration")
 	fmt.Fprintf(c.App.Writer, "Schema scope %q to %q. Include tables %q. Exclude tables %q.\n",
 		cfg.Source.Type, cfg.Target.Type, cfg.Migration.IncludeTables, cfg.Migration.ExcludeTables)
+	if sourceDDL != "" {
+		fmt.Fprintln(c.App.Writer, "Using the supplied DDL in source scratch. No live source connection.")
+	}
 	if s.Draft {
 		fmt.Fprintln(c.App.Writer, "Draft only. The proposal receives static checks and no rehearsal.")
 	}
@@ -244,7 +266,8 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		required = append(required, migration.Operation(operation))
 	}
 	result, err := migration.Plan(ctx, migration.Request{
-		RunID: uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
+		SourceDDL: sourceDDL,
+		RunID:     uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
 		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: version},
 		Scope:         migration.Scope{Required: required}, MaxAttempts: cfg.AIMigration.MaxAttempts,
 		MaxTestRepairs:  cfg.AIMigration.MaxTestRepairs,

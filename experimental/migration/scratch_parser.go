@@ -30,6 +30,10 @@ const (
 )
 
 func lexScratchDDL(engine, sql string) ([]ddlToken, error) {
+	return lexDDL(engine, sql, false)
+}
+
+func lexDDL(engine, sql string, sourceFile bool) ([]ddlToken, error) {
 	if len(sql) == 0 || len(sql) > maxScriptBytes || !utf8.ValidString(sql) {
 		return nil, fmt.Errorf("candidate size or encoding is outside the supported subset")
 	}
@@ -39,6 +43,16 @@ func lexScratchDDL(engine, sql string) ([]ddlToken, error) {
 		ch := sql[i]
 		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
 			i++
+			continue
+		}
+		// Skip standalone source-file line comments only between
+		// statements. Keep them outside every executable span and leave
+		// the candidate grammar unchanged. Block comments (including
+		// MySQL executable comments) are never accepted.
+		if sourceFile && (len(out) == 0 || out[len(out)-1].kind == sqlMark && out[len(out)-1].text == ";") && strings.HasPrefix(sql[i:], "-- ") {
+			for i < len(sql) && sql[i] != '\n' && sql[i] != '\r' {
+				i++
+			}
 			continue
 		}
 		if len(out) == maxDDLTokens {
@@ -118,12 +132,13 @@ type ddlTable struct {
 }
 
 type scratchParser struct {
-	tokens  []ddlToken
-	i       int
-	engine  string
-	catalog Catalog
-	names   NameMap
-	result  parsedDDL
+	tokens     []ddlToken
+	i          int
+	engine     string
+	catalog    Catalog
+	names      NameMap
+	result     parsedDDL
+	sourceFile bool // discover local names only for the operator-supplied source
 }
 
 // ParseScratchDDL recognizes the complete positive DDL subset. A caller
@@ -149,18 +164,8 @@ func parseScratchDDL(req ValidationRequest) (parsedDDL, error) {
 	}
 	p := scratchParser{tokens: tokens, engine: profile.Engine, catalog: req.Catalog, names: req.Names,
 		result: parsedDDL{tables: make(map[string]*ddlTable), createAt: make(map[int]string)}}
-	for p.i < len(tokens) {
-		start := tokens[p.i].start
-		if len(p.result.spans) >= 1024 {
-			return parsedDDL{}, fmt.Errorf("candidate statement limit exceeded")
-		}
-		if err := p.statement(); err != nil {
-			return parsedDDL{}, err
-		}
-		if !p.take(";") && p.i < len(tokens) {
-			return parsedDDL{}, p.invalid("expected statement terminator")
-		}
-		p.result.spans = append(p.result.spans, StatementSpan{start, tokens[p.i-1].end})
+	if err := p.parseStatements(); err != nil {
+		return parsedDDL{}, err
 	}
 	if len(p.result.tables) != len(req.Catalog.Tables) {
 		return parsedDDL{}, fmt.Errorf("candidate is missing required tables")
@@ -184,6 +189,23 @@ func parseScratchDDL(req ValidationRequest) (parsedDDL, error) {
 	}
 	p.result.order = order
 	return p.result, nil
+}
+
+func (p *scratchParser) parseStatements() error {
+	for p.i < len(p.tokens) {
+		start := p.tokens[p.i].start
+		if len(p.result.spans) >= 1024 {
+			return fmt.Errorf("candidate statement limit exceeded")
+		}
+		if err := p.statement(); err != nil {
+			return err
+		}
+		if !p.take(";") && p.i < len(p.tokens) {
+			return p.invalid("expected statement terminator")
+		}
+		p.result.spans = append(p.result.spans, StatementSpan{start, p.tokens[p.i-1].end})
+	}
+	return nil
 }
 
 func dependencyOrder(names []string, dependencies func(string) []string) ([]string, error) {
@@ -251,6 +273,9 @@ func (p *scratchParser) identifier() (string, error) {
 	}
 	t := p.tokens[p.i]
 	p.i++
+	if p.sourceFile && !sourceIdentifier(t.text) {
+		return "", p.invalid("source requires a simple unqualified identifier")
+	}
 	if t.kind == sqlWord && p.engine == "postgres" {
 		return strings.ToLower(t.text), nil
 	}
@@ -271,6 +296,9 @@ func (p *scratchParser) tableName() (physical, logical string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	if p.sourceFile {
+		return physical, physical, nil
+	}
 	for _, n := range p.names.Names {
 		if n.Kind == "table" && n.Physical == physical {
 			return physical, n.Logical, nil
@@ -283,6 +311,9 @@ func (p *scratchParser) bound(kind, table string) (string, error) {
 	name, err := p.identifier()
 	if err != nil {
 		return "", err
+	}
+	if p.sourceFile {
+		return name, nil
 	}
 	for _, n := range p.names.Names {
 		if n.Kind == kind && n.Table == table && n.Physical == name {
@@ -340,9 +371,14 @@ func (p *scratchParser) createTable() error {
 		return err
 	}
 	for {
-		if p.take("CONSTRAINT") {
+		switch {
+		case p.take("CONSTRAINT"):
 			err = p.constraint(t, logical)
-		} else {
+		case p.engine == "mysql" && (p.take("INDEX") || p.take("KEY")):
+			err = p.inlineIndex(t, logical)
+		case p.sourceFile && p.i < len(p.tokens) && p.tokens[p.i].kind == sqlWord && slices.Contains([]string{"PRIMARY", "UNIQUE", "CHECK", "FOREIGN"}, strings.ToUpper(p.tokens[p.i].text)):
+			err = p.constraintBody(t, logical)
+		default:
 			err = p.column(t, logical)
 		}
 		if err != nil {
@@ -378,7 +414,9 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 	facts, _ := p.catalog.table(table)
 	col, _ := columnFact(facts, logical)
 	shape, typed := columnTypedShape(p.catalog.Engine, col)
-	if typed && kind != string(shape.kind) || !typed && !numericType(kind) {
+	if p.sourceFile {
+		typed = !numericType(kind)
+	} else if typed && kind != string(shape.kind) || !typed && !numericType(kind) {
 		return p.invalid("candidate column domain differs from the frozen action domain")
 	}
 	seen := make(map[string]bool)
@@ -386,6 +424,12 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 	for {
 		var clause string
 		switch {
+		case p.sourceFile && p.take("PRIMARY"):
+			clause, err = "primary", p.expect("KEY")
+		case p.sourceFile && p.take("UNIQUE"):
+			clause = "unique"
+		case p.sourceFile && p.engine != "mysql" && p.take("REFERENCES"):
+			clause, err = "reference", p.referencedKey(t, 1)
 		case p.take("NOT"):
 			clause, err = "null", p.expect("NULL")
 		case p.take("NULL"):
@@ -493,7 +537,7 @@ func (p *scratchParser) columnType() (string, error) {
 		}
 		return string(LocalTimestamp), p.optionalTypeLength(0, 6)
 	case "text", "varchar", "character":
-		if p.engine != "postgres" || kind != "text" && p.catalog.Engine != "postgres" {
+		if p.engine != "postgres" || kind != "text" && !p.sourceFile && p.catalog.Engine != "postgres" {
 			return "", p.invalid("typed text requires the PostgreSQL adapter")
 		}
 		if kind == "character" {
@@ -624,6 +668,11 @@ func (p *scratchParser) constraint(t *ddlTable, table string) error {
 		return p.invalid("duplicate constraint")
 	}
 	t.objects[name] = true
+	return p.constraintBody(t, table)
+}
+
+func (p *scratchParser) constraintBody(t *ddlTable, table string) error {
+	var err error
 	switch {
 	case p.take("PRIMARY"):
 		if err := p.expect("KEY"); err != nil {
@@ -639,6 +688,11 @@ func (p *scratchParser) constraint(t *ddlTable, table string) error {
 	case p.take("CHECK"):
 		if err = p.expect("("); err == nil {
 			var columns []string
+			if p.sourceFile {
+				for column := range t.columns {
+					columns = append(columns, column)
+				}
+			}
 			for _, binding := range p.names.Names {
 				if binding.Kind == "column" && binding.Table == table {
 					columns = append(columns, binding.Physical)
@@ -666,6 +720,10 @@ func (p *scratchParser) foreign(t *ddlTable, table string) error {
 	if err := p.expect("REFERENCES"); err != nil {
 		return err
 	}
+	return p.referencedKey(t, left)
+}
+
+func (p *scratchParser) referencedKey(t *ddlTable, left int) error {
 	physical, logical, err := p.tableName()
 	if err != nil || p.result.tables[physical] == nil {
 		return p.invalid("referenced table has not been created")
@@ -716,7 +774,7 @@ func (p *scratchParser) columnList(table string, directions bool) (int, error) {
 	seen := make(map[string]bool)
 	for {
 		col, err := p.bound("column", table)
-		if err != nil || seen[col] {
+		if err != nil || seen[col] || p.sourceFile && !p.result.tables[table].columns[col] {
 			return 0, p.invalid("duplicate or unbound key column")
 		}
 		seen[col] = true
@@ -736,6 +794,23 @@ func (p *scratchParser) sqlServerKeyStorage() {
 	}
 }
 
+// On MySQL the index must be part of the initial CREATE TABLE so
+// the InnoDB object ID stays stable throughout the lease. An implicit
+// foreign key index may share the constraint name.
+func (p *scratchParser) inlineIndex(t *ddlTable, table string) error {
+	name, err := p.bound("index", table)
+	if err != nil {
+		return err
+	}
+	key := "index\x00" + name
+	if t.objects[key] {
+		return p.invalid("duplicate inline index")
+	}
+	t.objects[key] = true
+	_, err = p.columnList(table, true)
+	return err
+}
+
 func (p *scratchParser) index() error {
 	name, err := p.identifier()
 	if err != nil {
@@ -752,7 +827,7 @@ func (p *scratchParser) index() error {
 	if t == nil || t.objects[name] {
 		return p.invalid("duplicate index or uncreated table")
 	}
-	if !slices.ContainsFunc(p.names.Names, func(n NameBinding) bool {
+	if !p.sourceFile && !slices.ContainsFunc(p.names.Names, func(n NameBinding) bool {
 		return n.Kind == "index" && n.Table == logical && n.Physical == name
 	}) {
 		return p.invalid("index is outside the frozen name map")

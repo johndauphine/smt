@@ -1,0 +1,10 @@
+# Use with create --source-ddl and an independent private lab manifest.
+source: {type: postgres}
+target: {type: mysql}
+ai_migration:
+  provider: local-migration
+  required_operations: [insert, update, delete]
+  max_output_tokens: 32768
+  max_test_repairs: 2
+  max_attempts: 5
+  scratch: {source: postgres-lab, target: mysql-lab}

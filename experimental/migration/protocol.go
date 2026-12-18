@@ -258,7 +258,11 @@ func suiteDigest(catalog Catalog, scope []Operation, tests []FrozenCase, holdout
 }
 
 func validCase(c Case, catalog Catalog, scope []Operation) bool {
-	if len(c.Steps) == 0 || len(c.Steps) > maxSteps {
+	return validProgram(c, catalog, scope, false)
+}
+
+func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) bool {
+	if len(c.Steps) == 0 || len(c.Steps) > maxSteps && !validConnected(c, connectedLayout(catalog, scope), allowPrefix) {
 		return false
 	}
 	insertCounts := make(map[string]int)

@@ -6,13 +6,13 @@ their effects on independently attested source and target scratch copies.
 The intended deployment database stays outside this workflow.
 
 All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
-coverage and passed native tests for numeric schemas and a four-table CRM
-schema with mixed data types. See the
-[feature matrix](experimental-ai-feature-matrix.md) for versions and scope.
+coverage. The ordinary CLI also passed a live 15-table mixed-type schema
+in all nine directions. See the [feature matrix](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
+for versions and scope.
 
 ## Configure ordinary create
 
-1. Start with the [migration YAML](examples/ai-migration.yaml.example). Use a
+1. For a live source, start with the [migration YAML](examples/ai-migration.yaml.example). Use a
    dedicated metadata-only source login and a whole `${env:NAME}` or
    `${file:/absolute/private/path}` reference for its password. Supply the
    target dialect and an optional descriptive schema. The scratch namespaces
@@ -56,10 +56,65 @@ model and credential. Every remote route requires per-invocation
 destinations and schema selectors before disclosure. Both transports disable
 redirects. OpenAI Responses sets `store: false`.
 
+## Use a source SQL file
+
+For an existing schema script, use the [file configuration](examples/ai-source-file.yaml.example).
+Set only the dialect under `source`. Configure the target dialect, provider
+and two administrator-approved scratch aliases. The following example uses
+a local model and the checked-in synthetic [ocean survey](../testdata/survey/postgres.sql).
+
+```sh
+smt -c migration.yaml create --source-ddl testdata/survey/postgres.sql \
+  --lab-trust /absolute/private/admin-trust.json \
+  --data-dir /absolute/private/evidence --out /absolute/private/translated.sql
+```
+
+Add `--allow-cloud` only for a permitted remote disclosure. Both labs still
+require independent trust, protected resources, TLS, a lease directory,
+and credentials for distinct roles. The `Metadata` section can be omitted
+in file mode. If present it must still identify a protected server. File
+mode never opens a live source connection. It refuses live source settings,
+table filters, `--source-schema`, `--draft-only` and deterministic generation.
+
+Supply one regular UTF-8 file up to 256 KiB and 20,000 lexical tokens.
+SMT reads it once, validates the entire script before connecting and records
+its SHA-256 in the catalog provenance. It loads the exact statement spans
+in an empty source lab and reads back the engine's catalog. It confirms
+cleanup before model calls. Subsequent source trials verify fresh copies
+against that catalog. A live source is also checked for drift at the end.
+
+- Use unqualified local names of up to 63 ASCII letters, digits or
+  underscores, starting with a letter or underscore. MySQL table names
+  require a lowercase letter first and at most 48 lowercase letters,
+  digits or underscores in total. Define tables before referencing them.
+- Separate statements with semicolons. Line comments beginning with `--` and a space are
+  allowed between statements. No client directives, executable comments,
+  schema creation, drops, routines, queries or data statements are accepted.
+- Use the declarations and pinned collations in the
+  [feature matrix](experimental-ai-feature-matrix.md#mixed-order-and-payment-schemas).
+  Use numeric literal defaults and checks comparing a column with a
+  numeric literal, optionally joined with `AND`. The input supports table
+  constraints, inline primary and unique keys and, on SQL Server and
+  PostgreSQL, inline references to a declared column.
+- Use named secondary indexes. SQL Server and PostgreSQL accept separate
+  `CREATE INDEX` and `ALTER TABLE ... ADD CONSTRAINT` statements. MySQL
+  requires indexes and constraints inside `CREATE TABLE` to protect the
+  InnoDB table identity. Include indexes covering foreign keys. Additional
+  implicit indexes can cause a structural mismatch.
+
+The same engine and metadata checks apply to both input paths. A general
+database dump may contain unsupported declarations. SMT stops on a gap.
+For example, MySQL auto-increment, computed columns, arbitrary string
+defaults, timezone-aware timestamps and cross-engine bounded strings are
+outside the current ordinary translator. SQL Server metadata readers should
+have `VIEW DEFINITION` scoped to the selected schema. SMT pins SQL Server
+session options including `ARITHABORT ON` on metadata and lab connections.
+This changes no database or server defaults.
+
 ## Independent administrator prerequisites
 
 Trust binds the exact server, database, namespace, role, version, and TLS
-route. The source hostname and port, database, schema, and login must agree
+route. For live input, the source host, port, database, schema and login must agree
 with that trust. Keep the source and deployment resources on servers outside
 the trusted scratch slots. Include their physical identities and network
 addresses in `Labs.Protected` and `Labs.ProtectedAddresses`. The lab aliases
@@ -168,6 +223,28 @@ on every scoped table. Insert-only suites can verify while reporting updates
 and deletes untested. Source coverage also lists supplied columns, observed
 columns, and attributed rejections. Column and constraint coverage are
 informational.
+
+### Connected tables
+
+For 7 through 40 tables with an acyclic dependency graph, insert-only runs
+can share setup across the entire schema. With all three operations requested,
+each table also needs a primary key and a writable non-key column. For these
+runs SMT asks the author for one short sequence per table. It validates the
+actions, orders inserts parent first, schedules updates and required-field
+null probes, then schedules deletes child first. Insert-only runs stop after
+the inserts. Other scopes and layouts use independent cases capped at six
+steps each. Filters on a live source must include required parent tables.
+
+The connected sequence counts as one frozen case. Each update and delete
+selects the actual inserted primary key, including every composite part.
+A positive update must change the observed row. Every planned null probe
+must produce a verified source rejection on the intended column with no
+change to any observed table. Later writes still count. A failure in the
+source reference stops translation. Read the action and rejection counts
+alongside the case count. A passing suite covers only the tested values
+and operations. It cannot establish equivalence for every possible write.
+
+### Model replies and scoring
 
 The OpenAI Responses and LM Studio adapters request a strict JSON schema for
 test generation. Use a model and server that support structured outputs.

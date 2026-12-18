@@ -232,6 +232,62 @@ through composite keys, exact stored values and rejection of zero quantity
 by the named check constraint. Controls do not contribute to generated
 case counts or satisfy the direct write requirement.
 
+### Ordinary CLI survey acceptance
+
+Exercise the built `smt` executable on all nine ordered engine pairs.
+The [synthetic survey schemas](../testdata/survey/) use 15 tables, 179
+columns, 24 foreign keys, 24 secondary indexes, 13 numeric checks, 10
+unique constraints and 15 primary keys. Composite references connect
+samples, aliquots and assays. Inputs include explicit integer keys, exact
+numeric amounts and coordinates, multilingual text, binary payloads,
+calendar dates and local timestamps at two precisions.
+
+1. Build once with `make build`. Record the executable and input digests.
+   Obtain permission for isolated labs and any remote schema disclosure.
+2. Provision two empty attested slots per direction and prepare independent
+   manifests, credential references and private evidence directories as
+   described in the [operator guide](experimental-ai-migration.md).
+   Use separate physical servers for protected live sources. As a lab
+   administrator, load only the corresponding synthetic source SQL into
+   each new isolated source. Give SMT a read-only metadata login. For a
+   file-input run, use the [file configuration](examples/ai-source-file.yaml.example)
+   instead and supply `--source-ddl testdata/survey/ENGINE.sql`.
+3. Configure the source, target dialect and two model roles for each pair.
+   Set `required_operations: [insert, update, delete]`, `max_attempts: 5`,
+   `max_test_repairs: 2` and `max_output_tokens: 32768`. Use a provider
+   timeout suitable for long replies, up to 180 seconds. A remote run
+   spends provider credits. No reference scripts or proposed tests are
+   supplied to the executable.
+4. Run `create` once per pair. Continue the matrix after a failed pair only
+   with independent slots. Retain every failure. For a successful pair,
+   use the original digest for a separate model-free replay. For example,
+   with a live synthetic source and approved cloud provider, use the
+   following commands in a fresh private working directory for one pair.
+   Keep the original log and digest independently. Run replay only after a
+   successful create.
+
+```sh
+smt --state-file "$PWD/history.db" -c migration.yaml create \
+  --lab-trust "$PWD/trust.json" --data-dir "$PWD/evidence" \
+  --allow-cloud --out "$PWD/result.sql" >create.log 2>&1
+
+digest=$(awk '/^Evidence SHA-256 / {print $3}' create.log)
+smt --state-file "$PWD/history.db" ai replay \
+  --lab-trust "$PWD/trust.json" --data-dir "$PWD/evidence" \
+  --bundle "$PWD"/evidence/runs/*/ai/bundle.json --digest "$digest"
+```
+
+Require `verified_for_suite`, no coverage gaps and exact exported bytes
+matching the selected script. For this schema each pair needs 15 direct
+inserts, 15 changed rows, 15 attributed required-column rejections with
+unchanged state, and 15 deletes. Check the two source recordings, accepted
+and rejected target effects, replay digest linkage, frozen suite identity,
+catalog checks and empty labs with clear journals. Report first-attempt
+passes, recoveries and failures separately. Outside guidance, editing a
+candidate, choosing a response, or retrying an individual direction
+invalidates an autonomous claim. This gate exercises the ordinary CLI.
+The CRM gate below has a wider fixture-specific grammar.
+
 ### Full 15-table CRM acceptance
 
 This test-only gate exercises all 14 CRM tables and the type smoke table
