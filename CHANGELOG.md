@@ -13,8 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   behavioural harness on a complete candidate written by a trusted author,
   such as SMT's deterministic renderer, with no translator role. The
   candidate still passes the whole-script validation, is rehearsed once
-  without correction, and can be replayed like any verified result. Reports
-  record the candidate's author and zero translator calls. This is step one
+  without correction, and can be replayed like any verified result. The
+  report, its Markdown evidence and the CLI summary say who wrote the
+  candidate and that no translator was called. This is step one
   of phase 1 of the [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md).
 
 ## [1.6.0] - 2026-12-18

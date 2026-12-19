@@ -266,6 +266,9 @@ func aiOperationError(err error) error {
 func writeAIReport(w io.Writer, report migration.Report) {
 	fmt.Fprintf(w, "AI migration %q (%q to %q): %q\n", report.RunID, report.SourceEngine, report.TargetEngine, report.Outcome)
 	fmt.Fprintf(w, "Tables %q. Required operations %q. Untested %q.\n", report.Tables, report.Required, report.Untested)
+	if report.CandidateAuthor != "" {
+		fmt.Fprintf(w, "Candidate written by %q; no translator calls.\n", report.CandidateAuthor)
+	}
 	fmt.Fprintln(w, "The verdict applies to this run's frozen scope. See the experimental feature matrix for native qualification.")
 	fmt.Fprintf(w, "Cases %d matched, %d different, %d unverified, %d excluded, %d proposed.\n",
 		report.Counts.Matched, report.Counts.Different, report.Counts.Unverified, report.Counts.Excluded, report.Counts.Proposed)

@@ -120,6 +120,11 @@ func evidenceMarkdown(b Bundle) []byte {
 	} else {
 		writeMarkdownLiteral(&out, fmt.Sprintf("Run %s from %s to %s recorded %s.\nRequired operations %s. Untested operations %s.",
 			r.RunID, r.SourceEngine, r.TargetEngine, r.Outcome, r.Required, r.Untested))
+		// A Verify run says who wrote its candidate, so its evidence cannot
+		// be read as model-authored. Plan reports are unchanged.
+		if r.CandidateAuthor != "" {
+			writeMarkdownLiteral(&out, fmt.Sprintf("Candidate written by %s; no translator calls.", r.CandidateAuthor))
+		}
 	}
 	fmt.Fprintf(&out, "%d matched, %d different, %d unverified, and %d excluded out of %d proposed cases.\n\n",
 		r.Counts.Matched, r.Counts.Different, r.Counts.Unverified, r.Counts.Excluded, r.Counts.Proposed)

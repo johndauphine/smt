@@ -91,9 +91,28 @@ func (p Preflight) checkVerify(source, target string, draft bool) error {
 	return CheckLabPair(p.SourceScratch, p.TargetScratch, source, target)
 }
 
+// validCandidateEvidence checks a saved report's Verify fields before replay.
+// A Plan report has no author. A Verify report has a bounded author label,
+// exactly one attempt and no translator call of any kind.
+func validCandidateEvidence(r Report) bool {
+	if r.CandidateAuthor == "" {
+		return true
+	}
+	if !candidateAuthorPattern.MatchString(r.CandidateAuthor) || len(r.Attempts) != 1 || r.DDLCalls != 0 {
+		return false
+	}
+	for _, call := range r.ModelCalls {
+		if call.Role == Translator {
+			return false
+		}
+	}
+	return true
+}
+
 // verifyCandidate rehearses the single candidate. It mirrors one iteration
-// of translationSteps.run without the provider call, the repeat check or
-// any feedback, and it leaves r.DDLCalls untouched.
+// of translationSteps.run without the provider call or any feedback, and it
+// leaves r.DDLCalls untouched. It has no repeated-script check because there
+// is only one script.
 func verifyCandidate(ctx context.Context, r *Report, script string, evaluate func(string) (Attempt, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err

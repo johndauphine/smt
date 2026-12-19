@@ -255,8 +255,9 @@ useful on its own: it tests the deterministic renderer against the source.
   candidate from a trusted author and runs test authoring, reference
   capture, build, comparison and replay. No translator role. *Implemented
   in `experimental/migration/verify.go`. The candidate still passes the
-  whole-script validation, so deterministic output must fit that grammar
-  until the source-copy and CLI items below land.*
+  whole-script validation, so deterministic output must fit that grammar.
+  Only hybrid composition ([phase 3](#phase-3-fragments-and-composition))
+  changes this.*
 - Use the deterministic renderer's same-dialect output for the source
   copy.
 - Add a CLI form that verifies deterministic output for the configured

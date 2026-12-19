@@ -61,12 +61,14 @@ func plan(ctx context.Context, req Request, deps Dependencies, candidate *truste
 	}
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
-	if candidate != nil {
-		r.CandidateAuthor = candidate.author
-	}
 	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil && !req.Draft}
-	if candidate != nil && !validCandidate(*candidate, req) {
-		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_verification_candidate"})
+	if candidate != nil {
+		// Record the author only once it is a validated label, so a refused
+		// request never carries caller text into its bundle.
+		if !validCandidate(*candidate, req) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_verification_candidate"})
+		}
+		b.Report.CandidateAuthor = candidate.author
 	}
 	switch req.DDLPolicy {
 	case "", PlainDDL:
@@ -752,6 +754,9 @@ func validReplayBundle(b Bundle) bool {
 	r := b.Report
 	if !validCatalog(b.Catalog, r.SourceEngine) || !validScope(r.Required) || r.TargetEngine == "" ||
 		r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
+		return false
+	}
+	if !validCandidateEvidence(r) {
 		return false
 	}
 	selected := r.Attempts[*r.Selected]
