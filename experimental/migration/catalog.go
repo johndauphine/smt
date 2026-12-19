@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/johndauphine/smt/internal/expr"
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/johndauphine/smt/internal/expr"
 )
 
 const CatalogVersion = 1
@@ -345,7 +346,37 @@ func neutralPredicate(engine, text string, neutral []string) bool {
 		// Unparsed text: over-approximate a reference by substring match.
 		return !mentionsAny(text, neutral)
 	}
+	// The parser drops PostgreSQL casts other than date and time, so a cast
+	// to a domain, a number or "char" would be judged as plain equality.
+	// Other engines have no :: syntax, so the check applies to every engine.
+	if touchesNeutral(n, names) && !textCastsOnly(text) {
+		return false
+	}
 	return neutralNode(n, names)
+}
+
+// textCastsOnly reports whether every PostgreSQL :: cast in text targets
+// text or character varying, possibly as an array. Anything else, quoted
+// or schema-qualified names included, counts as another cast.
+func textCastsOnly(text string) bool {
+	lower := strings.ToLower(text)
+	for {
+		i := strings.Index(lower, "::")
+		if i < 0 {
+			return true
+		}
+		lower = strings.TrimLeft(lower[i+2:], " ")
+		end := strings.IndexFunc(lower, func(r rune) bool { return (r < 'a' || r > 'z') && r != ' ' && r != '_' })
+		if end < 0 {
+			end = len(lower)
+		}
+		switch strings.TrimSpace(lower[:end]) {
+		case "text", "character varying", "varchar":
+		default:
+			return false
+		}
+		lower = lower[end:]
+	}
 }
 
 // neutralNode checks one predicate node; see neutralPredicate.
@@ -399,11 +430,16 @@ func neutralIdent(n expr.Node, names map[string]bool) bool {
 	if !ok {
 		return false
 	}
+	// A column name may itself contain a dot, so the full name counts as
+	// well as the part after a qualifier.
 	name := strings.ToLower(id.Name)
-	if i := strings.LastIndexByte(name, '.'); i >= 0 {
-		name = name[i+1:]
+	if names[name] {
+		return true
 	}
-	return names[name]
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		return names[name[i+1:]]
+	}
+	return false
 }
 
 // neutralOperand reports whether n may stand beside a neutral column in an

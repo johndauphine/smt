@@ -70,7 +70,7 @@ outside it, and those appear in almost every real table. Widening that
 scope is the next step. Re-measure admission after it.
 
 **After increment A (collation-neutral text).** Character columns under
-non-binary collations are now typed as neutral text (see
+allowlisted collations are now typed as neutral text (see
 [collation-neutral text](#collation-neutral-text)). Admission is still 0
 of 18: the defaults that increment B addresses stop every source.
 
@@ -266,11 +266,12 @@ The allowlist holds collations whose equality on the neutral alphabet is
 plain character identity:
 
 - PostgreSQL: any deterministic collation, which compares equal only for
-  equal bytes. Nondeterministic collations stay outside the scope.
+  equal bytes. Nondeterministic collations stay outside the scope. The
+  catalog query needs PostgreSQL 12 or later.
 - SQL Server: the `Latin1_General_` and `SQL_Latin1_General_` families.
 - MySQL: the `utf8mb4` root, Unicode, general and binary collations, their
-  `utf8mb3` counterparts, and the `latin1` and `ascii` general, Swedish
-  and binary collations.
+  `utf8mb3` counterparts (spelled `utf8_` on MySQL 5.7), and the `latin1`
+  and `ascii` general, Swedish and binary collations.
 
 Language tailorings stay out because they can merge sequences of plain
 letters: under a Hungarian collation, `ccs` equals `cscs`.
@@ -280,22 +281,32 @@ digits, at most the declared length. The test author sees such columns
 with collation `neutral`. Under that alphabet, the allowlisted collations
 agree on equality, uniqueness and foreign-key matching. They need not
 agree on order. One character is also one byte, one UTF-16 unit and one
-code point on every engine. The source scratch rebuild declares a bounded
-neutral column as single-byte `VARCHAR(n)` with a binary collation (ASCII
-on MySQL). A reference into a neutral column must come from a neutral
-column no longer than it.
+code point on every engine. The source scratch rebuild keeps the source
+column's character repertoire under a binary collation. A reference into
+a neutral column must come from a neutral column no longer than it.
 
-Neutral columns may form keys across engines when every key column is
-bounded and the key holds at most 400 neutral characters, which stays
-inside SQL Server's 900-byte key limit. Same-engine pairs keep their
-source limits.
+Because test values are neutral, the scratch comparison cannot see a
+narrower character set or a smaller text tier. So a whole-script
+candidate must declare a neutral column at least as wide as its source:
+a multi-byte repertoire (`NVARCHAR` on SQL Server, `utf8mb4` or another
+multi-byte set on MySQL) unless the source is single-byte, and for an
+unbounded column a capacity tier no smaller than the source's (MySQL
+`TEXT` and `MEDIUMTEXT` hold less than `LONGTEXT`, SQL Server `MAX` and
+PostgreSQL `text`).
+
+Across engines, neutral columns may form keys when every key column is
+bounded and the key fits SQL Server's 900-byte limit, counting two bytes
+a neutral character and 17 bytes for each other key column. On a MySQL
+target, a table's bounded neutral columns must fit 60,000 bytes at four
+bytes a character. Same-engine pairs keep their source limits.
 
 A CHECK or filtered-index predicate that touches a neutral column stays
 in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
 neutral columns, neutral string literals and `NULL`, combined with `AND`,
 `OR` and `NOT`. Ordering comparisons, `LIKE`, functions such as `UPPER`
 and numeric or hexadecimal literals keep the table outside the scope, as
-does any predicate the expression parser does not recognize.
+do PostgreSQL casts to any type other than `text` or `varchar` and any
+predicate the expression parser does not recognize.
 
 ## Additional PostgreSQL coverage
 

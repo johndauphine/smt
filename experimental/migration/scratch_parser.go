@@ -139,7 +139,26 @@ type scratchParser struct {
 	names      NameMap
 	result     parsedDDL
 	sourceFile bool // discover local names only for the operator-supplied source
+	// decl describes the last neutral text declaration columnType parsed.
+	decl neutralDecl
 }
+
+// neutralDecl is what a neutral text declaration promises to store: wide
+// marks a repertoire beyond single-byte character sets, and tier ranks the
+// capacity of an unbounded declaration (0 for a bounded one).
+type neutralDecl struct {
+	wide bool
+	tier int
+}
+
+// Unbounded text capacity tiers, ordered: MySQL TEXT and MEDIUMTEXT hold
+// less than LONGTEXT, SQL Server MAX and PostgreSQL text.
+const (
+	tierBounded = iota
+	tierText
+	tierMedium
+	tierMax
+)
 
 // ParseScratchDDL recognizes the complete positive DDL subset. A caller
 // cannot select individual spans or skip surrounding text for validation.
@@ -418,6 +437,8 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 		typed = !numericType(kind)
 	} else if typed && kind != string(shape.kind) && !(kind == neutralTextKind && shape.neutral) || !typed && !numericType(kind) {
 		return p.invalid("candidate column domain differs from the frozen action domain")
+	} else if kind == neutralTextKind && !neutralDeclFits(p.catalog.Engine, col, shape, p.decl) {
+		return p.invalid("neutral text declaration narrows the source repertoire or capacity")
 	}
 	seen := make(map[string]bool)
 	identityAllowed := kind == "bigint" || kind == "int" || kind == "integer" || kind == "smallint"
@@ -480,6 +501,7 @@ func (p *scratchParser) columnType() (string, error) {
 	}
 	kind := strings.ToLower(p.tokens[p.i].text)
 	p.i++
+	p.decl = neutralDecl{wide: p.engine == "postgres"}
 	switch kind {
 	case "smallint", "int", "integer", "bigint":
 	case "tinyint", "mediumint":
@@ -530,10 +552,14 @@ func (p *scratchParser) columnType() (string, error) {
 			return string(Text), nil
 		}
 		p.i = save
+		p.decl.tier = tierMax
 		return neutralTextKind, p.neutralCollation()
 	case "tinytext", "mediumtext":
 		if p.engine != "mysql" {
 			return "", p.invalid("expected a MySQL text tier")
+		}
+		if kind == "mediumtext" {
+			p.decl.tier = tierMedium
 		}
 		return neutralTextKind, p.neutralCollation()
 	case "datetime", "datetime2":
@@ -554,6 +580,7 @@ func (p *scratchParser) columnType() (string, error) {
 			}
 			return neutralTextKind, p.neutralCollation()
 		case p.engine == "mysql" && kind == "text":
+			p.decl.tier = tierText
 			return neutralTextKind, p.neutralCollation()
 		case p.engine != "postgres":
 			return "", p.invalid("typed text requires the PostgreSQL adapter")
@@ -582,6 +609,9 @@ func (p *scratchParser) columnType() (string, error) {
 			}
 		}
 		p.i = save
+		if kind == "text" {
+			p.decl.tier = tierMax
+		}
 		return neutralTextKind, p.neutralCollation()
 	case "date":
 		return string(Date), nil
@@ -636,6 +666,10 @@ func (p *scratchParser) mssqlText(kind string) (string, error) {
 	if err := p.expect(")"); err != nil {
 		return "", err
 	}
+	p.decl.wide = kind == "nvarchar"
+	if unbounded {
+		p.decl.tier = tierMax
+	}
 	if unbounded && kind == "nvarchar" {
 		save := p.i
 		if p.take("COLLATE") && p.take(sqlServerTextCollation) {
@@ -677,6 +711,7 @@ func (p *scratchParser) neutralCollation() error {
 		if !neutralCharsets[strings.ToLower(charset)] {
 			return p.invalid("character set is outside the neutral text subset")
 		}
+		p.decl.wide = wideMySQLCharset(strings.ToLower(charset))
 	}
 	if !p.take("COLLATE") {
 		return nil
@@ -693,11 +728,36 @@ func (p *scratchParser) neutralCollation() error {
 		return err
 	case "mysql":
 		collation = strings.ToLower(collation)
+		charset, _, _ := strings.Cut(collation, "_")
+		p.decl.wide = wideMySQLCharset(charset)
+	case "mssql":
+		p.decl.wide = p.decl.wide || strings.Contains(strings.ToUpper(collation), "_UTF8")
 	}
 	if !neutralCollationAllowed(p.engine, collation) {
 		return p.invalid("collation is outside the neutral text subset")
 	}
 	return nil
+}
+
+// wideMySQLCharset reports whether a MySQL character set stores more than
+// single-byte characters.
+func wideMySQLCharset(charset string) bool {
+	return charset != "latin1" && charset != "ascii"
+}
+
+// neutralDeclFits reports whether a candidate's neutral declaration keeps
+// the source column's repertoire and, when unbounded, its capacity tier.
+// The scratch comparison measures neutral values only, which fit any
+// repertoire, so a candidate that could not store the source's other
+// characters or long values would otherwise pass as verified.
+func neutralDeclFits(engine string, col ColumnFact, shape typedShape, decl neutralDecl) bool {
+	if neutralSourceWide(engine, col) && !decl.wide {
+		return false
+	}
+	if shape.length >= 0 {
+		return decl.tier == tierBounded
+	}
+	return decl.tier >= neutralSourceTier(engine, col)
 }
 
 // requiredTypeLength parses a mandatory (n) with n in [minimum, maximum].

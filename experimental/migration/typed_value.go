@@ -87,10 +87,15 @@ type typedShape struct {
 // an unbounded target type and no longer share its length.
 const maxNeutralLength = 4000
 
-// maxNeutralKeyChars caps the bounded neutral characters in one cross-engine
-// key: 400 two-byte characters stay inside SQL Server's 900-byte key with
-// room for the key's other columns.
-const maxNeutralKeyChars = 400
+// Cross-engine byte budgets for neutral text (see typedPairAllowed).
+// maxKeyColumnBytes covers the widest other key column in scope, a
+// DECIMAL(38) at 17 bytes. maxNeutralRowBytes leaves room under MySQL's
+// 65,535-byte row for the table's other columns.
+const (
+	maxKeyBytes        = 900
+	maxKeyColumnBytes  = 17
+	maxNeutralRowBytes = 60000
+)
 
 // neutralText reports whether text is a valid test value for a neutral
 // column of the given length: lowercase ASCII letters and digits only, at
@@ -182,8 +187,38 @@ var neutralMySQLCollations = map[string]bool{
 	"utf8mb4_0900_bin": true, "utf8mb4_bin": true, "utf8mb4_general_ci": true,
 	"utf8mb4_unicode_ci": true, "utf8mb4_unicode_520_ci": true,
 	"utf8mb3_general_ci": true, "utf8mb3_unicode_ci": true, "utf8mb3_bin": true,
+	// MySQL 5.7 spells the utf8mb3 collations utf8_.
+	"utf8_general_ci": true, "utf8_unicode_ci": true, "utf8_bin": true,
 	"latin1_swedish_ci": true, "latin1_general_ci": true, "latin1_general_cs": true,
 	"latin1_bin": true, "ascii_general_ci": true, "ascii_bin": true,
+}
+
+// neutralSourceWide reports whether a neutral source column can hold more
+// than single-byte characters: always on PostgreSQL (whose encoding SMT
+// checks separately), for NVARCHAR or a _UTF8 collation on SQL Server, and
+// for any MySQL character set other than latin1 and ascii.
+func neutralSourceWide(engine string, col ColumnFact) bool {
+	switch engine {
+	case "mssql":
+		return strings.EqualFold(col.NativeType, "nvarchar") || strings.Contains(strings.ToUpper(col.Collation), "_UTF8")
+	case "mysql":
+		charset, _, _ := strings.Cut(strings.ToLower(col.Collation), "_")
+		return wideMySQLCharset(charset)
+	}
+	return true
+}
+
+// neutralSourceTier ranks an unbounded neutral source column's capacity.
+func neutralSourceTier(engine string, col ColumnFact) int {
+	if engine == "mysql" {
+		switch strings.ToLower(strings.TrimSpace(col.NativeType)) {
+		case "text":
+			return tierText
+		case "mediumtext":
+			return tierMedium
+		}
+	}
+	return tierMax
 }
 
 // neutralCollationAllowed reports whether a column collation keeps equality
@@ -197,7 +232,9 @@ func neutralCollationAllowed(engine, collation string) bool {
 	case "postgres":
 		return strings.HasPrefix(collation, "other:")
 	case "mssql":
-		return strings.HasPrefix(collation, "Latin1_General_") || strings.HasPrefix(collation, "SQL_Latin1_General_")
+		// SQL Server collation names are case-insensitive.
+		upper := strings.ToUpper(collation)
+		return strings.HasPrefix(upper, "LATIN1_GENERAL_") || strings.HasPrefix(upper, "SQL_LATIN1_GENERAL_")
 	case "mysql":
 		return neutralMySQLCollations[collation]
 	}
@@ -312,9 +349,14 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 	switch shape.kind {
 	case Text:
 		if shape.neutral && shape.length > 0 {
-			// Neutral values are ASCII, so a single-byte VARCHAR holds them
-			// on every engine without doubling the scratch storage.
-			return "VARCHAR(" + strconv.FormatInt(shape.length, 10) + ")", nil
+			// The rebuild keeps the source repertoire, because it is parsed
+			// like a candidate (see neutralDeclFits). Single-byte sources
+			// stay single-byte.
+			n := strconv.FormatInt(shape.length, 10)
+			if engine == "mssql" && neutralSourceWide(engine, col) {
+				return "NVARCHAR(" + n + ")", nil
+			}
+			return "VARCHAR(" + n + ")", nil
 		}
 		switch engine {
 		case "mssql":
@@ -432,22 +474,36 @@ func typedPairAllowed(c Catalog, target string) bool {
 	}
 	for _, t := range c.Tables {
 		// Neutral text shares its length unit and comparison semantics on
-		// every engine. Keys still meet byte limits (SQL Server 900 bytes,
-		// MySQL 3072), so a cross-engine key may hold no unbounded neutral
-		// column and at most maxNeutralKeyChars bounded neutral characters,
-		// which leaves room for the key's other columns.
+		// every engine, but keys and rows still meet byte limits. A
+		// cross-engine key may hold no unbounded neutral column, and must fit
+		// SQL Server's 900-byte key at two bytes a neutral character and
+		// maxKeyColumnBytes for each other column (MySQL's 3072-byte key at
+		// four bytes a character is then also met). A MySQL row must fit
+		// its 65,535 bytes at four bytes a bounded neutral character.
+		var rowBytes int64
+		for _, col := range t.ColumnFacts {
+			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.neutral && shape.length > 0 {
+				rowBytes += 4*shape.length + 2
+			}
+		}
+		if target == "mysql" && rowBytes > maxNeutralRowBytes {
+			return false
+		}
 		for _, obj := range t.Objects {
-			var chars int64
+			var keyBytes int64
 			for _, name := range obj.Columns {
 				col, _ := columnFact(t, name)
-				if shape, ok := columnTypedShape(c.Engine, col); ok && shape.neutral {
-					if shape.length < 0 {
-						return false
-					}
-					chars += shape.length
+				shape, ok := columnTypedShape(c.Engine, col)
+				switch {
+				case ok && shape.neutral && shape.length < 0:
+					return false
+				case ok && shape.neutral:
+					keyBytes += 2 * shape.length
+				default:
+					keyBytes += maxKeyColumnBytes
 				}
 			}
-			if chars > maxNeutralKeyChars {
+			if obj.Kind != CheckObject && obj.Kind != ForeignObject && keyBytes > maxKeyBytes {
 				return false
 			}
 		}

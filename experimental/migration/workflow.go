@@ -600,7 +600,15 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. Use only CREATE TABLE statements in parent-first order. Put every foreign key constraint and every secondary INDEX name (columns) inside its CREATE TABLE. No ALTER TABLE, standalone indexes, AUTO_INCREMENT, ENGINE or table options."
 		}
 		if hasTypedColumns(b.Catalog) {
-			r.Instructions += " Declare each text column with collation neutral with its shown length as VARCHAR(n) (NVARCHAR(n) on SQL Server), or as unbounded text when its length is unbounded, without a COLLATE clause."
+			r.Instructions += " Declare each text column with collation neutral with its shown length and no COLLATE clause as "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += "VARCHAR(n), or TEXT when its length is unbounded."
+			case "mysql":
+				r.Instructions += "VARCHAR(n) CHARACTER SET utf8mb4, or LONGTEXT CHARACTER SET utf8mb4 when its length is unbounded."
+			case "mssql":
+				r.Instructions += "NVARCHAR(n), or NVARCHAR(MAX) when its length is unbounded."
+			}
 			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text that is not neutral, binary and local timestamps use exactly these target declarations respectively: "
 			switch r.TargetEngine {
 			case "postgres":

@@ -77,7 +77,7 @@ func TestNeutralTextScratchAndProgram(t *testing.T) {
 	}{
 		{"postgres", "VARCHAR(20)", "character varying", ColumnFact{NativeType: "character varying(20)", Length: pointer(20), Collation: "other:default"}, 20},
 		{"postgres", "TEXT", "text", ColumnFact{NativeType: "text", Collation: "other:default"}, 0},
-		{"mssql", "VARCHAR(20)", "nvarchar", ColumnFact{NativeType: "nvarchar", Length: pointer(40), Collation: "Latin1_General_CI_AS"}, 20},
+		{"mssql", "NVARCHAR(20)", "nvarchar", ColumnFact{NativeType: "nvarchar", Length: pointer(40), Collation: "Latin1_General_CI_AS"}, 20},
 		{"mssql", "NVARCHAR(MAX)", "varchar", ColumnFact{NativeType: "varchar", Length: pointer(-1), Collation: "Latin1_General_CI_AS"}, -1},
 		{"mysql", "VARCHAR(50)", "varchar", ColumnFact{NativeType: "varchar(50)", Length: pointer(50), Collation: "utf8mb4_0900_ai_ci"}, 50},
 		{"mysql", "LONGTEXT", "text", ColumnFact{NativeType: "text", Collation: "utf8mb4_0900_ai_ci"}, 65535},
@@ -126,6 +126,10 @@ func TestNeutralTextPairsAndLiterals(t *testing.T) {
 		"((code)::text = ANY ((ARRAY['a1'::character varying, 'b2'::character varying])::text[]))":         false,
 		"CHECK (((code)::text = ANY ((ARRAY['a1'::character varying, 'b2'::character varying])::text[])))": false,
 		"CHECK ((code)::text ~~ 'a%'::text)": true,
+		"((code)::cid = 'a1'::text)":         true,
+		"((code)::integer = '5'::integer)":   true,
+		"((code)::\"char\" = 'a')":           true,
+		"((code)::public.cid = 'a1'::text)":  true,
 	} {
 		c.Tables[0].Objects = []CatalogObject{{Kind: CheckObject, Name: "ck", Definition: definition, Enabled: true, Trusted: true}}
 		found := false
@@ -164,9 +168,9 @@ func neutralReadBack(c Catalog) Catalog {
 	case "postgres":
 		col.Collation = "pg_catalog.C"
 	case "mssql":
-		col.NativeType, col.Length, col.Collation = "varchar", pointer(40), sqlServerTextCollation
+		col.Collation = sqlServerTextCollation
 	case "mysql":
-		col.Collation = "ascii_bin"
+		col.Collation = mysqlTextCollation
 	}
 	back.Description = describeCatalog(back)
 	return back
@@ -179,12 +183,12 @@ func neutralReadBack(c Catalog) Catalog {
 func TestNeutralTextRoundTrip(t *testing.T) {
 	translated := map[string][2]string{
 		"postgres": {`VARCHAR(40) COLLATE pg_catalog."C"`, "VARCHAR(40)"},
-		"mssql":    {"VARCHAR(40) COLLATE " + sqlServerTextCollation, "NVARCHAR(40)"},
-		"mysql":    {"VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin", "VARCHAR(40)"},
+		"mssql":    {"NVARCHAR(40) COLLATE " + sqlServerTextCollation, "NVARCHAR(40)"},
+		"mysql":    {"VARCHAR(40) CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation, "VARCHAR(40) CHARACTER SET utf8mb4"},
 	}
 	tailored := map[string]string{
-		"postgres": "", "mssql": "VARCHAR(40) COLLATE Hungarian_CI_AS",
-		"mysql": "VARCHAR(40) COLLATE utf8mb4_hu_0900_ai_ci",
+		"postgres": "", "mssql": "NVARCHAR(40) COLLATE Hungarian_CI_AS",
+		"mysql": "VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_hu_0900_ai_ci",
 	}
 	for _, cell := range QualificationMatrix() {
 		t.Run(cell.Source+"_to_"+cell.Target, func(t *testing.T) {
@@ -233,14 +237,46 @@ func TestNeutralKeysAndReferences(t *testing.T) {
 				{Name: "b", Ordinal: 2, NativeType: "text", Collation: collation}},
 			Objects: []CatalogObject{{Kind: PrimaryObject, Name: "pk", Columns: []string{"a"}, Enabled: true, Trusted: true}}}}}
 	}
-	if !typedPairAllowed(key(400, "utf8mb4_general_ci"), "mssql") {
-		t.Fatal("400-character neutral key refused")
+	if !typedPairAllowed(key(450, "utf8mb4_general_ci"), "mssql") {
+		t.Fatal("450-character neutral key refused")
 	}
-	if typedPairAllowed(key(401, "utf8mb4_general_ci"), "mssql") {
+	if typedPairAllowed(key(451, "utf8mb4_general_ci"), "mssql") {
 		t.Fatal("oversized neutral key admitted across engines")
 	}
-	if !typedPairAllowed(key(401, "utf8mb4_general_ci"), "mysql") {
+	if !typedPairAllowed(key(451, "utf8mb4_general_ci"), "mysql") {
 		t.Fatal("same-engine key refused")
+	}
+	// Other key columns count at 17 bytes each: 441 characters and one
+	// more column fit 900 bytes, 442 do not.
+	for length, want := range map[int64]bool{441: true, 442: false} {
+		c := key(length, "utf8mb4_general_ci")
+		c.Tables[0].Columns = append(c.Tables[0].Columns, "n")
+		c.Tables[0].ColumnFacts = append(c.Tables[0].ColumnFacts, ColumnFact{Name: "n", Ordinal: 3, NativeType: "bigint", Precision: pointer(19), Scale: pointer(0)})
+		c.Tables[0].Objects[0].Columns = []string{"a", "n"}
+		if typedPairAllowed(c, "postgres") != want {
+			t.Errorf("composite key with %d neutral characters: want %v", length, want)
+		}
+	}
+	// MySQL rows hold 65,535 bytes: sixteen 1000-character utf8mb4
+	// columns exceed the neutral budget on a MySQL target only.
+	wide := key(40, "utf8mb4_general_ci")
+	wide.Tables[0].Objects = nil
+	for i := range 16 {
+		name := fmt.Sprintf("w%d", i)
+		wide.Tables[0].Columns = append(wide.Tables[0].Columns, name)
+		wide.Tables[0].ColumnFacts = append(wide.Tables[0].ColumnFacts, ColumnFact{Name: name, Ordinal: 3 + i, NativeType: "varchar(1000)", Length: pointer(1000), Collation: "utf8mb4_general_ci"})
+	}
+	wide.Engine = "postgres"
+	for i := range wide.Tables[0].ColumnFacts {
+		col := &wide.Tables[0].ColumnFacts[i]
+		if col.Length != nil {
+			col.NativeType, col.Collation = fmt.Sprintf("character varying(%d)", *col.Length), "other:default"
+		} else {
+			col.Collation = "other:default"
+		}
+	}
+	if typedPairAllowed(wide, "mysql") || !typedPairAllowed(wide, "mssql") {
+		t.Fatal("MySQL neutral row budget not applied to MySQL targets only")
 	}
 	c := key(40, "utf8mb4_general_ci")
 	c.Tables[0].Objects[0].Columns = []string{"b"}
@@ -265,5 +301,117 @@ func TestNeutralKeysAndReferences(t *testing.T) {
 		if got != want {
 			t.Errorf("reference from %s into neutral varchar(40): got %v", column, got)
 		}
+	}
+}
+
+// unboundedNeutralCommerce gives the commerce display name an unbounded
+// neutral declaration: PostgreSQL text, SQL Server nvarchar(max) and MySQL
+// TEXT (the smallest unbounded tier).
+func unboundedNeutralCommerce(engine, namespace string) Catalog {
+	c := commerceCatalog(engine, namespace)
+	col := &c.Tables[0].ColumnFacts[2]
+	switch engine {
+	case "postgres":
+		col.NativeType, col.Length, col.Collation = "text", nil, "other:default"
+	case "mssql":
+		col.NativeType, col.Length, col.Collation = "nvarchar", pointer(-1), "Latin1_General_CI_AS"
+	case "mysql":
+		col.NativeType, col.Length, col.Collation = "text", nil, "utf8mb4_0900_ai_ci"
+	}
+	c.Description = describeCatalog(c)
+	return c
+}
+
+// TestNeutralCandidateFidelity pins the candidate rules that keep a
+// neutral declaration from narrowing the source column: the repertoire
+// must stay multi-byte, an unbounded column keeps at least its capacity
+// tier, a binary text source refuses a neutral declaration, and a read-back
+// under a collation outside the allowlist fails the comparison.
+func TestNeutralCandidateFidelity(t *testing.T) {
+	parse := func(src, dst Catalog, cell QualificationCell, from, to string) error {
+		t.Helper()
+		req := commerceRequest(t, cell, dst.Profile.Version)
+		names, err := FreezeNames(src, req.TargetProfile, req.TargetOverrides)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql := commerceDDL(t, dst)
+		candidate := strings.Replace(sql, from, to, 1)
+		if candidate == sql {
+			t.Fatalf("source copy lacks %s:\n%s", from, sql)
+		}
+		_, err = parseScratchDDL(ValidationRequest{Catalog: src, Names: names, Script: candidate})
+		return err
+	}
+	bounded := map[string]string{
+		"postgres": `VARCHAR(40) COLLATE pg_catalog."C"`,
+		"mssql":    "NVARCHAR(40) COLLATE " + sqlServerTextCollation,
+		"mysql":    "VARCHAR(40) CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation,
+	}
+	unbounded := map[string]string{
+		"postgres": `TEXT COLLATE pg_catalog."C"`,
+		"mssql":    "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation,
+		"mysql":    "LONGTEXT CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation,
+	}
+	for _, cell := range QualificationMatrix() {
+		t.Run(cell.Source+"_to_"+cell.Target, func(t *testing.T) {
+			src, dst := neutralCommerce(cell.Source, "source"), neutralCommerce(cell.Target, "target")
+			narrow := map[string][]string{
+				"mssql": {"VARCHAR(40)", "VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS"},
+				"mysql": {"VARCHAR(40)", "VARCHAR(40) CHARACTER SET latin1", "VARCHAR(40) COLLATE latin1_swedish_ci"},
+			}[cell.Target]
+			for _, form := range narrow {
+				if err := parse(src, dst, cell, bounded[cell.Target], form); err == nil {
+					t.Errorf("single-byte candidate accepted for a multi-byte source: %s", form)
+				}
+			}
+
+			src, dst = unboundedNeutralCommerce(cell.Source, "source"), unboundedNeutralCommerce(cell.Target, "target")
+			forms := map[string]map[string]bool{
+				"postgres": {"TEXT": true},
+				"mssql":    {"NVARCHAR(MAX)": true, "VARCHAR(MAX)": false},
+				"mysql": {"LONGTEXT CHARACTER SET utf8mb4": true, "TEXT CHARACTER SET utf8mb4": cell.Source == "mysql",
+					"MEDIUMTEXT CHARACTER SET utf8mb4": cell.Source == "mysql", "LONGTEXT CHARACTER SET latin1": false},
+			}[cell.Target]
+			for form, want := range forms {
+				if err := parse(src, dst, cell, unbounded[cell.Target], form); (err == nil) != want {
+					t.Errorf("unbounded candidate %s: accepted %v, want %v (%v)", form, err == nil, want, err)
+				}
+			}
+
+			// A binary text source column keeps its pinned declaration.
+			src, dst = commerceCatalog(cell.Source, "source"), commerceCatalog(cell.Target, "target")
+			plain := map[string]string{"postgres": "TEXT", "mssql": "NVARCHAR(MAX)", "mysql": "LONGTEXT CHARACTER SET utf8mb4"}[cell.Target]
+			if err := parse(src, dst, cell, unbounded[cell.Target], plain); err == nil {
+				t.Errorf("neutral declaration accepted for a binary text source: %s", plain)
+			}
+		})
+	}
+
+	// A target read back under a collation outside the allowlist, or a
+	// nondeterministic PostgreSQL one, fails the comparison.
+	for engine, collation := range map[string]string{
+		"postgres": "nondeterministic:ci", "mssql": "Hungarian_CI_AS", "mysql": "utf8mb4_hu_0900_ai_ci",
+	} {
+		src := neutralCommerce(engine, "source")
+		profile := src.Profile
+		profile.Namespace = ""
+		names, err := FreezeNames(src, profile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back := neutralReadBack(src)
+		back.Tables[0].ColumnFacts[2].Collation = collation
+		back.Description = describeCatalog(back)
+		if build, err := compareScratchCatalog(src, back, names, false, nil); err == nil && build.Fidelity == FidelityPass {
+			t.Errorf("%s read-back under %s passed", engine, collation)
+		}
+	}
+
+	// A neutral column whose name contains a dot is still recognized.
+	c := Catalog{Engine: "mssql", Tables: []Table{{Name: "t", Columns: []string{"a.b"},
+		ColumnFacts: []ColumnFact{{Name: "a.b", Ordinal: 1, NativeType: "nvarchar", Length: pointer(20), Collation: "Latin1_General_CI_AS"}}}}}
+	if neutralPredicate("mssql", "([a.b]<'m')", neutralColumns("mssql", c.Tables[0])) {
+		t.Fatal("ordering predicate on a dotted neutral column admitted")
 	}
 }

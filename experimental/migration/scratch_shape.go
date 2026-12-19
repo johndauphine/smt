@@ -184,8 +184,8 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 				case "mssql":
 					field += " COLLATE " + sqlServerTextCollation
 				case "mysql":
-					if shape.neutral && shape.length > 0 {
-						// Bounded neutral text is ASCII: one byte a character.
+					if shape.neutral && shape.length > 0 && !neutralSourceWide(c.Engine, col) {
+						// A single-byte neutral source stays single-byte.
 						field += " CHARACTER SET ascii COLLATE ascii_bin"
 						break
 					}
