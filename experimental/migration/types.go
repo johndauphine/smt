@@ -371,6 +371,10 @@ type ReferenceResult struct {
 	First  []StepObservation
 	Second []StepObservation
 	Issue  string
+	// repairStep is the one-based position of a connected step that both
+	// source runs rejected for a reason SMT could not attribute, or zero.
+	// It lives only for the run that observed it and is never saved.
+	repairStep int
 }
 
 type CaseCounts struct {

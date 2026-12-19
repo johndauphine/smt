@@ -10,6 +10,8 @@ import (
 // Discard a rejected proposal before asking for another. Only bounded static
 // diagnostics from the public catalog and protocol can cross this boundary.
 // In particular, the author never sees controls, holdouts or observations.
+// The one exception is connectedRepair's feedback, which names only the
+// position of a connected step the author chose, never what was observed.
 func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]Case, error) {
 	r := &b.Report
 	for {

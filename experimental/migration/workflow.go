@@ -280,38 +280,31 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 
 	// The test author runs first. The initial translator request is built from
 	// the same catalog and its own instructions, independently of the reply.
-	cases, err := proposeTests(ctx, b, deps.TestAuthor, req.MaxTestRepairs)
-	if err != nil {
-		return err
-	}
-	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
-	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
-	if err != nil {
-		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
-		return &RunError{StageProposal, err.Error()}
-	}
-	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
-		return &RunError{StageProposal, "case_compilation_failed"}
-	}
-	b.Holdouts, err = freezeHoldouts(req.Holdouts, b.Tests, b.Catalog, r.Required)
-	if err != nil {
-		return &RunError{StageProposal, err.Error()}
-	}
-	if err := compileFrozen(b.Holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
-		return &RunError{StageProposal, "holdout_compilation_failed"}
-	}
-	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...)
-	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
-	if req.Draft {
-		return planDraft(ctx, b, deps)
-	}
-	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
-	if err != nil {
-		return err
-	}
-	for i, test := range b.Tests {
-		if connected(test.Case) && b.Source[i].Issue != "" {
-			return &RunError{StageReference, b.Source[i].Issue}
+	// A connected scenario that fails on the source earns the author one
+	// repair, which names only the failing step it chose (issue 261). The
+	// repair adds one entry to r.TestRepairs, so the allowance grows by one
+	// and the static repairs keep their own budget.
+	for repairs := req.MaxTestRepairs; ; repairs++ {
+		cases, err := proposeTests(ctx, b, deps.TestAuthor, repairs)
+		if err != nil {
+			return err
+		}
+		if err := freezeSuite(b, controls, req, cases); err != nil {
+			return err
+		}
+		if req.Draft {
+			return planDraft(ctx, b, deps)
+		}
+		b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
+		if err != nil {
+			return err
+		}
+		retry, err := repairConnectedReference(b, repairs > req.MaxTestRepairs)
+		if err != nil {
+			return err
+		}
+		if !retry {
+			break
 		}
 	}
 	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
@@ -496,6 +489,54 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 	b.DraftScript = script
 	r.Stop, r.Outcome = "rehearsal_not_run", DraftOnly
 	return nil
+}
+
+// freezeSuite freezes the proposed cases and the holdouts and compiles both,
+// recording the proposal's findings and counts on the report.
+func freezeSuite(b *Bundle, controls []Case, req Request, cases []Case) error {
+	r := &b.Report
+	var err error
+	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
+	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
+	if err != nil {
+		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "case_compilation_failed"}
+	}
+	b.Holdouts, err = freezeHoldouts(req.Holdouts, b.Tests, b.Catalog, r.Required)
+	if err != nil {
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "holdout_compilation_failed"}
+	}
+	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...)
+	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
+	return nil
+}
+
+// repairConnectedReference checks the connected scenario's source
+// reference. A failure with one step to blame earns the author one repair:
+// while spent is false it records observation-free feedback on the report
+// and asks for a new proposal. Any other failure stops the run, as before.
+func repairConnectedReference(b *Bundle, spent bool) (bool, error) {
+	r := &b.Report
+	for i, test := range b.Tests {
+		if !connected(test.Case) || b.Source[i].Issue == "" {
+			continue
+		}
+		feedback, ok := connectedRepair(test.Case, b.Source[i], connectedLayout(b.Catalog, r.Required))
+		if spent || !ok {
+			return false, &RunError{StageReference, b.Source[i].Issue}
+		}
+		logging.Info("run %s: connected scenario failed on the source; asking the test author for one repair", r.RunID)
+		logging.Debug("connected repair: table step %d, operation %s", feedback.Step, feedback.Operation)
+		r.TestRepairs = append(r.TestRepairs, feedback)
+		return true, nil
+	}
+	return false, nil
 }
 
 func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {

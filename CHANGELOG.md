@@ -84,6 +84,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   expression IR is reported as `ON UPDATE of <column>`, not as the
   column's default.
 
+### Fixed
+
+- **Connected test scenarios no longer fail on link tables**
+  ([#260](https://github.com/johndauphine/smt/issues/260)). A positive
+  update in a new proposal may change only the columns SMT lists for its
+  table. That excludes foreign key columns, and columns another table
+  references without `ON UPDATE CASCADE`. A table with no such column
+  makes the run use independent cases. Frozen cases from earlier runs
+  replay as before.
+- **One source failure no longer ends a connected run unrepaired**
+  ([#261](https://github.com/johndauphine/smt/issues/261)). The test
+  author gets one replacement proposal. Its feedback names only the failing
+  step's table, operation and position, never the source's observation.
+
 ## [1.6.0] - 2026-12-18
 
 SMT 1.6 can translate and test a set of related tables from a SQL file or

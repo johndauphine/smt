@@ -277,8 +277,18 @@ request a replacement suite when an update repeats the inserted values.
 If a parent update could have changed the column through a cascade, SMT
 checks the resulting row on the source. Every planned null probe
 must produce a verified source rejection on the intended column with no
-change to any observed table. Later writes still count. A failure in the
-source reference stops translation. Read the action and rejection counts
+change to any observed table. Later writes still count. A positive update
+may change only the columns listed for its table. Foreign key columns are
+never listed, because each parent has only one row. Neither is a column
+that another table references without `ON UPDATE CASCADE`. A schema with
+a table that has no such column, such as a link table, uses independent
+cases instead.
+
+If the connected sequence fails on the source, SMT asks the test author
+for one replacement suite. The request names only the failing step's
+table, operation and position (`connected_source_step_failed`), and
+never what the source observed. This repair does not count against
+`MaxTestRepairs`. A second failure stops translation. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 

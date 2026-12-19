@@ -144,6 +144,16 @@ the recommendations for all three.
   out of scope. Apply stays a separate milestone that needs its own
   decision, as the design record already says.
 
+**Decision 7 · approved · 19 December 2026.** Issue 261 asked what a
+connected scenario should do when one source action fails. The owner chose
+a bounded repair. The test author gets one more proposal, and its feedback
+names only the failing step's table, operation and position in that
+table's case, all of which the author chose. It never carries the source's
+observation. The repair is separate from `MaxTestRepairs`, and a second
+failure stops the run as before. The rejected options were falling back
+to independent cases, and keeping the stop with a separate outcome
+category.
+
 ## How a run works
 
 1. **Preflight.** Unchanged: mode, consent, lab trust, scratch attestation.

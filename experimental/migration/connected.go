@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 // A connected scenario avoids repeating an arbitrarily deep chain of parent
@@ -17,18 +19,25 @@ const connectedIntro = `Return raw JSON only: {"cases":[{"id":"example_case","st
 const connectedInserts = `Each case contains exactly one insert with "values" for a representative row. Omit generated identity and computed fields. Supply required values, exercise optional fields, and respect keys, checks and precision. Use {"from":"parent_table","column":"parent_column"} to bind foreign keys to the inserted parent. Use ordinary decimal JSON numbers without exponent for numeric fields. SMT schedules the inserts in dependency order. Do not duplicate setup. Keep the full reply under 64 KiB.`
 const connectedInstructions = `Each case contains the following steps in order:
 1. "insert" with "values" for one representative row. Include all ordinary required fields without defaults. Omit generated identity and computed columns. Exercise optional fields. Supply realistic values satisfying all keys, checks, lengths and precision.
-2. "update" with "values" changing a writable non-key column to a genuinely different valid value.
+2. "update" with "values" changing one or more of the table's listed update columns to a genuinely different valid value. Never update a foreign key column: each parent has only one row.
 3. If a required writable non-primary-key column exists, include a second "update" assigning exactly one such column null to probe rejection. Otherwise omit this step.
 4. "delete" without values.
 Every update and delete must have "where" containing exactly all primary key columns of this table. Each key value must be {"from":"exact_table","column":"exact_key"} referencing this table's own inserted row. Use the same reference format to bind each foreign key to the corresponding parent row on insert. Never guess generated keys. Use ordinary decimal JSON numbers without exponent for numeric fields, or {"bind":"int64","value":"9007199254740993"} for large integers.
 The cases share ONE database. SMT schedules all inserts in dependency order, then valid updates, required-field probes and deletes in reverse dependency order. Do not duplicate parent setup. Keep the full reply under 64 KiB. Table order and eligible null probes follow.
 `
 
+// connectedTable is one table's place in the connected scenario.
+//
+// writable holds every non-key column a frozen update may name, and
+// probes the required ones a null probe may clear. changeable is the
+// narrower set a new proposal's positive update may change: it leaves out
+// foreign key columns, because each parent has only one row to point at,
+// and columns another table references without ON UPDATE CASCADE, because
+// the referencing child row still exists when the update runs.
 type connectedTable struct {
-	name                   string
-	insertsOnly            bool
-	keys, writable, probes []string
-	cascadeColumns         []string
+	name                               string
+	insertsOnly                        bool
+	keys, writable, changeable, probes []string
 }
 
 // Retain independent short cases for small schemas, partial scopes and
@@ -40,17 +49,32 @@ func connectedLayout(c Catalog, scope []Operation) []connectedTable {
 	}
 	deps := map[string][]string{}
 	byName := map[string]connectedTable{}
+	// referenced[table][column] marks a column that some foreign key reads
+	// without cascading an update, so changing it would orphan the child.
+	referenced := map[string]map[string]bool{}
+	for _, t := range c.Tables {
+		for _, obj := range t.Objects {
+			if obj.Kind != ForeignObject || obj.OnUpdate == "CASCADE" {
+				continue
+			}
+			if referenced[obj.RefTable] == nil {
+				referenced[obj.RefTable] = map[string]bool{}
+			}
+			for _, col := range obj.RefColumns {
+				referenced[obj.RefTable][col] = true
+			}
+		}
+	}
 	for _, t := range c.Tables {
 		plan := connectedTable{name: t.Name, insertsOnly: insertsOnly}
+		var links []string
 		for _, obj := range t.Objects {
 			switch obj.Kind {
 			case PrimaryObject:
 				plan.keys = obj.Columns
 			case ForeignObject:
 				deps[t.Name] = append(deps[t.Name], obj.RefTable)
-				if obj.OnUpdate == "CASCADE" || obj.OnUpdate == "SET NULL" || obj.OnUpdate == "SET DEFAULT" {
-					plan.cascadeColumns = append(plan.cascadeColumns, obj.Columns...)
-				}
+				links = append(links, obj.Columns...)
 			}
 		}
 		if !insertsOnly && len(plan.keys) == 0 {
@@ -61,11 +85,19 @@ func connectedLayout(c Catalog, scope []Operation) []connectedTable {
 				continue
 			}
 			plan.writable = append(plan.writable, col.Name)
+			if !slices.Contains(links, col.Name) && !referenced[t.Name][col.Name] {
+				plan.changeable = append(plan.changeable, col.Name)
+			}
 			if !col.Nullable {
+				// Clearing a required foreign key is still a valid
+				// rejection probe, so links stay probe candidates.
 				plan.probes = append(plan.probes, col.Name)
 			}
 		}
-		if !insertsOnly && len(plan.writable) == 0 {
+		if !insertsOnly && len(plan.changeable) == 0 {
+			// A link table, for example, has nothing a positive update can
+			// change, so the run falls back to independent cases.
+			logging.Debug("connected layout: table %d has no changeable column", len(byName)+1)
 			return nil
 		}
 		byName[t.Name] = plan
@@ -89,9 +121,9 @@ func connectedPrompt(layout []connectedTable) string {
 	b.WriteString(connectedIntro + connectedInstructions)
 	for _, t := range layout {
 		if len(t.probes) == 0 {
-			fmt.Fprintf(&b, "%q primary key %q, omit the null probe.\n", t.name, t.keys)
+			fmt.Fprintf(&b, "%q primary key %q, update columns %q, omit the null probe.\n", t.name, t.keys, t.changeable)
 		} else {
-			fmt.Fprintf(&b, "%q primary key %q, choose one null probe from %q.\n", t.name, t.keys, t.probes)
+			fmt.Fprintf(&b, "%q primary key %q, update columns %q, choose one null probe from %q.\n", t.name, t.keys, t.changeable, t.probes)
 		}
 	}
 	return b.String()
@@ -145,14 +177,25 @@ func (t connectedTable) check(a Action, i int) TestFeedback {
 	return f
 }
 
-// Catch obvious no-ops while the author can still replace the proposal.
-// If a parent update could already have changed a value, leave the decision
-// to the actual source observation. No frozen case is rewritten here.
-func (t connectedTable) repeatsInsert(insert, update Action) bool {
-	for col, v := range update.Values {
-		if slices.Contains(t.cascadeColumns, col) {
+// changesOnly reports whether a proposed positive update names only the
+// table's changeable columns. It applies to new proposals alone: a frozen
+// case from an earlier run is checked by check, which still accepts any
+// writable column, so recorded bundles replay as before.
+func (t connectedTable) changesOnly(update Action) bool {
+	for col := range update.Values {
+		if !slices.Contains(t.changeable, col) {
 			return false
 		}
+	}
+	return true
+}
+
+// Catch obvious no-ops while the author can still replace the proposal.
+// changesOnly has already confined the update to columns no foreign key
+// cascades into, so the inserted values are the row's current values.
+// No frozen case is rewritten here.
+func (t connectedTable) repeatsInsert(insert, update Action) bool {
+	for col, v := range update.Values {
 		if v == (Value{Kind: Reference, From: t.name, Column: col}) {
 			continue
 		}
@@ -202,6 +245,9 @@ func connectCases(cases []Case, layout []connectedTable) (Case, TestFeedback) {
 		if t.insertsOnly {
 			combined.ID = connectedInsertID
 			continue
+		}
+		if !t.changesOnly(steps[1]) {
+			return Case{}, TestFeedback{Issue: "update_outside_listed_columns", Table: t.name, Step: 2, Operation: Update}
 		}
 		if t.repeatsInsert(steps[0], steps[1]) {
 			return Case{}, TestFeedback{Issue: "update_repeats_inserted_values", Table: t.name, Step: 2, Operation: Update}
@@ -298,38 +344,97 @@ func nullProbe(c Case, i int) bool {
 // Verify each source effect before using the sequence as a reference.
 // A correct rejection does not end a connected scenario.
 func connectedReferenceIssue(c Case, steps []StepObservation) string {
+	issue, _ := connectedStepIssue(c, steps)
+	return issue
+}
+
+// connectedStepIssue is connectedReferenceIssue plus the zero-based index
+// of the step that failed, or -1 when no single step is to blame.
+func connectedStepIssue(c Case, steps []StepObservation) (string, int) {
 	if len(steps) != len(c.Steps) {
-		return "source_setup_rejected"
+		if n := len(steps); n > 0 && steps[n-1].Step >= 1 && steps[n-1].Step <= len(c.Steps) {
+			// Observation stops at the rejected setup step.
+			return "source_setup_rejected", steps[n-1].Step - 1
+		}
+		return "source_setup_rejected", -1
 	}
 	for i, ob := range steps {
 		a := c.Steps[i]
 		if ob.Affected == nil {
-			return "source_observation_incomplete"
+			// An incomplete observation is not the author's step.
+			return "source_observation_incomplete", -1
 		}
 		if nullProbe(c, i) {
 			col := sortedKeys(a.Values)[0]
 			if i == 0 || ob.Kind != Rejected || *ob.Affected != 0 || ob.Reason == nil || *ob.Reason != (Reason{RejectNull, a.Table, col}) || jsonDigest(steps[i-1].Tables) != jsonDigest(ob.Tables) {
-				return "source_null_probe_unconfirmed"
+				return "source_null_probe_unconfirmed", i
 			}
 			continue
 		}
 		if ob.Kind != Accepted || *ob.Affected != 1 {
-			return "source_direct_write_unconfirmed"
+			return "source_direct_write_unconfirmed", i
 		}
 		if a.Op == Delete && rowCount(ob.Tables, a.Table) != 0 {
-			return "source_delete_unconfirmed"
+			return "source_delete_unconfirmed", i
 		}
 		if a.Op == Update {
 			if i == 0 || rowCount(ob.Tables, a.Table) != 1 {
-				return "source_update_unconfirmed"
+				return "source_update_unconfirmed", i
 			}
 			prior := steps[i-1].Tables
 			for k, t := range ob.Tables {
 				if t.Table == a.Table && (k >= len(prior) || prior[k].Table != t.Table || jsonDigest(t.Rows) == jsonDigest(prior[k].Rows)) {
-					return "source_update_unchanged"
+					return "source_update_unchanged", i
 				}
 			}
 		}
 	}
-	return ""
+	return "", -1
+}
+
+// connectedRepairIssue is the one fixed code the test author sees when its
+// connected scenario fails on the source. The author learns only which of
+// its own steps failed, never what the source observed.
+const connectedRepairIssue = "connected_source_step_failed"
+
+// connectedRepair names the failing step of a connected reference as
+// observation-free feedback: the table and operation the author chose, and
+// the step's position within that table's own case. It reports false when
+// the reference has no single failing step, such as disagreeing runs.
+func connectedRepair(c Case, ref ReferenceResult, layout []connectedTable) (TestFeedback, bool) {
+	if ref.Issue == "" {
+		return TestFeedback{}, false
+	}
+	i := ref.repairStep - 1
+	if i < 0 {
+		if ref.Issue == "source_observation_incomplete" || ref.Issue == "source_observations_disagree" ||
+			len(ref.First) == 0 || jsonDigest(ref.First) != jsonDigest(ref.Second) {
+			return TestFeedback{}, false
+		}
+		_, i = connectedStepIssue(c, ref.First)
+	}
+	if i < 0 || i >= len(c.Steps) {
+		return TestFeedback{}, false
+	}
+	a := c.Steps[i]
+	position := 0
+	for _, t := range layout {
+		if t.name != a.Table {
+			continue
+		}
+		switch {
+		case a.Op == Insert:
+			position = 1
+		case nullProbe(c, i):
+			position = 3
+		case a.Op == Update:
+			position = 2
+		case a.Op == Delete:
+			position = len(t.ops())
+		}
+	}
+	if position == 0 {
+		return TestFeedback{}, false
+	}
+	return TestFeedback{Issue: connectedRepairIssue, Table: a.Table, Step: position, Operation: a.Op}, true
 }
