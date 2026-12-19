@@ -19,6 +19,7 @@ package migration
 // the observed behaviour, not the text a model wrote.
 
 import (
+	"context"
 	"slices"
 
 	"github.com/johndauphine/smt/internal/ddl/gaps"
@@ -92,7 +93,8 @@ func sourceGapEvidence(g GapReport, tests []FrozenCase, source []ReferenceResult
 				}
 			case gaps.Check:
 				switch {
-				case ob.Kind == Accepted && (a.Op == Insert || a.Op == Update):
+				// A write that changed no row never evaluated the check.
+				case ob.Kind == Accepted && (a.Op == Insert || a.Op == Update) && ob.Affected != nil && *ob.Affected > 0:
 					drove, accepted = true, true
 				case ob.Kind == Rejected && ob.Reason != nil && *ob.Reason == (Reason{RejectCheck, g.Table, g.Site}):
 					drove, attributed = true, true
@@ -155,20 +157,59 @@ func caseMatched(results []CaseResult, id string) bool {
 
 // repairGapCoverage spends the run's one reference-based repair on gaps
 // the suite failed to exercise or could not tell from their absence
-// (decision 9). It reports whether it asked for a new proposal: never when
-// spent, and never when every gap passes gates 1 and 3.
-func repairGapCoverage(b *Bundle, spent bool) bool {
+// (decision 9). When it asks for a new proposal it returns a copy of the
+// bundle holding the suite it replaced, for keepBetterSuite; it returns nil
+// when spent, and when every gap passes gates 1 and 3.
+func repairGapCoverage(b *Bundle, spent bool) *Bundle {
 	if !b.Hybrid || spent {
-		return false
+		return nil
 	}
 	ids := uncoveredGaps(b.Report.Gaps, b.Tests, b.Source)
 	if len(ids) == 0 {
-		return false
+		return nil
 	}
 	logging.Info("hybrid run %s: %d gaps lack source coverage; asking the test author for one repair", b.Report.RunID, len(ids))
+	kept := *b
 	b.Report.TestRepairs = append(b.Report.TestRepairs, TestFeedback{Issue: gapCoverageUnconfirmed, Gaps: ids})
 	discardSuite(b, gapCoverageUnconfirmed)
-	return true
+	return &kept
+}
+
+// Issues recorded when the gap repair's replacement is itself discarded.
+const (
+	gapRepairFailed    = "gap_repair_failed"
+	gapRepairNotBetter = "gap_repair_not_better"
+)
+
+// keepBetterSuite settles the gap repair. A gap repair answers advisory
+// coverage findings, so it must never cost the run: when the replacement
+// fails anywhere from proposal through its source reference, or leaves at
+// least as many gaps uncovered, the suite it replaced comes back with its
+// reference, and the replacement is recorded as the discarded suite. It
+// returns an error only for a cancelled run.
+func keepBetterSuite(ctx context.Context, b *Bundle, kept *Bundle, err error) error {
+	r := &b.Report
+	issue := ""
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return err
+	case err != nil:
+		issue = gapRepairFailed
+		logging.Info("hybrid run %s: the gap repair's replacement failed (%v); keeping the earlier suite", r.RunID, err)
+	default:
+		before := len(uncoveredGaps(kept.Report.Gaps, kept.Tests, kept.Source))
+		after := len(uncoveredGaps(r.Gaps, b.Tests, b.Source))
+		if after < before {
+			logging.Info("hybrid run %s: the gap repair left %d of %d gaps uncovered", r.RunID, after, before)
+			return nil
+		}
+		issue = gapRepairNotBetter
+		logging.Info("hybrid run %s: the gap repair left %d gaps uncovered, not fewer than %d; keeping the earlier suite", r.RunID, after, before)
+	}
+	r.DiscardedSuites[len(r.DiscardedSuites)-1] = DiscardedSuite{SuiteSHA: r.SuiteSHA, Issue: issue}
+	b.Tests, b.Holdouts, b.Source, b.SourceBuild = kept.Tests, kept.Holdouts, kept.Source, kept.SourceBuild
+	r.SuiteSHA, r.Counts, r.Excluded, r.ProposalIssues = kept.Report.SuiteSHA, kept.Report.Counts, kept.Report.Excluded, kept.Report.ProposalIssues
+	return nil
 }
 
 // discardSuite records the frozen suite a repair replaces and clears its

@@ -5,6 +5,7 @@ package migration
 // TestUnexercisedAndInsensitiveGapsBlockVerification.
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -157,7 +158,7 @@ func TestGapRepairIsSharedAndNamesGapsOnly(t *testing.T) {
 			Report: Report{SuiteSHA: "suite", Gaps: []GapReport{gateDefault, gateCheck}}}
 	}
 	b := bundle()
-	if !repairGapCoverage(b, false) {
+	if repairGapCoverage(b, false) == nil {
 		t.Fatal("uncovered gaps earned no repair")
 	}
 	want := TestFeedback{Issue: gapCoverageUnconfirmed, Gaps: []string{gateDefault.ID, gateCheck.ID}}
@@ -170,17 +171,17 @@ func TestGapRepairIsSharedAndNamesGapsOnly(t *testing.T) {
 		t.Fatalf("discarded %+v, %d tests left", r.DiscardedSuites, len(b.Tests))
 	}
 	// Spent, non-hybrid and fully covered runs get no repair.
-	if repairGapCoverage(bundle(), true) {
+	if repairGapCoverage(bundle(), true) != nil {
 		t.Fatal("repair granted after the run's one repair was spent")
 	}
 	plain := bundle()
 	plain.Hybrid = false
-	if repairGapCoverage(plain, false) {
+	if repairGapCoverage(plain, false) != nil {
 		t.Fatal("non-hybrid run got a gap repair")
 	}
 	covered := bundle()
 	covered.Tests, covered.Source = suite(omitted("5"), supplied, checkRejected)
-	if repairGapCoverage(covered, false) || covered.Report.TestRepairs != nil {
+	if repairGapCoverage(covered, false) != nil || covered.Report.TestRepairs != nil {
 		t.Fatal("covered gaps earned a repair")
 	}
 }
@@ -196,5 +197,88 @@ func TestUncoveredGapsAreNotCorrected(t *testing.T) {
 	base := &Correction{CaseID: tests[0].Case.ID, Step: 1}
 	if got := correctedGaps(attempt, base, tests, program); !slices.Equal(got, []string{gateDefault.ID}) {
 		t.Fatalf("corrected %q", got)
+	}
+}
+
+// writeCase is a one-step write to table, accepted by the source with
+// affected rows, for the check gate's accepted-write half.
+func writeCase(id string, op Operation, table string, affected int64) func() (FrozenCase, ReferenceResult) {
+	return func() (FrozenCase, ReferenceResult) {
+		c := Case{ID: id, Steps: []Action{{Op: op, Table: table, Values: map[string]Value{"c": num("2")}}}}
+		steps := []StepObservation{{Step: 1, Kind: Accepted, Affected: &affected, Tables: []TableSnapshot{{Table: table, Rows: []map[string]Value{}}}}}
+		return FrozenCase{Case: c, Digest: jsonDigest(c.Steps)}, ReferenceResult{ID: id, First: steps, Second: steps}
+	}
+}
+
+// Review finding: only a write that changed a row of the check's table
+// evaluated the check, so only such a write counts as its accepted half.
+func TestCheckGateNeedsAnEffectiveWriteToItsTable(t *testing.T) {
+	for _, trial := range []struct {
+		name  string
+		write func() (FrozenCase, ReferenceResult)
+		want  string
+	}{
+		{"update changing a row", writeCase("updates_t", Update, "t", 1), gapVerified},
+		{"update changing no row", writeCase("updates_nothing", Update, "t", 0), gapNotExercised},
+		{"delete", writeCase("deletes_t", Delete, "t", 1), gapNotExercised},
+		{"write to another table", writeCase("inserts_u", Insert, "u", 1), gapNotExercised},
+	} {
+		tests, refs := suite(trial.write, checkRejected)
+		got := judgeOne(gateCheck, tests, refs, matchedAttempt(tests))
+		if trial.want == gapVerified && got.Status != gapVerified || trial.want != gapVerified && got.Reason != trial.want {
+			t.Errorf("%s: %+v", trial.name, got)
+		}
+	}
+}
+
+// Review finding: the gap repair answers advisory findings, so a
+// replacement that fails or covers no more gaps gives the earlier suite
+// back, with its reference, and is itself recorded as discarded.
+func TestGapRepairNeverCostsTheRun(t *testing.T) {
+	tests, refs := suite(supplied, omitted(""))
+	start := func() (*Bundle, *Bundle) {
+		b := &Bundle{Hybrid: true, Tests: slices.Clone(tests), Source: slices.Clone(refs),
+			Report: Report{SuiteSHA: "first", Gaps: []GapReport{gateDefault, gateCheck}}}
+		kept := repairGapCoverage(b, false)
+		if kept == nil {
+			t.Fatal("uncovered gaps earned no repair")
+		}
+		return b, kept
+	}
+	restored := func(name string, b *Bundle, discarded DiscardedSuite) {
+		r := b.Report
+		if r.SuiteSHA != "first" || len(b.Tests) != 2 || len(b.Source) != 2 || len(r.TestRepairs) != 1 ||
+			!slices.Equal(r.DiscardedSuites, []DiscardedSuite{discarded}) {
+			t.Errorf("%s: suite %q, %d tests, discarded %+v", name, r.SuiteSHA, len(b.Tests), r.DiscardedSuites)
+		}
+	}
+
+	b, kept := start()
+	if err := keepBetterSuite(t.Context(), b, kept, &RunError{StageReference, "source_observation_incomplete"}); err != nil {
+		t.Fatalf("failed replacement stopped the run: %v", err)
+	}
+	restored("failed", b, DiscardedSuite{"", gapRepairFailed})
+
+	b, kept = start()
+	b.Tests, b.Source = suite(supplied)
+	b.Report.SuiteSHA = "second"
+	if err := keepBetterSuite(t.Context(), b, kept, nil); err != nil {
+		t.Fatal(err)
+	}
+	restored("not better", b, DiscardedSuite{"second", gapRepairNotBetter})
+
+	b, kept = start()
+	b.Tests, b.Source = suite(omitted("5"))
+	b.Report.SuiteSHA = "second"
+	if err := keepBetterSuite(t.Context(), b, kept, nil); err != nil || b.Report.SuiteSHA != "second" || len(b.Tests) != 1 ||
+		!slices.Equal(b.Report.DiscardedSuites, []DiscardedSuite{{"first", gapCoverageUnconfirmed}}) {
+		t.Fatalf("better replacement not kept: %v, %+v", err, b.Report.DiscardedSuites)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	b, kept = start()
+	if err := keepBetterSuite(ctx, b, kept, ctx.Err()); err == nil {
+		t.Fatal("cancelled run went on")
 	}
 }

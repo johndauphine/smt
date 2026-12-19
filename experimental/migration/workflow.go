@@ -284,29 +284,37 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	// repair, which names only the failing step it chose (issue 261). The
 	// repair adds one entry to r.TestRepairs, so the allowance grows by one
 	// and the static repairs keep their own budget.
+	var kept *Bundle // the suite a gap repair replaced, until the replacement proves better
 	for repairs := req.MaxTestRepairs; ; repairs++ {
 		cases, err := proposeTests(ctx, b, deps.TestAuthor, repairs)
-		if err != nil {
-			return err
+		if err == nil {
+			err = freezeSuite(b, controls, req, cases)
 		}
-		if err := freezeSuite(b, controls, req, cases); err != nil {
-			return err
-		}
-		if req.Draft {
+		if err == nil && req.Draft {
 			return planDraft(ctx, b, deps)
 		}
-		b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
-		if err != nil {
-			return err
+		if err == nil {
+			b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
 		}
 		spent := repairs > req.MaxTestRepairs
-		retry, err := repairConnectedReference(b, spent)
+		retry := false
+		if err == nil {
+			retry, err = repairConnectedReference(b, spent)
+		}
+		if kept != nil {
+			// The gap repair's replacement: spent, so it never retries.
+			if err := keepBetterSuite(ctx, b, kept, err); err != nil {
+				return err
+			}
+			break
+		}
 		if err != nil {
 			return err
 		}
 		if !retry {
 			// The one repair is shared with the gap gates (decision 9).
-			retry = repairGapCoverage(b, spent)
+			kept = repairGapCoverage(b, spent)
+			retry = kept != nil
 		}
 		if !retry {
 			break

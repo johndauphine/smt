@@ -707,9 +707,10 @@ Replay needs no model. It renders the selected attempt again from the
 saved catalog and fills, checks every fill against the grammar again,
 and requires the saved bytes exactly.
 
-**Outcome cap.** Until phase 4's gap gates exist, every gap is reported
-as *unverified, gates not implemented*. A run with gaps can reach
-`incomplete` at best, never `verified_for_suite`.
+**Outcome cap.** Phase 3 reported every gap as *unverified, gates not
+implemented*, so a run with gaps reached `incomplete` at best. Phase 4's
+gap gates now decide each status, and a gap that is not verified still
+caps the run at `incomplete`.
 
 #### Design: fragment grammar as built
 
@@ -1027,11 +1028,17 @@ Phase 4 ships as one pull request in three milestones, each reviewed.
 frozen suite, its source reference and the selected attempt. A default's
 inserted row is found by diffing table snapshots, so connected and
 independent cases are read the same way. Only references without an
-issue count. A run that stops before judgement keeps `gap_not_judged`,
+issue count, and a check's accepted write must have changed a row of
+its table. A run that stops before judgement keeps `gap_not_judged`,
 and one with no rehearsed attempt reports `gap_not_rehearsed`. Build
 corrections still name a gap the suite does not cover, because a
 fragment that fails to build is wrong whatever the suite covers; only
-behaviour corrections skip it. The done-criterion is pinned by
+behaviour corrections skip it. The gap repair keeps the suite it
+replaced until the replacement proves better: a replacement that fails
+before or during its source reference, or leaves at least as many gaps
+uncovered, is recorded as discarded (`gap_repair_failed`,
+`gap_repair_not_better`) and the earlier suite and its reference come
+back, so the repair never costs the run. The done-criterion is pinned by
 `TestUnexercisedAndInsensitiveGapsBlockVerification`: a suite that
 matches the source on every case still records `incomplete`, with
 `gap_not_exercised` or `gap_tests_insensitive`.

@@ -458,9 +458,9 @@ type Report struct {
 	// run, such as "deterministic". It is empty for Plan, where the
 	// translator writes every candidate.
 	CandidateAuthor string `json:",omitempty"`
-	// Gaps lists every gap of a hybrid run with its verification status.
-	// Until the gap gates exist each one is unverified, and a run with
-	// gaps reaches incomplete at best.
+	// Gaps lists every gap of a hybrid run with its verification status
+	// from the three gap gates (gap_gates.go). A gap that is not verified
+	// caps the run at incomplete.
 	Gaps []GapReport `json:",omitempty"`
 }
 

@@ -18,8 +18,8 @@ package migration
 //   - The attempt budget, repeated-candidate detection and no-regression
 //     selection are those of Plan. A schema with no gaps makes no
 //     translator call.
-//   - Until the gap gates of phase 4 exist, every gap is reported as
-//     unverified and a run with gaps reaches incomplete at best.
+//   - The gap gates (gap_gates.go) give every gap its status. A gap that
+//     is not verified caps the run at incomplete.
 
 import (
 	"context"
@@ -470,8 +470,8 @@ func runHybrid(ctx context.Context, b *Bundle, deps Dependencies, req Request, s
 
 // validHybridEvidence checks a saved bundle's hybrid fields. A hybrid
 // bundle is current, has no candidate author, and lists exactly the gaps
-// its catalog's skeleton holds, each unverified. Any other bundle carries
-// no hybrid field at all.
+// its catalog's skeleton holds, each with the status the gap gates give
+// on its saved evidence. Any other bundle carries no hybrid field at all.
 func validHybridEvidence(b Bundle) bool {
 	r := b.Report
 	if !b.Hybrid {

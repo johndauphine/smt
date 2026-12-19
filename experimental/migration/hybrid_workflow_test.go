@@ -79,7 +79,15 @@ func hybridPlan(t *testing.T, catalog func(engine, namespace string) Catalog, tr
 // description the test author received.
 func hybridPlanWithAuthor(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB)) (Result, error, *fakeScratchDB, string) {
 	t.Helper()
+	return hybridPlanAuthoredBy(t, catalog, translator, prepare, func(int) string { return nativeRoutesCases })
+}
+
+// hybridPlanAuthoredBy is hybridPlanWithAuthor with the test author's
+// reply chosen per call, counted from one.
+func hybridPlanAuthoredBy(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB), reply func(call int) string) (Result, error, *fakeScratchDB, string) {
+	t.Helper()
 	var description string
+	calls := 0
 	factory, sourceDB, targetDB, _ := scratchFixture(t, "mssql", "postgres", false)
 	sourceDB.catalog = catalog("mssql", sourceDB.trust.Namespace)
 	targetDB.catalog = catalog("postgres", targetDB.trust.Namespace)
@@ -93,7 +101,8 @@ func hybridPlanWithAuthor(t *testing.T, catalog func(engine, namespace string) C
 			Translator: translator,
 			TestAuthor: scratchFixtureModel(func(r ModelRequest) (string, error) {
 				description = r.SourceDescription
-				return nativeRoutesCases, nil
+				calls++
+				return reply(calls), nil
 			}),
 			Source: scratchFixtureCatalog{catalog("mssql", "carrier")}, Scratch: factory, Artifacts: &MemoryArtifacts{},
 		})
@@ -139,8 +148,13 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 		t.Fatalf("gaps = %+v", r.Gaps)
 	}
 	if len(r.TestRepairs) != 1 || r.TestRepairs[0].Issue != gapCoverageUnconfirmed || !slices.Equal(r.TestRepairs[0].Gaps, []string{status[gaps.Check].ID}) ||
-		len(r.DiscardedSuites) != 1 || r.TestCalls != 2 {
-		t.Fatalf("gap repair: %+v, discarded %+v, %d author calls", r.TestRepairs, r.DiscardedSuites, r.TestCalls)
+		r.TestCalls != 2 {
+		t.Fatalf("gap repair: %+v, %d author calls", r.TestRepairs, r.TestCalls)
+	}
+	// The author sent the same suite again, which covers no more gaps, so
+	// the run kept the first one and discarded the replacement.
+	if !slices.Equal(r.DiscardedSuites, []DiscardedSuite{{r.SuiteSHA, gapRepairNotBetter}}) {
+		t.Fatalf("discarded %+v", r.DiscardedSuites)
 	}
 	var check, def string
 	for _, g := range r.Gaps {
@@ -561,5 +575,26 @@ func TestHTTPModelSendsHybridRequests(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Review finding: a gap repair whose replacement fails never costs the
+// run. The author's second reply is not JSON and no static repair is
+// left, so the first suite and its reference come back and the run goes
+// on to the same outcome.
+func TestPlanHybridSurvivesAFailedGapRepair(t *testing.T) {
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{byKind(routesCheck, routesDefault)}}
+	result, err, _, _ := hybridPlanAuthoredBy(t, hybridRoutesCatalog, translator, nil, func(call int) string {
+		if call == 1 {
+			return nativeRoutesCases
+		}
+		return "not json"
+	})
+	r := result.Bundle.Report
+	if err != nil || r.Selected == nil || r.Outcome != Incomplete || r.TestCalls != 2 || len(result.Bundle.Tests) == 0 {
+		t.Fatalf("plan: %v, stop %s, outcome %s, %d author calls", err, r.Stop, r.Outcome, r.TestCalls)
+	}
+	if !slices.Equal(r.DiscardedSuites, []DiscardedSuite{{"", gapRepairFailed}}) || r.SuiteSHA == "" {
+		t.Fatalf("discarded %+v, suite %q", r.DiscardedSuites, r.SuiteSHA)
 	}
 }

@@ -78,7 +78,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   caps the outcome at `incomplete`. A gap the suite does not cover may
   earn the run's one source-based repair, which names only gap IDs
   (`gap_coverage_unconfirmed`), and a behaviour correction never names
-  it. Replay recomputes every status from the saved evidence.
+  it. That repair never stops the run: a replacement that fails, or
+  covers no more gaps, is discarded and the earlier suite is kept.
+  Replay recomputes every status from the saved evidence. Hybrid bundles
+  saved before the gates existed no longer replay.
 
 ### Changed
 

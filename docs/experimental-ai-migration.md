@@ -309,7 +309,28 @@ table and a case that breaks the check. Before freezing, SMT can spend a
 (`gap_coverage_not_planned`, with the gap ID only). This review never
 stops the run: if the replacement fails, SMT keeps the earlier proposal.
 A rejection case that cannot freeze is dropped, and other findings in
-rejection cases are advisory in the same way. Read the action and rejection counts
+rejection cases are advisory in the same way.
+
+After the source reference, each gap of a hybrid run gets a status:
+`verified`, or `unverified` with a reason. `gap_not_exercised`: no
+confirmed source case drove it (a default needs an accepted insert that
+omits its column; a check needs a write that changed a row of its table
+and a rejection that names it). `gap_tests_insensitive`: the suite cannot
+tell the gap from its absence (the default stored NULL).
+`gap_not_rehearsed`: no attempt reached behavioural comparison.
+`gap_behaviour_differs`: a case that exercised the gap did not match the
+source. `gap_not_judged`: the run stopped before the gates ran. A gap that
+is not verified caps the run at `incomplete`, and corrections never name a
+gap the suite does not cover.
+
+A run gets one source-based test repair, shared between a failed
+connected scenario and the gap gates. When gaps are not exercised or not
+sensitive, SMT asks the test author for one replacement suite, with
+`gap_coverage_unconfirmed` and the gap IDs only. This repair also never
+stops the run: if the replacement fails anywhere up to its source
+reference, or leaves at least as many gaps uncovered, SMT keeps the
+earlier suite and records the replacement under `DiscardedSuites`
+(`gap_repair_failed` or `gap_repair_not_better`). Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
