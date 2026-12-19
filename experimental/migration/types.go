@@ -386,8 +386,12 @@ type Report struct {
 	Holdout         *Attempt `json:",omitempty"`
 	Stop            string
 	MaxOutputTokens int
-	DDLCalls        int
+	DDLCalls        int // translator calls; always zero for Verify
 	TestCalls       int
+	// CandidateAuthor names who wrote the rehearsed candidate in a Verify
+	// run, such as "deterministic". It is empty for Plan, where the
+	// translator writes every candidate.
+	CandidateAuthor string `json:",omitempty"`
 }
 
 type Bundle struct {

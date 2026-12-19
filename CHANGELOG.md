@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Experimental `Verify` entry point** in
+  `github.com/johndauphine/smt/experimental/migration`. It runs the
+  behavioural harness on a complete candidate written by a trusted author,
+  such as SMT's deterministic renderer, with no translator role. The
+  candidate still passes the whole-script validation, is rehearsed once
+  without correction, and can be replayed like any verified result. Reports
+  record the candidate's author and zero translator calls. This is step one
+  of phase 1 of the [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md).
+
 ## [1.6.0] - 2026-12-18
 
 SMT 1.6 can translate and test a set of related tables from a SQL file or

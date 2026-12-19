@@ -253,7 +253,10 @@ useful on its own: it tests the deterministic renderer against the source.
 
 - Add a `Verify` entry point beside `Plan` and `Replay`. It takes a
   candidate from a trusted author and runs test authoring, reference
-  capture, build, comparison and replay. No translator role.
+  capture, build, comparison and replay. No translator role. *Implemented
+  in `experimental/migration/verify.go`. The candidate still passes the
+  whole-script validation, so deterministic output must fit that grammar
+  until the source-copy and CLI items below land.*
 - Use the deterministic renderer's same-dialect output for the source
   copy.
 - Add a CLI form that verifies deterministic output for the configured

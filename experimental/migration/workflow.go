@@ -28,7 +28,17 @@ const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "v
 
 const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
+// Plan runs whole-script AI migration: the test author freezes a suite, the
+// translator writes complete candidates, and each one is rehearsed in scratch
+// until one matches the source or the attempt budget is spent.
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
+	return plan(ctx, req, deps, nil)
+}
+
+// plan is shared by Plan and Verify. A nil candidate means the translator
+// writes the candidates; a non-nil candidate is rehearsed once and the
+// translator role must be absent.
+func plan(ctx context.Context, req Request, deps Dependencies, candidate *trustedCandidate) (Result, error) {
 	if req.Draft && deps.Scratch == nil {
 		deps.Scratch = DraftValidator{}
 	}
@@ -51,7 +61,13 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	}
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
+	if candidate != nil {
+		r.CandidateAuthor = candidate.author
+	}
 	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil && !req.Draft}
+	if candidate != nil && !validCandidate(*candidate, req) {
+		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_verification_candidate"})
+	}
 	switch req.DDLPolicy {
 	case "", PlainDDL:
 	case LocalRowExpression:
@@ -73,11 +89,21 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
 		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
 		req.MaxTestRepairs < 0 || req.MaxTestRepairs > 2 ||
-		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
+		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil ||
+		(deps.Translator == nil) != (candidate != nil) || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
 	if req.Preflight != nil {
-		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
+		check := req.Preflight.Check
+		if candidate != nil {
+			// A translator route in a Verify run would make the evidence
+			// suggest a role that never ran.
+			if req.Preflight.Translator != (ProviderRoute{}) {
+				return finish(ctx, nil, b, &RunError{StagePreflight, "verify_forbids_translator_route"})
+			}
+			check = req.Preflight.checkVerify
+		}
+		if err := check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
 			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
 		}
 		if !req.Preflight.matchesModels(deps.Translator, deps.TestAuthor) {
@@ -115,11 +141,11 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_verified_run_attestation"})
 	}
 
-	err := runPlan(ctx, &b, deps, controls, req)
+	err := runPlan(ctx, &b, deps, controls, req, candidate)
 	return finish(ctx, deps.Artifacts, b, err)
 }
 
-func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request) error {
+func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request, candidate *trustedCandidate) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -235,13 +261,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return a, err
 		},
 		decide: func(attempt Attempt) (bool, *Correction) {
-			if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
-				(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
-				i := len(r.Attempts) - 1
-				r.Selected = &i
-				r.Counts = attempt.Counts
-			}
-			if attemptOutcome(*r) == VerifiedForSuite {
+			if selectAttempt(r, attempt) {
 				return true, nil
 			}
 			feedback := correction(attempt, b.Source, b.Tests)
@@ -251,7 +271,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return false, feedback
 		},
 	}
-	if err := steps.run(ctx, req.MaxAttempts, r); err != nil {
+	run := func() error { return steps.run(ctx, req.MaxAttempts, r) }
+	if candidate != nil {
+		run = func() error { return verifyCandidate(ctx, r, candidate.script, steps.evaluate) }
+	}
+	if err := run(); err != nil {
 		return err
 	}
 	if r.Selected != nil {
@@ -288,6 +312,20 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		}
 	}
 	return nil
+}
+
+// selectAttempt records attempt as the selection when it built with exact
+// fidelity, reached behavioural comparison and improves on the current
+// selection. It reports whether the run is now verified for its suite. The
+// attempt must already be the last entry in r.Attempts.
+func selectAttempt(r *Report, attempt Attempt) bool {
+	if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
+		(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
+		i := len(r.Attempts) - 1
+		r.Selected = &i
+		r.Counts = attempt.Counts
+	}
+	return attemptOutcome(*r) == VerifiedForSuite
 }
 
 // Both Plan and the full CRM qualification use this loop. Only the evaluator
