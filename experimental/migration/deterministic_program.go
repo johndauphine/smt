@@ -456,6 +456,13 @@ func programTypedColumn(source string, shape typedShape, column driver.Column) (
 		}
 	case Date:
 		column.DataType = "date"
+	case Boolean:
+		// The names smt create's readers report; MySQL marks tinyint(1)
+		// through DisplayWidth.
+		column.DataType = map[string]string{"mssql": "bit", "mysql": "tinyint", "postgres": "boolean"}[source]
+		if source == "mysql" {
+			column.DisplayWidth = 1
+		}
 	case Time:
 		if source != "postgres" {
 			return driver.Column{}, fmt.Errorf("time columns are a postgres shape only")

@@ -110,6 +110,21 @@ counted type and collation gaps only.
 | Sakila | 67 | 67 |
 | Northwind | 39 | 39 |
 
+**After booleans.** Boolean columns joined the typed scope (see
+[booleans](#booleans)). Admission is still 0 of 18. All catalog gaps:
+
+| Source schema | After increment B | After booleans |
+|---|---|---|
+| CRM, PostgreSQL | 107 | 85 |
+| CRM, MySQL | 96 | 96 |
+| CRM, SQL Server | 90 | 79 |
+| Pagila | 291 | 287 |
+| Sakila | 67 | 67 |
+| Northwind | 39 | 38 |
+
+MySQL sources do not move, because their `tinyint(1)` columns were
+already in the numeric scope.
+
 Bringing the labs up surfaced one product fix. SQL Server 2022 reports
 `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
 by database-level `VIEW DEFINITION`. The metadata read-only check now
@@ -367,6 +382,18 @@ MySQL reports a literal default unquoted and an expression default with
 non-numeric columns, so all three engines report them alike, and no
 longer treats `DEFAULT_GENERATED` alone as a column-feature gap.
 `ON UPDATE` and invisible columns still are.
+
+## Booleans
+
+PostgreSQL `boolean`, SQL Server `bit` and MySQL's signed `tinyint(1)`
+form one value kind, bound as `{"bind":"boolean","value":"true"}` or
+`"false"` and compared by value. An unsigned `tinyint(1)` stays numeric.
+Scratch snapshots read a boolean as the text `true` or `false`; any
+other integer a MySQL `tinyint(1)` holds reads as itself and fails the
+comparison. A literal default is admitted as `boolean:true` or
+`boolean:false`: `true`/`false` on PostgreSQL and `1`/`0` on SQL Server
+and MySQL. A candidate declares a boolean column as `BOOLEAN`, `BIT` or
+`TINYINT(1)` (MySQL `BOOLEAN` is the same type).
 
 ## Additional PostgreSQL coverage
 

@@ -1137,6 +1137,13 @@ table holds a boolean. A `boolean` value kind covers PostgreSQL
 `boolean`, SQL Server `bit` and MySQL `tinyint(1)`, compared by value,
 with `true` and `false` literal defaults.
 
+*As implemented:* only a signed MySQL `tinyint(1)` is boolean; an
+unsigned one stays numeric. Defaults are `true`/`false` on PostgreSQL
+and `0`/`1` on SQL Server and MySQL. Snapshots read a boolean as the
+text `true` or `false`; any other integer a MySQL `tinyint(1)` holds
+reads as itself, so it fails the comparison rather than passing for
+true.
+
 **C. Offset timestamps.** (after booleans)
 
 - A new value kind, `offset_timestamp`: ISO 8601 with an explicit

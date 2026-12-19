@@ -16,7 +16,7 @@ var postgresTypeNames = []string{"text", "varchar", "bytea", "date", "time", "ti
 
 func boundKind(kind ValueKind) bool {
 	switch kind {
-	case Int64, Text, Bytes, Date, Time, LocalTimestamp:
+	case Int64, Text, Bytes, Date, Time, LocalTimestamp, Boolean:
 		return true
 	default:
 		return false
@@ -35,6 +35,8 @@ func typedLexical(kind ValueKind, text string) bool {
 		return err == nil && hex.EncodeToString(decoded) == text
 	case Date, Time, LocalTimestamp:
 		return temporalValue(kind, text)
+	case Boolean:
+		return text == "true" || text == "false"
 	default:
 		return false
 	}
@@ -277,10 +279,34 @@ const (
 )
 
 func columnTypedShape(engine string, col ColumnFact) (typedShape, bool) {
+	if booleanColumn(engine, col) {
+		return typedShape{kind: Boolean}, true
+	}
 	if shape, ok := binaryTypedShape(engine, col); ok {
 		return shape, true
 	}
 	return neutralTextShape(engine, col)
+}
+
+// booleanColumn recognizes each engine's boolean: PostgreSQL boolean,
+// SQL Server bit and MySQL's tinyint(1) convention (signed, as `smt
+// create` reads it through driver.Column.DisplayWidth). Its values are
+// true and false, compared by value; MySQL may store other integers in
+// tinyint(1), but test values only ever bind true or false.
+func booleanColumn(engine string, col ColumnFact) bool {
+	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
+	if col.Collation != "" || col.Computed != "" || col.StoredComputed {
+		return false
+	}
+	switch engine {
+	case "postgres":
+		return typ == "boolean"
+	case "mssql":
+		return typ == "bit"
+	case "mysql":
+		return typ == "tinyint(1)" && !col.Unsigned
+	}
+	return false
 }
 
 // binaryTypedShape recognizes the original allowlisted shapes: binary
@@ -414,6 +440,14 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 		return "BYTEA", nil
 	case Date:
 		return "DATE", nil
+	case Boolean:
+		switch engine {
+		case "mssql":
+			return "BIT", nil
+		case "mysql":
+			return "TINYINT(1)", nil
+		}
+		return "BOOLEAN", nil
 	case Time:
 		return fmt.Sprintf("TIME(%d) WITHOUT TIME ZONE", shape.timeScale), nil
 	case LocalTimestamp:
@@ -463,6 +497,12 @@ func nativeValue(value Value) (any, error) {
 	case Bytes:
 		if typedLexical(Bytes, value.Text) {
 			return hex.DecodeString(value.Text)
+		}
+	case Boolean:
+		// Every driver binds a Go bool to its engine's boolean: true or
+		// false on PostgreSQL, 1 or 0 for SQL Server bit and MySQL tinyint.
+		if typedLexical(Boolean, value.Text) {
+			return value.Text == "true", nil
 		}
 	}
 	return nil, fmt.Errorf("unsupported wire parameter")

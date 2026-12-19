@@ -313,7 +313,7 @@ func compileFor(c Case, bindings NameMap, catalog Catalog) ([]CompiledStep, erro
 				if validNumber(v.Text) {
 					return v.Text, nil
 				}
-			case Int64, Reference, Text, Bytes, Date, Time, LocalTimestamp:
+			case Int64, Reference, Text, Bytes, Date, Time, LocalTimestamp, Boolean:
 				param := Parameter{Value: v}
 				if v.Kind == Reference {
 					param.Producer = producers[v.From]

@@ -181,6 +181,7 @@ const (
 	Date           ValueKind = "date"
 	Time           ValueKind = "time"
 	LocalTimestamp ValueKind = "local_timestamp"
+	Boolean        ValueKind = "boolean" // "true" or "false"
 	Null           ValueKind = "null"
 	Reference      ValueKind = "reference"
 )

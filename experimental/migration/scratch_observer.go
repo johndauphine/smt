@@ -385,6 +385,20 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				continue
 			}
 			switch shape.kind {
+			case Boolean:
+				// Read a boolean by value. Any other integer a MySQL
+				// tinyint(1) holds reads as itself and fails the lexical
+				// check, so it cannot pass for true.
+				switch s.names.Profile.Engine {
+				case "postgres":
+					projection = "CASE WHEN " + projection + " THEN 'true' WHEN NOT " + projection + " THEN 'false' END"
+				case "mssql":
+					// bit holds only 0 and 1. A CHAR branch would pad
+					// 'true' to the CASE's widest type.
+					projection = "CASE " + projection + " WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"
+				default:
+					projection = "CASE " + projection + " WHEN 1 THEN 'true' WHEN 0 THEN 'false' ELSE CAST(" + projection + " AS CHAR) END"
+				}
 			case Date, Time, LocalTimestamp:
 				switch s.names.Profile.Engine {
 				case "postgres":

@@ -102,6 +102,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report fields per run. The first sweep's hybrid admission baseline
   is in the feature matrix.
 
+- **Booleans in the AI migration typed scope** (phase 5). PostgreSQL
+  `boolean`, SQL Server `bit` and MySQL's signed `tinyint(1)` are one
+  `boolean` value kind, bound and compared as `true` or `false`, with
+  boolean literal defaults. MySQL `tinyint(1)` columns, previously
+  exercised as integers, now take boolean test values.
 - **Typed defaults in the AI migration typed scope** (phase 5). Literal
   and clock defaults on typed columns are rendered by SMT through the
   expression IR in hybrid and deterministic runs. Literal values are

@@ -11,8 +11,9 @@ import (
 // (phase 5, milestone 4, increment B). Two kinds are admitted:
 //
 //   - a literal in the column's typed domain: neutral-alphabet text, an ISO
-//     date, a time or a local timestamp within the column's fractional
-//     precision. Its value is compared exactly.
+//     date, a time, a local timestamp within the column's fractional
+//     precision, or a boolean (true, false, or 1 and 0 on SQL Server and
+//     MySQL). Its value is compared exactly.
 //   - a clock: the current local or UTC timestamp on a local timestamp
 //     column, the current date on a date column and the current time on a
 //     time column. Its value differs between runs and engines, so scratch
@@ -41,6 +42,9 @@ func typedDefault(engine string, shape typedShape, raw string) (typedDefaultClas
 	n = unwrapDefault(n, shape.kind)
 	switch v := n.(type) {
 	case expr.Lit:
+		if shape.kind == Boolean {
+			return booleanDefault(v)
+		}
 		if v.Kind != expr.LitString || v.Bare {
 			return typedDefaultClass{}, false
 		}
@@ -121,6 +125,25 @@ func typedLiteralDefault(shape typedShape, text string) (typedDefaultClass, bool
 	return typedDefaultClass{label: string(shape.kind) + ":" + value.Text, node: expr.Lit{Kind: expr.LitString, Str: literal}}, true
 }
 
+// booleanDefault admits a boolean literal, or 0 or 1 as SQL Server and
+// MySQL spell one.
+func booleanDefault(v expr.Lit) (typedDefaultClass, bool) {
+	var value bool
+	switch {
+	case v.Kind == expr.LitBool:
+		value = v.Bool
+	case v.Kind == expr.LitNumber && (v.Num == "0" || v.Num == "1"):
+		value = v.Num == "1"
+	default:
+		return typedDefaultClass{}, false
+	}
+	label := "boolean:false"
+	if value {
+		label = "boolean:true"
+	}
+	return typedDefaultClass{label: label, node: expr.Lit{Kind: expr.LitBool, Bool: value}}, true
+}
+
 // clockDefault admits a clock call that matches the column's class.
 func clockDefault(kind ValueKind, call expr.Call) (typedDefaultClass, bool) {
 	var label string
@@ -142,7 +165,7 @@ func clockDefault(kind ValueKind, call expr.Call) (typedDefaultClass, bool) {
 // typedDefaultSQL renders an admitted typed default in engine's dialect,
 // through the same expression renderer the deterministic DDL uses.
 func typedDefaultSQL(engine string, shape typedShape, class typedDefaultClass) (string, error) {
-	info := expr.ColInfo{Textual: shape.kind == Text}
+	info := expr.ColInfo{Textual: shape.kind == Text, Boolean: shape.kind == Boolean}
 	if shape.kind == LocalTimestamp || shape.kind == Time {
 		scale := int(shape.timeScale)
 		info.DatetimePrecision = &scale

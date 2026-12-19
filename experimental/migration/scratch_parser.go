@@ -536,9 +536,32 @@ func (p *scratchParser) columnType() (string, error) {
 	}
 	switch kind {
 	case "smallint", "int", "integer", "bigint":
+	case "boolean", "bit":
+		// PostgreSQL boolean, SQL Server bit and MySQL BOOLEAN (an alias
+		// of tinyint(1)) hold the boolean domain.
+		if kind == "bit" && p.engine != "mssql" || kind == "boolean" && p.engine == "mssql" {
+			return "", p.invalid("unsupported boolean declaration")
+		}
+		return string(Boolean), nil
 	case "tinyint", "mediumint":
 		if p.engine == "postgres" || kind == "mediumint" && p.engine == "mssql" {
 			return "", p.invalid("numeric type is unsupported for this engine")
+		}
+		// MySQL tinyint(1) is the boolean convention; a signed one is the
+		// boolean domain (see booleanColumn).
+		if p.engine == "mysql" && kind == "tinyint" {
+			save := p.i
+			if p.take("(") && p.i < len(p.tokens) && p.tokens[p.i].kind == sqlNumber && p.tokens[p.i].text == "1" {
+				p.i++
+				if err := p.expect(")"); err != nil {
+					return "", err
+				}
+				if p.i < len(p.tokens) && strings.EqualFold(p.tokens[p.i].text, "UNSIGNED") {
+					return "", p.invalid("an unsigned tinyint(1) is outside the boolean domain")
+				}
+				return string(Boolean), nil
+			}
+			p.i = save
 		}
 	case "numeric", "decimal":
 		if err := p.expect("("); err != nil {

@@ -179,7 +179,7 @@ func proposalSchema(required []Operation) map[string]any {
 	array := func(item schema, min int) schema { return schema{"type": "array", "items": item, "minItems": min} }
 	text := schema{"type": "string"}
 	reference := object(schema{"from": text, "column": text}, "from", "column")
-	binding := object(schema{"bind": schema{"type": "string", "enum": []ValueKind{Int64, Text, Bytes, Date, Time, LocalTimestamp}}, "value": text}, "bind", "value")
+	binding := object(schema{"bind": schema{"type": "string", "enum": []ValueKind{Int64, Text, Bytes, Date, Time, LocalTimestamp, Boolean}}, "value": text}, "bind", "value")
 	value := schema{"anyOf": []schema{{"type": "number"}, {"type": "null"}, reference, binding}}
 	field := object(schema{"column": text, "value": value}, "column", "value")
 	var actions []schema
