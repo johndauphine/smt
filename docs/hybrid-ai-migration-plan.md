@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Proposal · 19 December 2026 · decisions 1 and 2 approved, decisions 3–5 pending**
+**Proposal · 19 December 2026 · decisions 1–5 approved**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -66,9 +66,9 @@ details and are not mine to make.
 | --- | --- | --- | --- |
 | 1 | The design record says "AI authors the entire candidate and every replacement" and excludes hybrids. Hybrid mode supersedes that for its own path. | Approve for a new mode. Leave the record's text in place and add a dated note that links here. | **Approved** 19 December 2026 |
 | 2 | The scratch policy in `CLAUDE.md` and `AGENTS.md` permits only "the exact bytes of a complete candidate parsed and validated". A hybrid candidate is composed by SMT from deterministic bytes plus validated model fragments. | Amend the policy in a reviewed change before any fragment reaches a database. Keep scratch-only execution, attestation, consent and replay unchanged. | **Approved** 19 December 2026 (option C) |
-| 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). | Pending |
-| 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. | Pending |
-| 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. | Pending |
+| 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). | **Approved** 19 December 2026 |
+| 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. | **Approved** 19 December 2026 |
+| 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. | **Approved** 19 December 2026 |
 
 ### Decision log
 
@@ -109,6 +109,19 @@ Two constraints follow for the fragment grammar. It must be an allowlist
 per target engine, including its functions, because some engines allow
 side effects in defaults. It must also handle MySQL's backslash escapes,
 which `ValidateTargetExpression` does not.
+
+**Decisions 3, 4 and 5 · approved · 19 December 2026.** The owner accepted
+the recommendations for all three.
+
+- **Decision 3.** Whole-script mode stays as an explicit research mode,
+  selected with `generation: ai`. What `auto` selects does not change
+  until hybrid has passed [phase 5](#phase-5-qualify). Making hybrid the
+  default, or the only mode, is deferred to that point, not ruled out.
+- **Decision 4.** `--apply-suggested` stays unchanged for now. Its fate is
+  decided after phase 5, when a verified alternative exists.
+- **Decision 5.** Applying a verified hybrid script to a real target is
+  out of scope. Apply stays a separate milestone that needs its own
+  decision, as the design record already says.
 
 ## How a run works
 
@@ -221,7 +234,7 @@ the unattended rule in the agent guide.
 
 ### Phase 0: Decisions and policy
 
-- Record the owner decisions above. *Done for decisions 1 and 2 on
+- Record the owner decisions above. *Done for decisions 1–5 on
   19 December 2026.*
 - Amend the scratch policy text in `CLAUDE.md` and `AGENTS.md`. *Done on
   19 December 2026, with the wording the owner approved.*
@@ -306,8 +319,9 @@ verified, gaps unverified with reasons, and translator calls.
 
 - Update the operator guide, feature matrix, CLI reference and changelog.
 - Retire the test-only CRM harness.
-- Decide the remaining owner questions: what `auto` selects, and the fate
-  of `--apply-suggested`.
+- Revisit the questions that decisions 3 and 4 deferred to this point:
+  what `auto` selects, and the fate of `--apply-suggested`. Both need the
+  owner's decision on phase 5's evidence.
 
 ## Engineering standards for all phases
 
