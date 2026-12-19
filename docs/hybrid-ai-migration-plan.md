@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Proposal · 19 December 2026 · decision 1 approved, decisions 2–5 pending**
+**Proposal · 19 December 2026 · decisions 1 and 2 approved, decisions 3–5 pending**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -10,11 +10,11 @@ parts are right.
 
 It follows the architecture review in
 [issue 264](https://github.com/johndauphine/smt/issues/264). Nothing here is
-implemented. The owner approved hybrid as a new mode (decision 1) on
-19 December 2026. Work starts once decision 2, the scratch-policy amendment,
-is also made, because phase 0 depends on it. See the
-[owner decisions](#owner-decisions-needed-first) and the
-[decision log](#decision-log).
+implemented. On 19 December 2026 the owner approved hybrid as a new mode
+(decision 1) and the scratch-policy amendment (decision 2). Work can start
+at phase 0. Decisions 3 to 5 are due later in the phases, as their
+recommendations say. See the [owner decisions](#owner-decisions-needed-first)
+and the [decision log](#decision-log).
 
 ## Why change
 
@@ -65,7 +65,7 @@ details and are not mine to make.
 | # | Decision | Recommendation | Status |
 | --- | --- | --- | --- |
 | 1 | The design record says "AI authors the entire candidate and every replacement" and excludes hybrids. Hybrid mode supersedes that for its own path. | Approve for a new mode. Leave the record's text in place and add a dated note that links here. | **Approved** 19 December 2026 |
-| 2 | The scratch policy in `CLAUDE.md` and `AGENTS.md` permits only "the exact bytes of a complete candidate parsed and validated". A hybrid candidate is composed by SMT from deterministic bytes plus validated model fragments. | Amend the policy in a reviewed change before any fragment reaches a database. Keep scratch-only execution, attestation, consent and replay unchanged. | Pending. Blocks phase 0. |
+| 2 | The scratch policy in `CLAUDE.md` and `AGENTS.md` permits only "the exact bytes of a complete candidate parsed and validated". A hybrid candidate is composed by SMT from deterministic bytes plus validated model fragments. | Amend the policy in a reviewed change before any fragment reaches a database. Keep scratch-only execution, attestation, consent and replay unchanged. | **Approved** 19 December 2026 (option C) |
 | 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). | Pending |
 | 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. | Pending |
 | 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. | Pending |
@@ -80,6 +80,35 @@ authors the entire candidate, for hybrid mode only. The rule still governs
 whole-script mode, which is unchanged. The approval does not amend the
 scratch policy (decision 2) and does not decide what `auto` selects
 (decision 3). The design record carries a dated note that points here.
+
+**Decision 2 · approved · 19 December 2026.** The owner approved option C
+for checking model text, and the policy wording that goes with it. Three
+options were weighed:
+
+- **A. Keep the whole-script parser** as the only check. Rejected: the
+  parser would have to accept every gap construct, which recreates the
+  parser growth the review criticised.
+- **B. Two trust levels.** Renderer output is trusted like ordinary
+  `smt create` output. Each model fragment must pass a positive allowlist
+  grammar for its gap kind and target engine, and is inserted unchanged.
+- **C. B plus structural checks on the composed script.** Approved.
+
+The scratch policy in `CLAUDE.md` and `AGENTS.md` now allows two kinds of
+candidate: a whole script validated as before, or a hybrid candidate whose
+bytes outside the gap sites come unchanged from the renderer and whose
+fragments each passed their grammar and sit verbatim at their gap site.
+Both modes record the exact bytes executed, and replay runs those bytes.
+Scratch-only execution, attestation, consent, restricted sessions,
+confirmed cleanup and the absence of any deployment path are unchanged.
+
+Option C adds two checks that implement this policy rather than state it:
+the composed script has exactly the renderer's statements, and no
+fragment spans two statements. Step 7 of the run below carries them.
+
+Two constraints follow for the fragment grammar. It must be an allowlist
+per target engine, including its functions, because some engines allow
+side effects in defaults. It must also handle MySQL's backslash escapes,
+which `ValidateTargetExpression` does not.
 
 ## How a run works
 
@@ -102,6 +131,8 @@ scratch policy (decision 2) and does not decide what `auto` selects
 7. **Validate and compose.** Each fragment passes a positive grammar for
    its kind and target. SMT splices accepted fragments through renderer
    overrides. Deterministic regions must be byte-identical to the skeleton.
+   The composed script must have exactly the skeleton's statements, and no
+   fragment may span two statements.
 8. **Build and check structure.** Run the composed script in target
    scratch. The structural gate applies to everything outside gap sites.
    Gap sites are recorded and exempt, because no expected shape exists.
@@ -190,13 +221,15 @@ the unattended rule in the agent guide.
 
 ### Phase 0: Decisions and policy
 
-- Record the owner decisions above.
-- Amend the scratch policy text in `CLAUDE.md` and `AGENTS.md`.
+- Record the owner decisions above. *Done for decisions 1 and 2 on
+  19 December 2026.*
+- Amend the scratch policy text in `CLAUDE.md` and `AGENTS.md`. *Done on
+  19 December 2026, with the wording the owner approved.*
 - Add `hybrid` to `GenerationMode` and to `ResolveSelection`, refused
   until phase 3 lands.
 
-**Done when** the policy change is reviewed and merged, and existing
-selection tests pass unchanged.
+**Done when** the policy change is merged, and existing selection tests
+pass unchanged.
 
 ### Phase 1: Verify any candidate
 

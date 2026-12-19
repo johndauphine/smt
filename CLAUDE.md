@@ -102,23 +102,30 @@ Deterministic SMT code owns:
 - Schema introspection (`ExtractSchema`, `LoadIndexes`, etc.) through catalog queries against `information_schema` / `sys.*`.
 - Structural diffing (`schemadiff.Compute`) and statement execution (`Writer.ExecRaw`).
 
-AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and production execution retain their deterministic DDL policy. The [experimental scratch policy](#experimental-ai-scratch-execution) defines the scratch-only exception for complete AI-authored candidate bytes.
+AI may be used for optional review (`ai_review.enabled`) and diagnostics. The existing renderer and production execution retain their deterministic DDL policy. The [experimental scratch policy](#experimental-ai-scratch-execution) defines the scratch-only exception for complete AI-authored candidate bytes and, in hybrid mode, for validated model fragments.
 
 ### Experimental AI scratch execution
 
-The experimental AI migration mode may submit only the exact bytes of a
-complete candidate parsed and validated for the chosen engine and namespace.
-Execution is confined to administrator-designated scratch environments, with
-independent attestation of identities, scoped privileges and isolation. The
-mode requires phase-specific preflight, consent before remote disclosure,
-restricted sessions, confirmed cleanup and model-free replay of a verified
-candidate. The normal deterministic DDL policy continues to govern production
-paths. AI migration has no deployment connection or apply operation.
+The experimental AI migration mode may execute only two kinds of candidate.
+In whole-script mode it is the exact bytes of a complete candidate parsed and
+validated for the chosen engine and namespace. In hybrid mode it is a
+candidate composed by SMT. Every byte outside the gap sites comes unchanged
+from the deterministic renderer. Each model fragment passes the fragment
+grammar for its gap kind and target, and is placed verbatim at its gap site.
+In both modes SMT records the exact bytes it executes, and replay executes
+those same bytes. Execution is confined to administrator-designated scratch
+environments, with independent attestation of identities, scoped privileges
+and isolation. The mode requires phase-specific preflight, consent before
+remote disclosure, restricted sessions, confirmed cleanup and model-free
+replay of a verified candidate. The normal deterministic DDL policy continues
+to govern production paths. AI migration has no deployment connection or
+apply operation.
 
 The experimental CLI and Go workflow enforce this reviewed boundary through
 independent administrator trust, verified transport, durable lease records
 and exact candidate validation. Qualify engine pairs with dedicated synthetic
-labs before making any support claim.
+labs before making any support claim. Hybrid mode is not implemented yet. The
+[hybrid AI migration plan](docs/hybrid-ai-migration-plan.md) describes it.
 
 ### AI infrastructure
 
