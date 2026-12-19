@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -8,14 +9,34 @@ import (
 	"strings"
 )
 
+// GenerationMode names how `smt create` produces target DDL.
 type GenerationMode string
 
 const (
-	Auto          GenerationMode = "auto"
-	AI            GenerationMode = "ai"
+	// Auto selects AI when migration roles are configured and
+	// deterministic generation otherwise.
+	Auto GenerationMode = "auto"
+	// AI is whole-script mode: one model call writes the complete target
+	// script, which is validated as a whole and rehearsed in scratch.
+	AI GenerationMode = "ai"
+	// Deterministic uses only SMT's Go renderer, with no model calls.
 	Deterministic GenerationMode = "deterministic"
+	// Hybrid lets the deterministic renderer write all the DDL it can and
+	// asks the model only for the gaps it refuses. It is recognised so that
+	// configurations and flags can name it, but ResolveSelection refuses it
+	// with ErrHybridUnavailable until it is implemented. See
+	// docs/hybrid-ai-migration-plan.md, phases 0 to 3.
+	Hybrid GenerationMode = "hybrid"
 )
 
+// ErrHybridUnavailable reports that hybrid generation was requested before
+// it is implemented. It is distinct from an unknown mode, so callers and
+// operators can tell "planned but not ready" from a typing mistake. No
+// model, credential, database or scratch resource is touched first.
+var ErrHybridUnavailable = errors.New("hybrid generation is planned but not available yet; use auto, ai or deterministic")
+
+// Selection carries everything that decides the generation mode for one
+// `smt create` invocation, before any credential, pool or model exists.
 type Selection struct {
 	ConfigMode, Override GenerationMode
 	Configured           bool // the host explicitly configured migration roles
@@ -29,9 +50,13 @@ type Selection struct {
 }
 
 // ResolveSelection is pure. Configured concerns migration generation only.
+//
+// It resolves Auto to AI or Deterministic and returns an explicit AI or
+// Deterministic request as given. It never returns Hybrid: a request that
+// resolves to Hybrid fails with ErrHybridUnavailable.
 func ResolveSelection(s Selection) (GenerationMode, error) {
 	valid := func(mode GenerationMode) bool {
-		return mode == "" || mode == Auto || mode == AI || mode == Deterministic
+		return mode == "" || mode == Auto || mode == AI || mode == Deterministic || mode == Hybrid
 	}
 	if !valid(s.ConfigMode) || !valid(s.Override) {
 		return "", fmt.Errorf("generation must be auto, ai, or deterministic")
@@ -44,10 +69,16 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 		mode = s.Override
 	}
 	if s.InteractiveUI {
-		if s.Draft || s.AllowCloud || s.Override == AI {
+		if s.Draft || s.AllowCloud || s.Override == AI || s.Override == Hybrid {
 			return "", fmt.Errorf("AI migration is unavailable in the TUI")
 		}
 		mode = Deterministic
+	}
+	// Refuse before the configured and conflict checks, so the operator
+	// learns the mode itself is unavailable rather than chasing settings
+	// that would not make it work either.
+	if mode == Hybrid {
+		return "", ErrHybridUnavailable
 	}
 	if mode == "" || mode == Auto {
 		mode = Deterministic

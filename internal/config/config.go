@@ -921,6 +921,15 @@ func (c *Config) validate() error {
 		if c.AIMigration == nil {
 			return fmt.Errorf("schema_generation.mode ai requires ai_migration")
 		}
+	case "hybrid":
+		// Hybrid generation is recognised but not implemented yet
+		// (docs/hybrid-ai-migration-plan.md, phases 0-3). It is accepted here
+		// like "ai", so commands that do not select a generation mode
+		// (sync, drift, snapshot) are unaffected and the selection rules
+		// stay uniform: an explicit CLI override or the TUI picks another
+		// mode. Otherwise
+		// migration.ResolveSelection refuses it with ErrHybridUnavailable
+		// before any credential, pool or model is touched.
 	default:
 		return fmt.Errorf("schema_generation.mode must be auto, ai or deterministic")
 	}

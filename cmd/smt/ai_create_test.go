@@ -83,6 +83,12 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 		{"legacy suggestions", createRoutingYAML + "\nai_review: {suggest_fixes: true}\n", nil, "conflicts"},
 		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
 		{"draft deterministic", createRoutingYAML, []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
+		{"hybrid flag", createRoutingYAML, []string{"--generation", "hybrid"}, "hybrid generation is planned but not available yet"},
+		{"hybrid config", createRoutingYAML + "schema_generation: {mode: hybrid}\n", nil, "hybrid generation is planned but not available yet"},
+		// An explicit override still wins over a hybrid pin. These rows reach
+		// the next routing check, which proves selection did not stop at hybrid.
+		{"hybrid config deterministic override", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
+		{"hybrid config ai override", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--generation", "ai"}, "requires --lab-trust"},
 		{"UI draft", createRoutingYAML, []string{"--draft-only", "--deterministic-ui"}, "unavailable in the TUI"},
 		{"configured production boundary", createRoutingYAML, nil, "requires --lab-trust"},
 		{"protected endpoint", strings.Replace(createRoutingYAML, "host: scratch-source.invalid, database: lab", "host: SOURCE.invalid., database: development", 1), nil, "overlaps"},
@@ -95,6 +101,30 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 				t.Fatalf("want %q, got %v", tt.want, err)
 			}
 		})
+	}
+}
+
+// TestAICreateTemplatedHybridModeRefused covers a mode supplied through the
+// legacy template loader. It is provisionally deterministic before expansion,
+// so the expanded value must be resolved again: hybrid is refused unless an
+// explicit override selects another mode. No pool is opened in either case
+// that errors, because selection runs before runDeterministicCreate.
+func TestAICreateTemplatedHybridModeRefused(t *testing.T) {
+	const raw = `
+source: {type: mssql, host: source.invalid, database: development}
+target: {type: postgres, host: target.invalid, database: development}
+schema_generation: {mode: "${env:SMT_TEST_GENERATION_MODE}"}
+`
+	t.Setenv("SMT_TEST_GENERATION_MODE", "hybrid")
+	_, err := runAICommandTest(t, raw, nil)
+	if err == nil || !strings.Contains(err.Error(), "hybrid generation is planned but not available yet") {
+		t.Fatalf("templated hybrid: want hybrid refusal, got %v", err)
+	}
+	// An explicit deterministic override still wins over the expanded pin;
+	// --draft-only makes it stop at the next routing check, before any pool.
+	_, err = runAICommandTest(t, raw, nil, "--draft-only", "--generation", "deterministic")
+	if err == nil || !strings.Contains(err.Error(), "require AI") {
+		t.Fatalf("templated hybrid with deterministic override: want draft refusal, got %v", err)
 	}
 }
 
