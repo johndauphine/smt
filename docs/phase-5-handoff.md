@@ -203,3 +203,14 @@ python3 labs/loopback/smtlab.py down
 - **Phase 6** (product readiness) follows phase 5. The owner will decide
   what `auto` selects and the fate of `--apply-suggested` on phase 5's
   evidence.
+
+## Checkpoint: booleans committed, review pending
+
+- Increment B (typed defaults) is approved, including fix 4cdc39e.
+- Booleans is committed as 5a9bc79. Its independent review was stopped
+  before it finished: start the next session by re-running that review,
+  diffing 4cdc39e..5a9bc79.
+- Sweep `increment-booleans`: 0/18 admitted; the gap counts are in the
+  feature matrix.
+- Next: increment C (offset timestamps), then optionally D (UUIDs), then M5
+  live runs. Each live batch needs the owner's go-ahead.
