@@ -294,7 +294,8 @@ names, the renderer's constraint names, MySQL table options,
 renderer's bytes in scratch without that grammar. A zero-gap hybrid
 candidate is exactly that. An independent design review on 19 December
 2026 rejected the first draft, which trusted a plan handed in by the CLI.
-This version takes its findings in full.
+This version takes in the findings of that review and of a second one
+the same day, which found the check-predicate injection described below.
 
 - **Provenance comes from the code path, not from Go types.** A generic
   helper can forge any argument type, so no constructor may accept a plan
@@ -308,19 +309,35 @@ This version takes its findings in full.
   classified statements with no I/O, state writes, artifacts, review,
   diagnosis or `--apply-suggested` expressions. `renderDDLPlan` is
   refactored to call the same function, so `smt create` and scratch share
-  one pipeline. Golden tests must show `smt create` output unchanged. The
+  one pipeline. The review, diagnosis and `--apply-suggested` hooks stay
+  in `renderDDLPlan`, wrapped around the pure function per object.
+  `schema.sql` and manifest goldens must be byte-identical for all nine
+  pairs and each create flag combination, with statement order and
+  `RendererVersion` unchanged. The
   function returns the object names it emitted, including the inline
   primary key, so names are never recomputed separately.
-- **Hostile source text.** `assessFacts` already refuses defaults,
-  computed columns, filters and checks outside the supported subset. For
-  same-dialect runs the program also requires every expression to pass
-  `expr` parsing and the fail-closed function gate. A schema-qualified
-  function call or sequence reference is refused. Identifiers are quoted
-  with escaping by the renderer.
+- **Hostile source text.** The catalog is not trusted input. `Verify`'s
+  reader is caller-implemented, and a replay catalog comes from the
+  caller's bundle. The second review showed that a check predicate such as
+  `a > 0); DROP TABLE victim; --` passes `assessFacts` and renders, through
+  the string-rewrite fallback, into two statements in every direction. In
+  program mode, every DEFAULT, CHECK, computed and filter expression, in
+  every direction, must parse into an `expr` tree with no `Raw` node. The
+  string-rewrite fallback is refused outright, as are schema-qualified
+  function calls and sequence references. After rendering, each statement
+  must start with the keyword its kind expects and contain no `;` outside
+  literals and quoted identifiers. The render path is fuzzed with hostile
+  catalogs. Identifiers are quoted with escaping by the renderer.
+- **Closed type shapes.** The catalog-to-table conversion maps each column
+  from a closed set of type shapes per engine (name, length, precision,
+  scale, fractional seconds). It never copies `NativeType` text into the
+  renderer input.
 - **Confinement.** Statements are rendered unqualified, so the bytes do
   not embed a namespace. The leased session already pins `search_path`,
   `DATABASE()` and the SQL Server default schema to the attested
-  namespace. Every foreign key's referenced table must be a catalog table.
+  namespace. Attestation must compare `SCHEMA_NAME()` with the namespace
+  on SQL Server, and a test pins it, because unqualified rendering now
+  depends on it. Every foreign key's referenced table must be a catalog table.
   Statement kinds are limited to table, index, primary or unique key,
   foreign key and check. Statement count and size keep the parser's
   limits (1024 statements, `maxScriptBytes`).
@@ -352,7 +369,10 @@ This version takes its findings in full.
   byte-for-byte equal to the saved script, so the run stays model-free and
   executes the same bytes. The bundle records the `RendererVersion` and
   render options, and `BundleVersion` is bumped so older binaries refuse
-  these bundles. A renderer version mismatch refuses replay.
+  these bundles. A renderer version mismatch refuses replay. Render
+  options are constants, never read from the bundle: unknown types are
+  refused, the fidelity profile and source dialect are fixed, and a
+  bundle that records anything else is refused.
 - **Source copy.** The source copy keeps `renderSourceCopy`, because it
   preserves the collation and identity facts the renderer drops. Using the
   renderer's same-dialect output for it waits on issues 270 and 271.
