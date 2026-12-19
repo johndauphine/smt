@@ -323,7 +323,7 @@ func TestGapModeStillRefusesOtherSites(t *testing.T) {
 	onUpdate.Columns[2].OnUpdateExpression = "user_name()"
 	_, _, err = gapped.CreateTableDDL(&onUpdate)
 	requireStrictRefusal(t, "mysql ON UPDATE", err)
-	if err != nil && !strings.Contains(err.Error(), "ON UPDATE of description") {
+	if err != nil && (!strings.Contains(err.Error(), "ON UPDATE of description") || strings.Contains(err.Error(), "default of")) {
 		t.Errorf("mysql ON UPDATE error does not name the clause: %v", err)
 	}
 

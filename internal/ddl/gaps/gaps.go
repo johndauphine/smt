@@ -127,6 +127,10 @@ type Sites struct {
 	used   map[string]bool
 	gaps   map[string]Gap
 	parent *Sites // nil for the root
+	// committed marks a scope whose gaps have moved to its parent. It
+	// refuses further use, so no gap is resolved into a scope after the
+	// fact and silently lost.
+	committed bool
 }
 
 // NewSites returns a Sites with the given fills, keyed by gap ID. A nil or
@@ -165,16 +169,24 @@ func (s *Sites) Begin() *Sites {
 }
 
 // Commit merges a scope's gaps and consumed fills into the Sites it was
-// opened from. It refuses a gap that conflicts with one already there.
+// opened from. It refuses a gap that conflicts with one already there, a
+// second commit, and a commit into a scope that was itself committed
+// (inner scopes must commit first). A scope is committed at most once.
 func (s *Sites) Commit() error {
 	if s.parent == nil {
 		return fmt.Errorf("commit of a gap collector that is not a scope")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.committed {
+		return fmt.Errorf("gap scope committed twice")
+	}
 	p := s.parent
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.committed {
+		return fmt.Errorf("gap scope committed after its enclosing scope")
+	}
 	for id, g := range s.gaps {
 		if prior, ok := p.gaps[id]; ok && !sameGap(prior, g) {
 			return conflictError(prior, g)
@@ -186,10 +198,12 @@ func (s *Sites) Commit() error {
 	for id := range s.used {
 		p.used[id] = true
 	}
+	s.committed = true
 	return nil
 }
 
-// lookup returns the gap recorded under id in s or any enclosing Sites.
+// lookup returns the gap recorded under id in s or any enclosing Sites. A
+// nil s finds nothing.
 func (s *Sites) lookup(id string) (Gap, bool) {
 	for c := s; c != nil; c = c.parent {
 		c.mu.Lock()
@@ -212,11 +226,20 @@ func (s *Sites) Resolve(g Gap) (string, error) {
 		return "", fmt.Errorf("incomplete gap: kind %q, table %q, site %q", g.Kind, g.Table, g.Site())
 	}
 	g.ID = SiteID(g.Kind, g.Table, g.Site())
-	if prior, ok := s.lookup(g.ID); ok && !sameGap(prior, g) {
+	// Enclosing scopes are checked without s's lock (Commit re-checks them
+	// atomically); s's own gaps are checked and updated under one lock, so
+	// concurrent Resolve calls on one Sites cannot both record a conflict.
+	if prior, ok := s.parent.lookup(g.ID); ok && !sameGap(prior, g) {
 		return "", conflictError(prior, g)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.committed {
+		return "", fmt.Errorf("gap resolved in a committed scope")
+	}
+	if prior, ok := s.gaps[g.ID]; ok && !sameGap(prior, g) {
+		return "", conflictError(prior, g)
+	}
 	s.gaps[g.ID] = g
 	if fill, ok := s.fills[g.ID]; ok {
 		s.used[g.ID] = true

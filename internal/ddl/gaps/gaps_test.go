@@ -264,3 +264,49 @@ func TestMentionedKeepsUnterminatedIdentifier(t *testing.T) {
 		t.Errorf("unterminated bracket identifier not seen: %+v", got)
 	}
 }
+
+func TestCommittedScopesRefuseFurtherUse(t *testing.T) {
+	root := newSites(t, nil)
+	outer := root.Begin()
+	inner := outer.Begin()
+	if err := outer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.Commit(); err == nil {
+		t.Error("second commit accepted")
+	}
+	if _, err := outer.Resolve(Gap{Kind: Default, Table: "t", Column: "c"}); err == nil {
+		t.Error("resolve in a committed scope accepted")
+	}
+	if _, err := inner.Resolve(Gap{Kind: Default, Table: "t", Column: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.Commit(); err == nil {
+		t.Error("commit into a committed scope accepted")
+	}
+}
+
+// Concurrent conflicting resolves on one Sites: at most one may succeed.
+func TestConcurrentConflictingResolvesOnOneSites(t *testing.T) {
+	for range 200 {
+		s := newSites(t, nil)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		ok := 0
+		for _, expr := range []string{"a", "b"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := s.Resolve(Gap{Kind: Default, Table: "t", Column: "c", SourceExpr: expr}); err == nil {
+					mu.Lock()
+					ok++
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if ok != 1 {
+			t.Fatalf("%d conflicting resolves succeeded, want 1", ok)
+		}
+	}
+}

@@ -503,10 +503,10 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 		updateCol := col
 		updateCol.DefaultExpression = col.OnUpdateExpression
 		def, err := r.ColumnDefault(updateCol)
-		if err != nil && r.strict {
+		if err != nil && r.strict && errors.Is(err, exprir.ErrUnsupported) {
 			// Strict and gap mode name the clause; ON UPDATE is never a
 			// gap. The default renderer's error text is unchanged.
-			err = fmt.Errorf("ON UPDATE of %s: %w", col.Name, err)
+			err = errStrict("ON UPDATE of " + col.Name + " outside the expression IR")
 		}
 		if err != nil {
 			return "", "", err
