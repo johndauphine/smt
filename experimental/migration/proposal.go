@@ -5,13 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 // Discard a rejected proposal before asking for another. Only bounded static
 // diagnostics from the public catalog and protocol can cross this boundary.
 // In particular, the author never sees controls, holdouts or observations.
+// The one exception is connectedRepair's feedback, which names only the
+// position of a connected step the author chose, never what was observed.
 func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]Case, error) {
 	r := &b.Report
+	// fallback is the last proposal that failed only advisory checks. A
+	// repair spent on advisory findings must never cost the run: if the
+	// replacement fails, the run goes on with this proposal instead.
+	var fallback []Case
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -28,28 +37,62 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			return nil, providerRunError(ctx, TestAuthor, err)
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
-		if layout := connectedLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
-			scenario, finding := connectCases(cases, layout)
+		if layout := proposalLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
+			// Reply positions of the rejection cases, for feedback.
+			var positions []int
+			for i, c := range cases {
+				if strings.HasPrefix(c.ID, rejectionPrefix) {
+					positions = append(positions, i+1)
+				}
+			}
+			connected, finding := connectProposal(cases, layout)
 			if finding.Issue == "" {
-				cases = []Case{scenario}
-				finding = reviewProposal(cases, b.Catalog, r.Required)
+				// Only the scenario's findings are fatal, as before.
+				finding = reviewProposal(connected[:1], b.Catalog, r.Required)
 			}
 			if finding.Issue == "" {
+				// Rejection cases are reviewed like independent cases: an
+				// invalid one is dropped, and any other finding, like gap
+				// coverage, is advisory. It spends a repair if one is left.
+				cases, positions = keepValidRejections(connected, positions, b.Catalog, r.Required)
+				advisory := reviewProposal(cases, b.Catalog, r.Required)
+				if advisory.CasePosition > 1 {
+					advisory.CasePosition = positions[advisory.CasePosition-2]
+				}
+				if advisory.Issue == "" {
+					advisory = gapCoverageFinding(cases, r.Gaps)
+				}
+				if advisory.Issue != "" && len(r.TestRepairs) < repairs {
+					fallback = cases
+					r.TestRepairs = append(r.TestRepairs, advisory)
+					continue
+				}
 				return cases, nil
 			}
 			if len(r.TestRepairs) >= repairs {
+				if fallback != nil {
+					logging.Debug("test proposal: replacement failed %s; keeping the previous proposal", finding.Issue)
+					return fallback, nil
+				}
 				return nil, &RunError{StageProposal, finding.Issue}
 			}
 			r.TestRepairs = append(r.TestRepairs, finding)
 			continue
+		}
+		if err == nil && len(cases) > maxCases {
+			// The wire allows rejection cases beyond maxCases only beside a
+			// connected scenario.
+			err = errors.New("case_count_or_shape")
 		}
 		if len(r.TestRepairs) < repairs {
 			var finding TestFeedback
 			if err != nil {
 				// The decoder returns only fixed protocol codes.
 				finding.Issue = err.Error()
-			} else {
-				finding = reviewProposal(cases, b.Catalog, r.Required)
+			} else if finding = reviewProposal(cases, b.Catalog, r.Required); finding.Issue == "" {
+				if finding = gapCoverageFinding(cases, r.Gaps); finding.Issue != "" {
+					fallback = cases
+				}
 			}
 			if finding.Issue != "" {
 				r.TestRepairs = append(r.TestRepairs, finding)
@@ -57,7 +100,17 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			}
 		}
 		if err != nil {
+			if fallback != nil {
+				logging.Debug("test proposal: replacement failed %s; keeping the previous proposal", err.Error())
+				return fallback, nil
+			}
 			return nil, &RunError{StageProposal, err.Error()}
+		}
+		if fallback != nil && reviewProposal(cases, b.Catalog, r.Required).Issue != "" {
+			// The replacement for an advisory repair is worse than the
+			// proposal it replaces: keep the earlier one.
+			logging.Debug("test proposal: replacement has a static finding; keeping the previous proposal")
+			return fallback, nil
 		}
 		// The final proposal goes through normal freezing and real source
 		// observation even if it may still have a coverage gap.
@@ -153,7 +206,7 @@ func proposalSchema(required []Operation) map[string]any {
 	steps := array(schema{"anyOf": actions}, 1)
 	steps["maxItems"] = maxSteps
 	cases := array(object(schema{"id": schema{"type": "string", "pattern": caseIDPattern.String()}, "steps": steps}, "id", "steps"), 1)
-	cases["maxItems"] = maxCases
+	cases["maxItems"] = maxWireCases
 	return object(schema{"cases": cases}, "cases")
 }
 

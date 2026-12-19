@@ -176,13 +176,14 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		// A hybrid translator request carries only the gaps it fills: no
 		// schema description, no name map and no test feedback.
 		if len(request.Gaps) == 0 || len(request.Gaps) > maxFragmentGaps || request.SourceDescription != "" ||
-			len(request.TargetNames) != 0 || request.TestFeedback != nil ||
+			len(request.TargetNames) != 0 || request.TestFeedback != nil || request.TestGaps != nil ||
 			request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 {
 			return response, &ProviderError{Kind: ProviderPolicy}
 		}
 	} else if request.Role != Translator && request.Role != TestAuthor || !utf8.ValidString(request.SourceDescription) ||
 		request.SourceDescription == "" || request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 ||
 		len(request.SourceDescription) > maxCatalogBytes || request.Gaps != nil ||
+		len(request.TestGaps) > maxFragmentGaps || (request.Role != TestAuthor && request.TestGaps != nil) ||
 		(request.Role == TestAuthor && (request.Correction != nil || len(request.TargetNames) != 0 || request.TargetProfile != (EngineProfile{}))) ||
 		(request.Role == Translator && request.TestFeedback != nil) {
 		return response, &ProviderError{Kind: ProviderPolicy}
@@ -258,7 +259,8 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 		Names      []NameBinding `json:"target_names,omitempty"`
 		Correction *Correction   `json:"correction,omitempty"`
 		Repair     *TestFeedback `json:"proposal_feedback,omitempty"`
-	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction, r.TestFeedback}
+		Gaps       []TestGap     `json:"gaps,omitempty"`
+	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction, r.TestFeedback, r.TestGaps}
 	hybrid := r.Role == Translator && r.Gaps != nil
 	var content []byte
 	var err error

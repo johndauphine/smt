@@ -66,13 +66,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fragments at its gaps. It replies with strict JSON, one fragment per
   requested gap. A correction names only the gaps to replace, with a
   refusal code, the rejected statement or the failing step, and every
-  other fragment carries forward. Every gap is reported as unverified
-  until phase 4's gap gates exist, so a hybrid run with gaps records
-  `incomplete` at best. Replay needs no model: it renders the selected attempt again
+  other fragment carries forward. The gap gates below decide each gap's
+  status. Replay needs no model: it renders the selected attempt again
   from its saved fills. The CLI does not offer hybrid generation yet.
+- **Gap gates for hybrid runs** (phase 4). Each gap is `verified` only
+  when the frozen suite exercised it on the source, could tell it from
+  its absence, and matched the source on every case that drove it.
+  Otherwise it is `unverified` with `gap_not_exercised`,
+  `gap_tests_insensitive`, `gap_behaviour_differs`, `gap_not_rehearsed`,
+  or `gap_not_judged` for a run that stopped first. Any unverified gap
+  caps the outcome at `incomplete`. A gap the suite does not cover may
+  earn the run's one source-based repair, which names only gap IDs
+  (`gap_coverage_unconfirmed`), and a behaviour correction never names
+  it. That repair never stops the run: a replacement that cannot be
+  proposed or frozen, whose connected scenario fails on the source, or
+  that covers no more gaps, is discarded and the earlier suite is kept.
+  Scratch, cleanup and catalog failures still stop the run.
+  Replay recomputes every status from the saved evidence. Hybrid bundles
+  saved before the gates existed no longer replay.
 
 ### Changed
 
+- **Connected test proposals may add rejection cases.** Up to eight
+  independent cases whose IDs start with the reserved `reject_` prefix can
+  follow the one case per table, with their own limit, so negative
+  coverage keeps up with large schemas. A proposal reply may now hold 48
+  cases. An independent-case proposal is still held to 40.
+- **Hybrid test authors see the gap list.** `ModelRequest.TestGaps` names
+  each gap by source name, and the author is asked to cover it. A static
+  review can spend a `MaxTestRepairs` repair on an uncovered gap, naming
+  only its ID in `TestFeedback.Gaps`. The HTTP model sends the list only
+  on a test author request.
 - Evidence bundles move to version 5, which adds the hybrid fields and
   records a rejected program statement's position in `Build.Statement`.
   Version 3 and 4 bundles, including deterministic candidates, still
@@ -83,6 +107,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - In strict expression mode, a MySQL `ON UPDATE` expression outside the
   expression IR is reported as `ON UPDATE of <column>`, not as the
   column's default.
+
+### Fixed
+
+- **Connected test scenarios no longer fail on link tables**
+  ([#260](https://github.com/johndauphine/smt/issues/260)). A positive
+  update in a new proposal may change only the columns SMT lists for its
+  table. That excludes foreign key columns, and columns another table
+  references, unless it cascades into a plain child column. A table with
+  no such column makes a new run use independent cases. Frozen cases from
+  earlier runs replay as before.
+- **One source failure no longer ends a connected run unrepaired**
+  ([#261](https://github.com/johndauphine/smt/issues/261)). The test
+  author gets one replacement proposal. Its feedback names only the failing
+  step's table, operation and position, never the source's observation.
+  The report keeps the replaced suite's digest and source issue in
+  `DiscardedSuites`.
 
 ## [1.6.0] - 2026-12-18
 

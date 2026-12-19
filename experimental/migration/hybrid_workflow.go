@@ -18,8 +18,8 @@ package migration
 //   - The attempt budget, repeated-candidate detection and no-regression
 //     selection are those of Plan. A schema with no gaps makes no
 //     translator call.
-//   - Until the gap gates of phase 4 exist, every gap is reported as
-//     unverified and a run with gaps reaches incomplete at best.
+//   - The gap gates (gap_gates.go) give every gap its status. A gap that
+//     is not verified caps the run at incomplete.
 
 import (
 	"context"
@@ -45,8 +45,7 @@ const maxFragmentGaps = 256
 
 // Gap statuses in Report.Gaps.
 const (
-	gapUnverified       = "unverified"
-	gapGatesUnavailable = "gap_gates_not_implemented"
+	gapUnverified = "unverified"
 )
 
 // FragmentColumn is a column in a fragment request: its physical target
@@ -103,12 +102,12 @@ func PlanHybrid(ctx context.Context, req Request, deps Dependencies) (Result, er
 }
 
 // gapReports lists a program's gaps for the report, each unverified until
-// the gap gates exist.
+// judgeGaps runs its gates.
 func gapReports(program deterministicProgram) []GapReport {
 	out := make([]GapReport, 0, len(program.gaps))
 	for _, g := range program.gaps {
 		out = append(out, GapReport{ID: g.ID, Kind: g.Kind, Table: g.Table, Site: g.Site(),
-			TargetTable: g.TargetTable, TargetSite: g.TargetSite, Status: gapUnverified, Reason: gapGatesUnavailable})
+			TargetTable: g.TargetTable, TargetSite: g.TargetSite, Status: gapUnverified, Reason: gapNotJudged})
 	}
 	return out
 }
@@ -409,6 +408,13 @@ func runHybrid(ctx context.Context, b *Bundle, deps Dependencies, req Request, s
 		return verifyCandidate(ctx, r, program.script(), func(string) (Attempt, error) { return evaluate(program) })
 	}
 
+	// A gap the suite failed to exercise, or cannot tell from its absence,
+	// may have a right fragment, so a behaviour correction never names it.
+	// A build correction still does: correctedGaps finds those through the
+	// attempt's provenance, because a fragment that fails to build is wrong
+	// whatever the suite covers.
+	uncovered := uncoveredGaps(r.Gaps, b.Tests, b.Source)
+	correctable := slices.DeleteFunc(slices.Clone(skeleton.gaps), func(g ProgramGap) bool { return slices.Contains(uncovered, g.ID) })
 	requests, err := fragmentGaps(b.Catalog, skeleton)
 	if err != nil {
 		return &RunError{StagePolicy, "hybrid_render_failed"}
@@ -454,7 +460,7 @@ func runHybrid(ctx context.Context, b *Bundle, deps Dependencies, req Request, s
 			}
 			base.PreviousScript = ""
 			base.Detail = correctionDetail(deps.Scratch, attempt, b.Catalog, b.TargetNames)
-			base.Gaps = correctedGaps(attempt, base, b.Tests, skeleton.gaps)
+			base.Gaps = correctedGaps(attempt, base, b.Tests, correctable)
 			base.PreviousFills = pickFills(attempt.Fills, base.Gaps)
 			return false, base
 		},
@@ -464,8 +470,8 @@ func runHybrid(ctx context.Context, b *Bundle, deps Dependencies, req Request, s
 
 // validHybridEvidence checks a saved bundle's hybrid fields. A hybrid
 // bundle is current, has no candidate author, and lists exactly the gaps
-// its catalog's skeleton holds, each unverified. Any other bundle carries
-// no hybrid field at all.
+// its catalog's skeleton holds, each with the status the gap gates give
+// on its saved evidence. Any other bundle carries no hybrid field at all.
 func validHybridEvidence(b Bundle) bool {
 	r := b.Report
 	if !b.Hybrid {
@@ -477,5 +483,7 @@ func validHybridEvidence(b Bundle) bool {
 		return false
 	}
 	skeleton, err := renderHybridProgram(b.Catalog, b.TargetNames.Profile, nil)
-	return err == nil && slices.Equal(gapReports(skeleton), r.Gaps)
+	// Every gap's status must be the one its gates give on the saved
+	// evidence.
+	return err == nil && slices.Equal(judgeGaps(gapReports(skeleton), b.Tests, b.Source, selectedAttempt(r)), r.Gaps)
 }

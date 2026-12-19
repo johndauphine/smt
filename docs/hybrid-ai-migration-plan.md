@@ -144,6 +144,38 @@ the recommendations for all three.
   out of scope. Apply stays a separate milestone that needs its own
   decision, as the design record already says.
 
+**Decision 7 · approved · 19 December 2026.** Issue 261 asked what a
+connected scenario should do when one source action fails. The owner chose
+a bounded repair. The test author gets one more proposal, and its feedback
+names only the failing step's table, operation and position in that
+table's case, all of which the author chose. It never carries the source's
+observation. The repair is separate from `MaxTestRepairs`, and a second
+failure stops the run as before. The rejected options were falling back
+to independent cases, and keeping the stop with a separate outcome
+category.
+
+**Decision 8 · approved · 19 December 2026.** The sensitive gate (gate 3
+of the [gap gates](#gap-gates)) is decided from the source reference for
+the two admitted gap kinds, not from a second target build. Their absence
+has fixed semantics on every supported engine in strict mode. A column
+without a default stores NULL when it is nullable, and rejects the insert
+when it is not. A rejection attributed to a check by name cannot happen
+without that check. The omitted-fragment build comes back when a kind
+without fixed absence semantics is admitted, such as computed columns or
+index filters. The rejected option was the build the plan first
+described. It needs neutral fills, a workaround for MySQL, which refuses
+`DEFAULT NULL` on a NOT NULL column, and a per-step comparison so that
+one omitted gap does not hide another in the connected sequence.
+
+**Decision 9 · approved · 19 December 2026.** A gap that fails the
+exercised or sensitive gate may earn the test author a repair, which
+extends decision 7. A run gets at most one repair based on the source
+reference, whichever kind comes first: the connected step or the gaps. A
+gap repair carries one fixed code and the uncovered gap IDs, and nothing
+the source observed. Author calls stay at `MaxTestRepairs` plus two. The
+rejected options were a separate gap repair on top of the connected one,
+and no gap repair at all.
+
 ## How a run works
 
 1. **Preflight.** Unchanged: mode, consent, lab trust, scratch attestation.
@@ -221,7 +253,9 @@ A gap is **verified** only if all three hold:
    builds a second target copy with the fragment omitted (no default, no
    check, no filter) and requires at least one frozen action to differ.
    Computed columns and types have no neutral omission, so they need a
-   test that observes the stored value.
+   test that observes the stored value. For defaults and checks,
+   [decision 8](#decision-log) decides this from the source reference
+   instead, because their absence has fixed semantics.
 
 A gap that fails gate 1 or 3 is reported as *unverified, tests
 insensitive*. It blocks `verified_for_suite`, and it is not sent to the
@@ -673,9 +707,10 @@ Replay needs no model. It renders the selected attempt again from the
 saved catalog and fills, checks every fill against the grammar again,
 and requires the saved bytes exactly.
 
-**Outcome cap.** Until phase 4's gap gates exist, every gap is reported
-as *unverified, gates not implemented*. A run with gaps can reach
-`incomplete` at best, never `verified_for_suite`.
+**Outcome cap.** Phase 3 reported every gap as *unverified, gates not
+implemented*, so a run with gaps reached `incomplete` at best. Phase 4's
+gap gates now decide each status, and a gap that is not verified still
+caps the run at `incomplete`.
 
 #### Design: fragment grammar as built
 
@@ -884,8 +919,8 @@ program, and the translator writes only the fragments at its gaps.
   - `Bundle.Hybrid` marks the run, and the renderer record is kept as for
     deterministic candidates;
   - each attempt records its fills, provenance and refusals;
-  - `Report.Gaps` lists every gap as `unverified` with
-    `gap_gates_not_implemented`;
+  - `Report.Gaps` lists every gap with its status. Phase 3 marked every
+    gap `unverified`; phase 4's gates now decide it;
   - the Markdown evidence gains a gap section.
 
   Version 3 and 4 bundles still replay. A build rejection now records
@@ -924,15 +959,92 @@ execution boundary.
 ### Phase 4: Gap-focused tests and gates
 
 - Give the test author the gap list and require gap coverage.
-- Implement the three gap gates, including the omitted-fragment copy.
+- Implement the three gap gates. For today's gap kinds, decision 8
+  decides sensitivity from the source instead of an omitted-fragment
+  copy.
 - Keep independent rejection cases alongside the connected sequence, so
-  negative coverage does not shrink with table count
-  ([issue 261](https://github.com/johndauphine/smt/issues/261) and
-  [issue 260](https://github.com/johndauphine/smt/issues/260) should be
-  fixed first).
+  negative coverage does not shrink with table count. Milestone 1 fixes
+  [issue 260](https://github.com/johndauphine/smt/issues/260) and
+  [issue 261](https://github.com/johndauphine/smt/issues/261) first.
 
 **Done when** hermetic tests show an unexercised gap and an insensitive
 suite each block `verified_for_suite` with a distinct reason.
+
+#### Design: gap-focused tests and gates
+
+Phase 4 ships as one pull request in three milestones, each reviewed.
+
+1. **Connected-mode fixes.** Issues 260 and 261, as decision 7 records.
+2. **Gap coverage in the suite.**
+   - A hybrid run's test author request lists the gaps by source name:
+     ID, kind, table, and the column or check. It never carries a fill,
+     so role isolation holds. The HTTP model sends the list only on a test
+     author request.
+   - The instructions ask for each gap's coverage. A default needs an
+     insert into its table that omits the column. A check needs an
+     accepted write to its table and a case whose final step breaks that
+     check alone.
+   - The instructions put a default's coverage ahead of the general
+     advice to exercise optional fields: in the connected sequence the
+     table's one insert omits the column, and its update can still set
+     an explicit value.
+   - A connected proposal may add a few independent rejection cases,
+     whose IDs start with `reject_`, after its one case per table. The
+     prefix is reserved, so a per-table case cannot use it. Each is an
+     ordinary case of at most six steps, split off before the per-table
+     checks, with its own count limit beside the forty table cases. This
+     keeps rejection coverage, check gaps included, when the schema is
+     large. A non-hybrid connected run can use them too. A table deeper
+     than five parents cannot fit its own setup into six steps, so its
+     rejection coverage stays limited.
+   - Before freezing, a static review names a gap with no planned
+     coverage, by ID only. It spends the ordinary `MaxTestRepairs`
+     budget and is never fatal: the gates below have the final say.
+3. **Gap gates.** SMT judges every gap from the frozen suite's
+   observations.
+   - **Exercised** (gate 1). For a default, the source accepted an insert
+     into its table that omitted the column. For a check, the source
+     accepted a write to its table and rejected a write with a reason
+     naming that check.
+   - **Sensitive** (gate 3, decision 8). For a default, at least one such
+     insert stored a non-NULL value. For a check, the attributed
+     rejection is enough.
+   - Both are known from the source reference, before any fragment
+     exists. A gap that fails either may use the run's one repair
+     (decision 9). The test author receives one fixed code and the gap
+     IDs, and the suite is frozen and referenced again, with the old one
+     kept in `DiscardedSuites`. Afterwards the gap is reported as
+     `gap_not_exercised` or `gap_tests_insensitive`, and corrections
+     never name it, because its fragment may be right.
+   - **Matched** (gate 2). In the selected attempt, every case with an
+     action that exercises the gap matched the source. Otherwise the gap
+     is reported as `gap_behaviour_differs`.
+   - A gap that passes all three is `verified`. Any unverified gap caps
+     the outcome below `verified_for_suite`, as phase 3 already does.
+     Replay recomputes every gap's status from the saved evidence and
+     requires the recorded one.
+
+**As built.** `gap_gates.go` holds the gates as pure functions of the
+frozen suite, its source reference and the selected attempt. A default's
+inserted row is found by diffing table snapshots, so connected and
+independent cases are read the same way. Only references without an
+issue count, and a check's accepted write must have changed a row of
+its table. A run that stops before judgement keeps `gap_not_judged`,
+and one with no rehearsed attempt reports `gap_not_rehearsed`. Build
+corrections still name a gap the suite does not cover, because a
+fragment that fails to build is wrong whatever the suite covers; only
+behaviour corrections skip it. The gap repair keeps the suite it
+replaced until the replacement proves better: a replacement that
+cannot be proposed or frozen, whose connected scenario fails on the
+source, or that leaves at least as many gaps uncovered, is recorded as
+discarded (`gap_repair_failed`, `gap_repair_not_better`) and the earlier
+suite and its reference come back, so the repair never costs the run.
+Scratch, cleanup and catalog failures still stop it. "Better" compares
+only the number of uncovered gaps, so a replacement may cover a
+different set. The done-criterion is pinned by
+`TestUnexercisedAndInsensitiveGapsBlockVerification`: a suite that
+matches the source on every case still records `incomplete`, with
+`gap_not_exercised` or `gap_tests_insensitive`.
 
 ### Phase 5: Qualify
 

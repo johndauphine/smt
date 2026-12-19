@@ -29,6 +29,12 @@ func collectReference(ctx context.Context, factory ScratchFactory, catalog Catal
 			return append(results, r), expectedBuild, err
 		}
 		r.Issue = referenceIssue(test.Case, first, second, issue, secondIssue)
+		if connected(test.Case) && issue == "rejection_unconfirmed" && secondIssue == issue &&
+			jsonDigest(first) == jsonDigest(second) && len(first) < len(test.Case.Steps) {
+			// Normalization kept the steps before the rejected one, so the
+			// rejected step comes next. Both runs agree on where it stopped.
+			r.repairStep = len(first) + 1
+		}
 		results = append(results, r)
 	}
 	return results, expectedBuild, nil

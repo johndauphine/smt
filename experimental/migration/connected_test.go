@@ -246,36 +246,24 @@ func TestConnectedNoOpRepairedBeforeFreeze(t *testing.T) {
 	}
 }
 
-func TestConnectedUpdatePreservesPossibleChanges(t *testing.T) {
+func TestConnectedUpdateChangesListedColumns(t *testing.T) {
 	c, scope, raw := chainProposal(t)
 	cases, err := decodeProposal(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := cases[0].Steps
-	if first[0].Table != "node7" {
-		t.Fatal("expected last child first")
+	root := cases[len(cases)-1].Steps
+	if root[0].Table != "node0" {
+		t.Fatal("expected the root table last")
 	}
 	layout := connectedLayout(c, scope)
-	if !strings.Contains(connectedPrompt(layout), `"node0" primary key ["id"], omit the null probe.`) {
-		t.Fatal("optional-only table was asked to supply a probe")
-	}
 	// One unchanged field must not invalidate a multi-column change.
-	first[1].Values["parent"] = first[0].Values["parent"]
+	root[1].Values = map[string]Value{"qty": root[0].Values["qty"], "parent": {Kind: Number, Text: "5"}}
 	if _, f := connectCases(cases, layout); f.Issue != "" {
 		t.Fatal(f)
 	}
-	delete(first[1].Values, "qty")
-	if _, f := connectCases(cases, layout); f.Issue != "update_repeats_inserted_values" {
-		t.Fatal(f)
-	}
-	// With a cascading parent update, the original value may now differ.
-	for i, obj := range c.Tables[0].Objects {
-		if obj.Kind == ForeignObject {
-			c.Tables[0].Objects[i].OnUpdate = "CASCADE"
-		}
-	}
-	if _, f := connectCases(cases, connectedLayout(c, scope)); f.Issue != "" {
+	delete(root[1].Values, "parent")
+	if _, f := connectCases(cases, layout); f.Issue != "update_repeats_inserted_values" || f.Table != "node0" {
 		t.Fatal(f)
 	}
 }

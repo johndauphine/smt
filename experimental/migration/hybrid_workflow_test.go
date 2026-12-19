@@ -79,7 +79,16 @@ func hybridPlan(t *testing.T, catalog func(engine, namespace string) Catalog, tr
 // description the test author received.
 func hybridPlanWithAuthor(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB)) (Result, error, *fakeScratchDB, string) {
 	t.Helper()
+	return hybridPlanAuthoredBy(t, catalog, translator, prepare, func(int, *fakeScratchDB) string { return nativeRoutesCases })
+}
+
+// hybridPlanAuthoredBy is hybridPlanWithAuthor with the test author's
+// reply chosen per call, counted from one, with the source database at
+// hand. A test that makes the source's cleanup fail keeps its tables.
+func hybridPlanAuthoredBy(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB), reply func(call int, source *fakeScratchDB) string) (Result, error, *fakeScratchDB, string) {
+	t.Helper()
 	var description string
+	calls := 0
 	factory, sourceDB, targetDB, _ := scratchFixture(t, "mssql", "postgres", false)
 	sourceDB.catalog = catalog("mssql", sourceDB.trust.Namespace)
 	targetDB.catalog = catalog("postgres", targetDB.trust.Namespace)
@@ -93,11 +102,12 @@ func hybridPlanWithAuthor(t *testing.T, catalog func(engine, namespace string) C
 			Translator: translator,
 			TestAuthor: scratchFixtureModel(func(r ModelRequest) (string, error) {
 				description = r.SourceDescription
-				return nativeRoutesCases, nil
+				calls++
+				return reply(calls, sourceDB), nil
 			}),
 			Source: scratchFixtureCatalog{catalog("mssql", "carrier")}, Scratch: factory, Artifacts: &MemoryArtifacts{},
 		})
-	if sourceDB.lock || len(sourceDB.created) != 0 {
+	if !sourceDB.failDrop && (sourceDB.lock || len(sourceDB.created) != 0) {
 		t.Fatalf("source scratch was not released: %+v", sourceDB.created)
 	}
 	return result, err, targetDB, description
@@ -128,8 +138,24 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 	if r.Outcome != Incomplete || r.Stop != "suite_matched" || !b.Hybrid || b.Renderer == nil || b.Version != BundleVersion {
 		t.Fatalf("outcome %s, stop %s, hybrid %t", r.Outcome, r.Stop, b.Hybrid)
 	}
-	if len(r.Gaps) != 2 || slices.ContainsFunc(r.Gaps, func(g GapReport) bool { return g.Status != gapUnverified || g.Reason != gapGatesUnavailable }) {
+	// The default is exercised and matched. Nothing in the suite is
+	// rejected by the check, so it stays unverified and caps the outcome.
+	// It earned the run's one repair, which named only its ID.
+	status := map[gaps.Kind]GapReport{}
+	for _, g := range r.Gaps {
+		status[g.Kind] = g
+	}
+	if len(r.Gaps) != 2 || status[gaps.Default].Status != gapVerified || status[gaps.Check].Reason != gapNotExercised {
 		t.Fatalf("gaps = %+v", r.Gaps)
+	}
+	if len(r.TestRepairs) != 1 || r.TestRepairs[0].Issue != gapCoverageUnconfirmed || !slices.Equal(r.TestRepairs[0].Gaps, []string{status[gaps.Check].ID}) ||
+		r.TestCalls != 2 {
+		t.Fatalf("gap repair: %+v, %d author calls", r.TestRepairs, r.TestCalls)
+	}
+	// The author sent the same suite again, which covers no more gaps, so
+	// the run kept the first one and discarded the replacement.
+	if !slices.Equal(r.DiscardedSuites, []DiscardedSuite{{r.SuiteSHA, gapRepairNotBetter}}) {
+		t.Fatalf("discarded %+v", r.DiscardedSuites)
 	}
 	var check, def string
 	for _, g := range r.Gaps {
@@ -189,7 +215,7 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 
 	// The evidence names every gap and its status.
 	markdown := string(evidenceMarkdown(b))
-	if !strings.Contains(markdown, "## Gaps") || !strings.Contains(markdown, gapGatesUnavailable) || !strings.Contains(markdown, "2 gap sites") {
+	if !strings.Contains(markdown, "## Gaps") || !strings.Contains(markdown, gapNotExercised) || !strings.Contains(markdown, "2 gap sites") {
 		t.Fatalf("evidence does not report the gaps:\n%s", markdown)
 	}
 
@@ -237,7 +263,20 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 			b.Report.Attempts[*b.Report.Selected].Provenance[0].Offset++
 			b.Report.Replay.Provenance[0].Offset++
 		}, "hybrid_program_changed"},
-		"gap marked verified": {func(b *Bundle) { b.Report.Gaps[0].Status = "verified" }, "bundle_evidence_invalid"},
+		"gap marked verified": {func(b *Bundle) {
+			for i, g := range b.Report.Gaps {
+				if g.Status != gapVerified {
+					b.Report.Gaps[i].Status, b.Report.Gaps[i].Reason = gapVerified, ""
+				}
+			}
+		}, "bundle_evidence_invalid"},
+		"gap reason changed": {func(b *Bundle) {
+			for i, g := range b.Report.Gaps {
+				if g.Status != gapVerified {
+					b.Report.Gaps[i].Reason = gapInsensitive
+				}
+			}
+		}, "bundle_evidence_invalid"},
 		"hybrid flag dropped": {func(b *Bundle) { b.Hybrid = false }, "bundle_evidence_invalid"},
 		"previous version":    {func(b *Bundle) { b.Version = previousBundleVersion }, "bundle_evidence_invalid"},
 	}
@@ -537,5 +576,40 @@ func TestHTTPModelSendsHybridRequests(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Review finding: a gap repair whose replacement fails never costs the
+// run. The author's second reply is not JSON and no static repair is
+// left, so the first suite and its reference come back and the run goes
+// on to the same outcome.
+func TestPlanHybridSurvivesAFailedGapRepair(t *testing.T) {
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{byKind(routesCheck, routesDefault)}}
+	result, err, _, _ := hybridPlanAuthoredBy(t, hybridRoutesCatalog, translator, nil, func(call int, _ *fakeScratchDB) string {
+		if call == 1 {
+			return nativeRoutesCases
+		}
+		return "not json"
+	})
+	r := result.Bundle.Report
+	if err != nil || r.Selected == nil || r.Outcome != Incomplete || r.TestCalls != 2 || len(result.Bundle.Tests) == 0 {
+		t.Fatalf("plan: %v, stop %s, outcome %s, %d author calls", err, r.Stop, r.Outcome, r.TestCalls)
+	}
+	if !slices.Equal(r.DiscardedSuites, []DiscardedSuite{{"", gapRepairFailed}}) || r.SuiteSHA == "" {
+		t.Fatalf("discarded %+v, suite %q", r.DiscardedSuites, r.SuiteSHA)
+	}
+}
+
+// Re-review finding: a scratch cleanup the replacement's reference cannot
+// confirm is not the suite's fault, so it stops the run as it always did.
+func TestPlanHybridGapRepairStopsOnUnconfirmedCleanup(t *testing.T) {
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{byKind(routesCheck, routesDefault)}}
+	_, err, _, _ := hybridPlanAuthoredBy(t, hybridRoutesCatalog, translator, nil, func(call int, source *fakeScratchDB) string {
+		source.failDrop = call == 2
+		return nativeRoutesCases
+	})
+	var run *RunError
+	if !errors.As(err, &run) || run.Stage != StageCleanup || len(translator.requests) != 0 {
+		t.Fatalf("cleanup failure during a gap repair: %v, %d translator calls", err, len(translator.requests))
 	}
 }

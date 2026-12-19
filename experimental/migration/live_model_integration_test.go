@@ -108,7 +108,9 @@ func (a *liveAcceptance) run(t *testing.T, req Request, opts NativeScratchOption
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.TestCalls < 1 || r.TestCalls > req.MaxTestRepairs+1 || r.DDLCalls < 1 || r.DDLCalls > req.MaxAttempts || len(r.ModelCalls) != r.TestCalls+r.DDLCalls {
+	// A connected repair (decision 7) adds one author call.
+	authorCalls := req.MaxTestRepairs + 1 + len(r.DiscardedSuites)
+	if r.TestCalls < 1 || r.TestCalls > authorCalls || r.DDLCalls < 1 || r.DDLCalls > req.MaxAttempts || len(r.ModelCalls) != r.TestCalls+r.DDLCalls {
 		t.Fatal("unexpected live call counts")
 	}
 	for i, call := range r.ModelCalls {

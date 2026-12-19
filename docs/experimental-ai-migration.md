@@ -274,11 +274,65 @@ The connected sequence counts as one frozen case. Each update and delete
 selects the actual inserted primary key, including every composite part.
 A positive update must change the observed row. Before freezing, SMT can
 request a replacement suite when an update repeats the inserted values.
-If a parent update could have changed the column through a cascade, SMT
-checks the resulting row on the source. Every planned null probe
+Every planned null probe
 must produce a verified source rejection on the intended column with no
-change to any observed table. Later writes still count. A failure in the
-source reference stops translation. Read the action and rejection counts
+change to any observed table. Later writes still count. A positive update
+may change only the columns listed for its table. Foreign key columns are
+never listed, because each parent has only one row. Neither is a column
+that another table references, unless the reference has
+`ON UPDATE CASCADE` into a column that is neither part of the child's
+primary key nor referenced itself. A new run on a schema with a table
+that has no listed column, such as a link table, uses independent cases
+instead. A connected scenario frozen by an earlier run still replays.
+
+If the connected sequence fails on the source, SMT asks the test author
+for one replacement suite. The request names only the failing step's
+table, operation and position (`connected_source_step_failed`), and
+never what the source observed. This repair does not count against
+`MaxTestRepairs`. The report records the replaced suite's digest and
+source issue under `DiscardedSuites`. A second failure stops translation.
+
+A connected proposal may also add up to eight independent rejection cases
+after its one case per table. Their IDs start with `reject_`, a prefix no
+table case may use. Each has at most six steps, inserts its own parents
+and ends with one write that should be rejected. They freeze as ordinary
+cases beside the connected sequence, so rejection coverage does not
+shrink as the schema grows. A table more than five parents deep cannot
+fit its own setup into six steps.
+
+In a hybrid run, the test author's request also lists the gaps by source
+name: ID, kind, table, and the column or check. It never includes a
+fill, a target name or the source expression. A default gap needs an
+insert that omits its column. A check gap needs an accepted write to its
+table and a case that breaks the check. Before freezing, SMT can spend a
+`MaxTestRepairs` repair on a gap the proposal does not plan to cover
+(`gap_coverage_not_planned`, with the gap ID only). This review never
+stops the run: if the replacement fails, SMT keeps the earlier proposal.
+A rejection case that cannot freeze is dropped, and other findings in
+rejection cases are advisory in the same way.
+
+After the source reference, each gap of a hybrid run gets a status:
+`verified`, or `unverified` with a reason. `gap_not_exercised`: no
+confirmed source case drove it (a default needs an accepted insert that
+omits its column; a check needs a write that changed a row of its table
+and a rejection that names it). `gap_tests_insensitive`: the suite cannot
+tell the gap from its absence (the default stored NULL).
+`gap_not_rehearsed`: no attempt reached behavioural comparison.
+`gap_behaviour_differs`: a case that exercised the gap did not match the
+source. `gap_not_judged`: the run stopped before the gates ran. A gap that
+is not verified caps the run at `incomplete`, and behaviour corrections
+never name a gap the suite does not cover.
+
+A run gets one source-based test repair, shared between a failed
+connected scenario and the gap gates. When gaps are not exercised or not
+sensitive, SMT asks the test author for one replacement suite, with
+`gap_coverage_unconfirmed` and the gap IDs only. This repair also never
+stops the run: if the replacement cannot be proposed or frozen, or its
+connected scenario fails on the source, or it leaves at least as many
+gaps uncovered, SMT keeps the
+earlier suite and records the replacement under `DiscardedSuites`
+(`gap_repair_failed` or `gap_repair_not_better`). Scratch and cleanup
+failures still stop the run. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
@@ -296,7 +350,9 @@ By default SMT requests one suite. Set `ai_migration.max_test_repairs` or
 author calls. Before freezing, SMT can request a replacement for malformed
 input, invalid actions, impossible setup writes or missing direct operations.
 Each repair uses only format and source catalog checks. The author receives
-no candidate SQL, control cases, holdouts or database observations. The final
+no candidate SQL, control cases, holdouts or database observations. The one
+connected repair described above adds one more author call, and names only
+the failing step's position. The final
 proposal must pass validation. Only observed source writes establish coverage.
 The separate `max_attempts` setting bounds complete DDL proposals.
 

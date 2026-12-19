@@ -111,10 +111,22 @@ type ModelRequest struct {
 	// Gaps is set only for a hybrid translator request: the gaps whose
 	// fragments the reply must hold, one each and no others.
 	Gaps []FragmentGap
+	// TestGaps is set only for a hybrid test author request: the gaps the
+	// suite must cover, by source name.
+	TestGaps []TestGap
 }
 
-// TestFeedback contains only static format and catalog findings. No scratch
-// observations, control cases, target names or candidate text enter this role.
+// DiscardedSuite is a frozen suite that failed its source reference and
+// was replaced by the test author's one connected repair (decision 7).
+type DiscardedSuite struct {
+	SuiteSHA string
+	Issue    string
+}
+
+// TestFeedback contains only static format and catalog findings, plus the
+// one connected_source_step_failed repair, which names a step the author
+// chose and nothing the source observed. No scratch observations, control
+// cases, target names or candidate text enter this role.
 type TestFeedback struct {
 	Issue        string
 	CasePosition int       `json:",omitempty"`
@@ -122,6 +134,8 @@ type TestFeedback struct {
 	Table        string    `json:",omitempty"`
 	Column       string    `json:",omitempty"`
 	Operation    Operation `json:",omitempty"`
+	// Gaps names gap IDs the proposal leaves uncovered, and nothing else.
+	Gaps []string `json:",omitempty"`
 }
 
 type Correction struct {
@@ -371,6 +385,10 @@ type ReferenceResult struct {
 	First  []StepObservation
 	Second []StepObservation
 	Issue  string
+	// repairStep is the one-based position of a connected step that both
+	// source runs rejected for a reason SMT could not attribute, or zero.
+	// It lives only for the run that observed it and is never saved.
+	repairStep int
 }
 
 type CaseCounts struct {
@@ -409,8 +427,15 @@ type Attempt struct {
 }
 
 type Report struct {
-	ModelCalls      []ModelCall    `json:",omitempty"`
-	TestRepairs     []TestFeedback `json:",omitempty"`
+	ModelCalls  []ModelCall    `json:",omitempty"`
+	TestRepairs []TestFeedback `json:",omitempty"`
+	// DiscardedSuites records each suite the run's one source-based repair
+	// set aside: its digest (empty if it never froze) and why. That is the
+	// reference issue of a failed connected suite, gap_coverage_unconfirmed
+	// for a suite a gap repair replaced, or gap_repair_failed or
+	// gap_repair_not_better for a replacement dropped in favour of the
+	// earlier suite. An identical resent suite has the live suite's digest.
+	DiscardedSuites []DiscardedSuite `json:",omitempty"`
 	Counts          CaseCounts
 	CatalogGaps     []CatalogGap
 	RunID           string
@@ -437,9 +462,9 @@ type Report struct {
 	// run, such as "deterministic". It is empty for Plan, where the
 	// translator writes every candidate.
 	CandidateAuthor string `json:",omitempty"`
-	// Gaps lists every gap of a hybrid run with its verification status.
-	// Until the gap gates exist each one is unverified, and a run with
-	// gaps reaches incomplete at best.
+	// Gaps lists every gap of a hybrid run with its verification status
+	// from the three gap gates (gap_gates.go). A gap that is not verified
+	// caps the run at incomplete.
 	Gaps []GapReport `json:",omitempty"`
 }
 
