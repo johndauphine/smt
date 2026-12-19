@@ -43,6 +43,12 @@ type fakeScratchDB struct {
 	// identity, as if the refused statement had not been atomic.
 	rejectAlter     error
 	replaceOnReject bool
+	// rejectFirstCreate refuses the first CREATE TABLE of a lease with this
+	// error; lockLostOnReject makes the lease lock read as released after
+	// any such refusal, as when the error ended the session.
+	rejectFirstCreate error
+	lockLostOnReject  bool
+	lockLost          bool
 }
 
 const fixtureMarkerA = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -118,6 +124,9 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 	}
 	if c.builder && d.lock {
 		switch {
+		case d.rejectFirstCreate != nil && strings.HasPrefix(query, "CREATE TABLE ") && len(d.created) == 0:
+			d.lockLost = d.lockLostOnReject
+			return nil, d.rejectFirstCreate
 		case strings.HasPrefix(query, "LOCK TABLES "):
 			if d.failMetadataLock {
 				return nil, errors.New("metadata lock timeout")
@@ -156,6 +165,7 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 						d.created[name] = "888"
 					}
 				}
+				d.lockLost = d.lockLostOnReject
 				return nil, d.rejectAlter
 			}
 			for _, table := range d.catalog.Tables {
@@ -340,7 +350,7 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 		}
 	}
 	if strings.Contains(query, "pg_catalog.pg_locks") || strings.Contains(query, "APPLOCK_MODE") || strings.Contains(query, "IS_USED_LOCK") {
-		return metadataResult(1, []driver.Value{d.lock}), nil
+		return metadataResult(1, []driver.Value{d.lock && !d.lockLost}), nil
 	}
 	meta := map[string]catalogQueries{"postgres": postgresCatalogQueries, "mssql": mssqlCatalogQueries, "mysql": mysqlCatalogQueries}[engine]
 	switch query {

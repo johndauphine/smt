@@ -102,18 +102,21 @@ func validCandidate(c trustedCandidate, req Request) bool {
 		!req.Draft && (req.MaxAttempts == 0 || req.MaxAttempts == 1)
 }
 
-// programScratch is satisfied only by this package's native scratch
-// factory: the method is unexported, so no caller-implemented
-// ScratchFactory can claim it. A deterministic program skips Validate, so
-// it may only reach a factory that re-renders and checks the program
-// itself before taking a lease.
-type programScratch interface {
-	openProgram(ctx context.Context, slot *scratchSlot, req ScratchRequest) (ScratchSession, Build, error)
-}
-
+// runsPrograms reports whether factory is this package's native scratch,
+// either the public NativeScratch that hosts construct (as the workflow's
+// openWorkflowScratch unwraps it) or its internal runner. A deterministic
+// program skips Validate, so it may only reach a factory that re-renders
+// and checks the program itself before taking a lease. The check names the
+// concrete types, so no caller type, even one embedding NativeScratch,
+// can pass it.
 func runsPrograms(factory ScratchFactory) bool {
-	_, ok := factory.(programScratch)
-	return ok
+	switch f := factory.(type) {
+	case *nativeScratch:
+		return f != nil
+	case *NativeScratch:
+		return f != nil && f.runner != nil
+	}
+	return false
 }
 
 // RendererRecord pins how SMT rendered a deterministic candidate. Only

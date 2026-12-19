@@ -381,9 +381,11 @@ the same day, which found the check-predicate injection described below.
   statement index and kind. The renderer's real output can meet any
   statement-level refusal, so for programs every server error is a
   rejection except those that can mean the session was lost, cancelled or
-  shut down. A rejection is reported only after the lease's tables are
-  confirmed unchanged (MySQL: the full identity projection), which also
-  proves the session and its lock survived. Anything else is uncertain and
+  shut down, and lock timeouts, deadlocks and serialization failures. The
+  labs use short lock waits, and contention is the lab's condition, not a
+  verdict on the candidate. A rejection is reported only after the lease's
+  tables are confirmed unchanged (MySQL: the full identity projection) and
+  the lease lock is confirmed held. Anything else is uncertain and
   quarantines the slot. Programs skip `Validate`, so the workflow sends
   them only to this package's native factory, which re-renders and checks
   them itself. A caller-implemented `ScratchFactory` never receives one. The program is built from

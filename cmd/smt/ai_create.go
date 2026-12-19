@@ -214,15 +214,13 @@ func sameDatabase(conn config.ScratchConnection, engine, host, database string) 
 func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, cfg *config.Config, s migration.Selection, sourceDDL string) error {
 	translator, tester := cfg.AIMigration.Roles()
 	p := migration.Preflight{Disclosure: migration.Disclosure{LocalOnly: !s.AllowCloud}}
-	roles := []config.MigrationRole{translator, tester}
 	if s.Verify {
 		// SMT's renderer writes the candidate: the translator role is never
 		// described, contacted or given credentials, and its route stays
 		// empty so Verify can refuse any translator.
 		translator = config.MigrationRole{}
-		roles = []config.MigrationRole{{}, tester}
 	}
-	for i, role := range roles {
+	for i, role := range []config.MigrationRole{translator, tester} {
 		if s.Verify && i == 0 {
 			continue
 		}

@@ -9,6 +9,7 @@ package migration
 // scratch_factory_test.go.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -111,20 +112,41 @@ func TestDeterministicProgramRejectionPath(t *testing.T) {
 		name, source, target string
 		err                  error
 		replace, rejected    bool
+		first, lockLost      bool
 	}{
-		{"postgres operator missing", "mssql", "postgres", &pgconn.PgError{Code: "42883"}, false, true},
-		{"sql server index exists", "postgres", "mssql", gomssql.Error{Number: 1913, Class: 16}, false, true},
-		{"mysql foreign key refused", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, false, true},
-		{"postgres admin shutdown", "mssql", "postgres", &pgconn.PgError{Code: "57P01"}, false, false},
-		{"sql server fatal severity", "postgres", "mssql", gomssql.Error{Number: 596, Class: 21}, false, false},
-		{"mysql query interrupted", "mssql", "mysql", &gomysql.MySQLError{Number: 1317}, false, false},
-		{"table replaced despite refusal", "mssql", "postgres", &pgconn.PgError{Code: "42883"}, true, false},
-		{"mysql table replaced despite refusal", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, true, false},
+		{"postgres operator missing", "mssql", "postgres", &pgconn.PgError{Code: "42883"}, false, true, false, false},
+		{"sql server index exists", "postgres", "mssql", gomssql.Error{Number: 1913, Class: 16}, false, true, false, false},
+		{"mysql foreign key refused", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, false, true, false, false},
+		{"postgres admin shutdown", "mssql", "postgres", &pgconn.PgError{Code: "57P01"}, false, false, false, false},
+		{"sql server fatal severity", "postgres", "mssql", gomssql.Error{Number: 596, Class: 21}, false, false, false, false},
+		{"mysql query interrupted", "mssql", "mysql", &gomysql.MySQLError{Number: 1317}, false, false, false, false},
+		{"table replaced despite refusal", "mssql", "postgres", &pgconn.PgError{Code: "42883"}, true, false, false, false},
+		{"mysql table replaced despite refusal", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, true, false, false, false},
+		// Lock contention is the lab's condition, not a verdict on the
+		// candidate, so it is never reported as a rejection.
+		{"postgres lock not available", "mssql", "postgres", &pgconn.PgError{Code: "55P03"}, false, false, false, false},
+		{"postgres deadlock", "mssql", "postgres", &pgconn.PgError{Code: "40P01"}, false, false, false, false},
+		{"postgres transaction timeout", "mssql", "postgres", &pgconn.PgError{Code: "25P04"}, false, false, false, false},
+		{"sql server lock timeout", "postgres", "mssql", gomssql.Error{Number: 1222, Class: 16}, false, false, false, false},
+		{"sql server deadlock victim", "postgres", "mssql", gomssql.Error{Number: 1205, Class: 13}, false, false, false, false},
+		{"mysql lock wait timeout", "mssql", "mysql", &gomysql.MySQLError{Number: 1205}, false, false, false, false},
+		{"mysql deadlock", "mssql", "mysql", &gomysql.MySQLError{Number: 1213}, false, false, false, false},
+		// A first statement leaves no table to re-read: the lease lock must
+		// still be held for a rejection to be reported.
+		{"first statement rejected", "mssql", "postgres", &pgconn.PgError{Code: "42601"}, false, true, true, false},
+		{"first statement rejected, session lost", "mssql", "postgres", &pgconn.PgError{Code: "42601"}, false, false, true, true},
+		{"later statement rejected, session lost", "postgres", "mssql", gomssql.Error{Number: 1913, Class: 16}, false, false, false, true},
+		{"mysql statement rejected, session lost", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, false, false, false, true},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			result, _, factory, targetDB, _ := deterministicVerify(t, tt.source, tt.target, false, func(d *fakeScratchDB) {
-				d.rejectAlter, d.replaceOnReject = tt.err, tt.replace
+				if tt.first {
+					d.rejectFirstCreate = tt.err
+				} else {
+					d.rejectAlter, d.replaceOnReject = tt.err, tt.replace
+				}
+				d.lockLostOnReject = tt.lockLost
 			})
 			r := result.Bundle.Report
 			if !tt.rejected {
@@ -294,5 +316,80 @@ func TestVerifyRefusesDeterministicRequestsWithCallerInput(t *testing.T) {
 	}
 	if len(targetDB.ddl) != 0 {
 		t.Fatalf("refused requests reached the target: %v", targetDB.ddl)
+	}
+}
+
+// protectedCatalog is a live-source reader that declares the server it
+// reads, as the native metadata reader does, so the public NativeScratch
+// can check the source is in its protection inventory.
+type protectedCatalog struct {
+	c        Catalog
+	resource ResourceIdentity
+	address  string
+}
+
+func (r protectedCatalog) ReadCatalog(context.Context) (Catalog, error) { return r.c, nil }
+func (r protectedCatalog) SourceProtection() (ResourceIdentity, string) {
+	return r.resource, r.address
+}
+
+// publicNativeScratch wraps a fresh fixture in the public NativeScratch the
+// CLI constructs with NewNativeScratch, attested and with an inventory that
+// protects the live source.
+func publicNativeScratch(t *testing.T, source, target string, protected protectedCatalog) (*NativeScratch, ScratchPair, *fakeScratchDB) {
+	t.Helper()
+	runtime, sourceDB, targetDB, _ := scratchFixture(t, source, target, false)
+	runtime.protection = sha("independent inventory")
+	native := &NativeScratch{runner: runtime}
+	native.inventory.Source.Resource = sourceDB.trust.Resource
+	native.inventory.Protected = []ResourceIdentity{protected.resource}
+	native.inventory.ProtectedAddresses = []string{protected.address}
+	pair, err := native.Attest(t.Context())
+	if err != nil {
+		t.Fatalf("attest: %v", err)
+	}
+	return native, pair, targetDB
+}
+
+// The CLI and replay hand the workflow the public *NativeScratch, not the
+// internal runner the other tests use. A deterministic program must run and
+// replay through it end to end.
+func TestDeterministicProgramThroughPublicNativeScratch(t *testing.T) {
+	source := protectedCatalog{syntheticRoutes("mssql", "carrier", false),
+		ResourceIdentity{"mssql", "deployment-source", "7", "carrier"}, "10.0.0.7:1433"}
+	native, pair, targetDB := publicNativeScratch(t, "mssql", "postgres", source)
+	route := ProviderRoute{Model: "synthetic", Endpoint: "http://127.0.0.1:1234"}
+	result, err := Verify(t.Context(), VerifyRequest{
+		Request: Request{RunID: "public_native_verify", SourceEngine: "mssql", TargetEngine: "postgres",
+			TargetProfile: EngineProfile{Engine: "postgres", Version: fixtureVersion("postgres")},
+			Scope:         Scope{Required: []Operation{Insert}},
+			Preflight:     &Preflight{TestAuthor: route, SourceScratch: pair.Source, TargetScratch: pair.Target}},
+		CandidateAuthor: DeterministicAuthor,
+	}, VerifyDependencies{
+		TestAuthor: scratchFixtureModel(func(ModelRequest) (string, error) { return nativeRoutesCases, nil }),
+		Source:     source, Scratch: native, Artifacts: &MemoryArtifacts{},
+	})
+	r := result.Bundle.Report
+	if err != nil || r.Selected == nil || r.Outcome != VerifiedForSuite || len(targetDB.ddl) == 0 {
+		t.Fatalf("verify through NativeScratch: %v, stop %s, outcome %s", err, r.Stop, r.Outcome)
+	}
+	if _, err := VerifiedSQL(result.Bundle); err != nil {
+		t.Fatalf("verified SQL unavailable: %v", err)
+	}
+
+	fresh, freshPair, freshTarget := publicNativeScratch(t, "mssql", "postgres", source)
+	replayed, err := Replay(t.Context(), "public_native_replay", result.Bundle, result.Digest,
+		ReplayDependencies{Labs: &freshPair, Scratch: fresh, Artifacts: &MemoryArtifacts{}})
+	if err != nil || replayed.Bundle.Report.Outcome != VerifiedForSuite || len(freshTarget.ddl) == 0 {
+		t.Fatalf("replay through NativeScratch: %v, stop %s, outcome %s", err, replayed.Bundle.Report.Stop, replayed.Bundle.Report.Outcome)
+	}
+
+	// A caller type, even one embedding NativeScratch, never receives a
+	// program, and neither does an unconstructed NativeScratch.
+	type embedded struct{ *NativeScratch }
+	for name, factory := range map[string]ScratchFactory{"embedded": embedded{native}, "unconstructed": &NativeScratch{}, "nil": (*NativeScratch)(nil)} {
+		if runsPrograms(factory) {
+			t.Errorf("%s factory accepted for programs", name)
+		}
 	}
 }

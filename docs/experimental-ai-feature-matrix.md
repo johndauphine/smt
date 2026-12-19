@@ -29,9 +29,12 @@ and administrators who honor the lease.
 ## Deterministic renderer verification
 
 `smt create --generation deterministic --verify` rehearses SMT's own DDL
-in scratch. It is covered by hermetic tests for all nine engine pairs. It
-has not been qualified against live labs yet, so treat its results as
-diagnostics. Collation and identity seed and mode are known renderer gaps
+in scratch. Program rendering is covered by hermetic tests for all nine
+engine pairs. Scratch execution and replay are covered against the
+in-package scratch fixture, through the same public `NativeScratch` type
+the CLI constructs, for SQL Server, PostgreSQL and MySQL targets. These are
+not end-to-end CLI runs, and the feature has not been qualified against
+live labs yet, so treat its results as diagnostics. Collation and identity seed and mode are known renderer gaps
 ([#271](https://github.com/johndauphine/smt/issues/271),
 [#270](https://github.com/johndauphine/smt/issues/270)) and are reported
 as differences.

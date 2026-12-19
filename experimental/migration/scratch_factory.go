@@ -355,8 +355,7 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 			}
 		case rejection != "":
 			// A rejection is reported only once every lease-created table is
-			// confirmed to keep its identity, which also proves the session
-			// (and with it the lease lock) survived the error.
+			// confirmed to keep its identity.
 			if err := s.confirmTablesUnchanged(ctx); err != nil {
 				s.uncertain = true
 				return Build{}, err
@@ -370,6 +369,13 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 			s.created[statement.table] = identity
 		}
 		if rejection != "" {
+			// The session and its lease lock must have survived the error on
+			// every engine, including a first statement with no table yet
+			// to re-read.
+			if !s.holdsLock(ctx) {
+				s.uncertain = true
+				return Build{}, fmt.Errorf("lease lock could not be confirmed after a rejected statement")
+			}
 			logging.Debug("scratch: deterministic statement %d (%s) rejected with code %s", i+1, statement.kind, rejection)
 			return Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d (%s), database rejection code %s", i+1, statement.kind, rejection)}, nil
 		}
