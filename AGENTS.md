@@ -128,10 +128,11 @@ labs before making any support claim.
 - Commit documentation-only changes directly on `main` and push them to
   `origin/main`. This is the owner's standing authorization for
   documentation-only pushes. `main` accepts a commit only after its required
-  checks have passed on that commit, and CI runs only on pull requests, pushes
-  to `main` and manual dispatch. Push the commit to a branch first, run CI on
-  it with a manual workflow dispatch or a pull request, then fast-forward
-  `main` once every required check passes. Never bypass branch protection.
+  checks have passed on that commit in a pull request. Checks from a manual
+  workflow dispatch do not count. Push the commit to a branch, open a pull
+  request into `main`, and fast-forward `main` to that exact commit once every
+  required check passes. GitHub then marks the pull request as merged. Never
+  bypass branch protection.
 - Keep code and tests, along with documentation that accompanies them, on the
   implementation topic branch. Review and verify both kinds of changes before
   committing.
