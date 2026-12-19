@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +108,9 @@ type nativeScratchSession struct {
 	names           NameMap
 	side            Side
 	expires         time.Time
+	// admitted lists a hybrid request's gap sites, in source names; nil
+	// outside hybrid mode. Read-back exempts their expressions.
+	admitted map[hybridSite]bool
 }
 
 func (f *nativeScratch) lease(ctx context.Context, slot *scratchSlot) (*nativeScratchSession, error) {
@@ -256,12 +260,18 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 		return nil, Build{}, fmt.Errorf("invalid scratch side")
 	}
 	if req.Engine != slot.trust.Resource.Engine || req.Names.Profile.Engine != req.Engine ||
-		req.Names.Profile.Version != slot.trust.Version || req.SourceCatalog.Version != CatalogVersion ||
-		len(req.SourceCatalog.Gaps) != 0 || len(assessFacts(req.SourceCatalog)) != 0 {
+		req.Names.Profile.Version != slot.trust.Version || req.SourceCatalog.Version != CatalogVersion {
 		return nil, Build{}, fmt.Errorf("scratch role, version, or catalog is outside its attested scope")
 	}
+	admitted, err := requestScope(req)
+	if err != nil {
+		return nil, Build{}, err
+	}
 	if req.program != nil {
-		return f.openProgram(ctx, slot, req)
+		return f.openProgram(ctx, slot, req, admitted)
+	}
+	if req.hybrid {
+		return f.openHybridSource(ctx, slot, req, admitted)
 	}
 	script := req.Script
 	if req.Side == SourceSide {
@@ -296,21 +306,26 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 // target profile. It runs only if that render, the program the caller
 // rendered and the request's Script are the same bytes and bind the same
 // names, so the evidence records exactly what executed.
-func (f *nativeScratch) openProgram(ctx context.Context, slot *scratchSlot, req ScratchRequest) (ScratchSession, Build, error) {
+//
+// A hybrid program is rendered again with its own fills, so every fill
+// passes the fragment grammar again here, at the execution boundary, and
+// its gaps, fills and provenance must match too.
+func (f *nativeScratch) openProgram(ctx context.Context, slot *scratchSlot, req ScratchRequest, admitted map[hybridSite]bool) (ScratchSession, Build, error) {
 	if req.Side != TargetSide {
 		return nil, Build{}, fmt.Errorf("source rehearsal does not accept a deterministic program")
 	}
-	program, err := renderDeterministicProgram(req.SourceCatalog, req.Names.Profile)
+	program, err := req.program.rerender(req.SourceCatalog, req.Names.Profile)
 	if err != nil || program.target != req.Engine || program.script() != req.Script ||
-		program.script() != req.program.script() || !slices.Equal(program.names, req.Names.Names) {
-		logging.Debug("scratch: deterministic program refused before lease (render error: %v)", err != nil)
-		return nil, Build{}, fmt.Errorf("deterministic program does not match its catalog and names")
+		!sameProgram(program, *req.program) || !slices.Equal(program.names, req.Names.Names) {
+		logging.Debug("scratch: program refused before lease (hybrid %t, render error: %v)", req.hybrid, err != nil)
+		return nil, Build{}, fmt.Errorf("program does not match its catalog, names and fills")
 	}
 	s, err := f.lease(ctx, slot)
 	if err != nil {
 		return nil, Build{}, err
 	}
 	s.catalog, s.names, s.side = cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
+	s.admitted = admitted
 	// Cleanup drops lease-created tables in reverse dependency order.
 	s.program = parsedDDL{order: slices.Clone(program.order), createAt: map[int]string{}}
 	logging.Debug("scratch: installing deterministic program, %d statements", len(program.statements))
@@ -377,7 +392,8 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 				return Build{}, fmt.Errorf("lease lock could not be confirmed after a rejected statement")
 			}
 			logging.Debug("scratch: deterministic statement %d (%s) rejected with code %s", i+1, statement.kind, rejection)
-			return Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d (%s), database rejection code %s", i+1, statement.kind, rejection)}, nil
+			return Build{Fidelity: BuildRejected, Statement: i + 1,
+				Detail: fmt.Sprintf("statement %d (%s), database rejection code %s", i+1, statement.kind, rejection)}, nil
 		}
 	}
 	return Build{}, nil
@@ -454,7 +470,7 @@ func (s *nativeScratchSession) readBack(ctx context.Context, req ScratchRequest)
 		return Build{}, fmt.Errorf("scratch catalog read-back failed")
 	}
 	s.readbackCatalog = readback
-	return compareScratchCatalog(req.SourceCatalog, readback, req.Names, req.Side == TargetSide && req.SourceCatalog.Engine != req.Engine)
+	return compareScratchCatalog(req.SourceCatalog, readback, req.Names, req.Side == TargetSide && req.SourceCatalog.Engine != req.Engine, s.admitted)
 }
 
 // installProgram executes only spans produced by a complete grammar pass.
@@ -641,4 +657,80 @@ func (s *nativeScratchSession) dropLeaseTables(ctx context.Context, mysqlLocked 
 			s.uncertain = true
 		}
 	}
+}
+
+// requestScope checks a request's catalog against its mode. Outside hybrid
+// mode the catalog must hold no findings, as before. In hybrid mode it must
+// pass hybridAdmission, whose sites are returned, and a target program
+// must be a composed hybrid program; a hybrid program never runs under a
+// non-hybrid request.
+func requestScope(req ScratchRequest) (map[hybridSite]bool, error) {
+	if req.program != nil && req.program.hybrid != req.hybrid {
+		return nil, fmt.Errorf("program and request disagree on hybrid mode")
+	}
+	if !req.hybrid {
+		if len(req.SourceCatalog.Gaps) != 0 || len(assessFacts(req.SourceCatalog)) != 0 {
+			return nil, fmt.Errorf("scratch role, version, or catalog is outside its attested scope")
+		}
+		return nil, nil
+	}
+	if req.Side == TargetSide && req.program == nil {
+		return nil, fmt.Errorf("hybrid target rehearsal requires a hybrid program")
+	}
+	admitted, err := hybridAdmission(req.SourceCatalog)
+	if err != nil {
+		return nil, fmt.Errorf("catalog is outside the hybrid scope: %w", err)
+	}
+	return admitted, nil
+}
+
+// openHybridSource installs the reference source copy of a hybrid
+// rehearsal. The copy places each admitted source expression verbatim
+// inside SMT's own DEFAULT (...) or CHECK (...), which the whole-script
+// grammar does not parse, so the copy runs as SMT-rendered statements, like
+// a deterministic program. Every expression passed the fragment grammar in
+// hybridAdmission, and every statement passes the program's lexical scan
+// before the lease.
+func (f *nativeScratch) openHybridSource(ctx context.Context, slot *scratchSlot, req ScratchRequest, admitted map[hybridSite]bool) (ScratchSession, Build, error) {
+	if req.Side != SourceSide || req.Engine != req.SourceCatalog.Engine {
+		return nil, Build{}, fmt.Errorf("hybrid source copy runs only on the source side")
+	}
+	// The admitted expressions sit verbatim in the copy and so use the
+	// catalog's own column names: the source names must be the identity
+	// map FreezeNames gives without replacements.
+	identity, err := FreezeNames(req.SourceCatalog, req.Names.Profile, nil)
+	if err != nil || !slices.Equal(identity.Names, req.Names.Names) {
+		return nil, Build{}, fmt.Errorf("hybrid source copy requires the catalog's own names")
+	}
+	statements, order, err := renderSourceStatements(req.SourceCatalog, req.Names, true)
+	if err != nil {
+		return nil, Build{}, err
+	}
+	for i, statement := range statements {
+		if err := scanProgramText(req.Engine, statement.sql); err != nil {
+			return nil, Build{}, fmt.Errorf("source copy statement %d: %w", i+1, err)
+		}
+		// The first parenthesis opens the statement's body, which must
+		// close on its last byte: nothing may follow the body.
+		end, err := matchProgramParen(req.Engine, statement.sql, strings.IndexByte(statement.sql, '('))
+		if err != nil {
+			return nil, Build{}, fmt.Errorf("source copy statement %d: %w", i+1, err)
+		}
+		if end != len(statement.sql)-1 {
+			return nil, Build{}, fmt.Errorf("source copy statement %d: text follows its body", i+1)
+		}
+	}
+	s, err := f.lease(ctx, slot)
+	if err != nil {
+		return nil, Build{}, err
+	}
+	s.catalog, s.names, s.side = cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
+	s.admitted = admitted
+	s.program = parsedDDL{order: order, createAt: map[int]string{}}
+	logging.Debug("scratch: installing hybrid source copy, %d statements, %d gap sites", len(statements), len(admitted))
+	if build, err := s.installStatements(ctx, statements); err != nil || build.Fidelity == BuildRejected {
+		return s, build, err
+	}
+	build, err := s.readBack(ctx, req)
+	return s, build, err
 }

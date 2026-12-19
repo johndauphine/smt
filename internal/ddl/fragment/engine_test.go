@@ -417,7 +417,7 @@ func TestEngineReservedWords(t *testing.T) {
 				if e.target == "postgres" {
 					name = strings.ToLower(word)
 				}
-				if Check(word, Context{Target: e.target, Kind: gaps.Default, Columns: []string{name}}) != nil {
+				if Check(word, Context{Target: e.target, Kind: gaps.Computed, Columns: []string{name}}) != nil {
 					continue // niladic words and the like are not columns
 				}
 				create := fmt.Sprintf("CREATE TEMPORARY TABLE smt_fragment_kw (%s int)", quote(name))

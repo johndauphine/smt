@@ -73,7 +73,7 @@ func TestTypedCatalogCompilerAndReadback(t *testing.T) {
 	different := cloneCatalog(c)
 	different.Tables[0].ColumnFacts[5].TimeScale = pointer(2)
 	different.Tables[0].ColumnFacts[5].NativeType = "time(2) without time zone"
-	actual, err := compareScratchCatalog(c, different, pg, false)
+	actual, err := compareScratchCatalog(c, different, pg, false, nil)
 	if err != nil || actual.Fidelity != FidelityDifference {
 		t.Fatalf("precision difference was lost: %+v / %v", actual, err)
 	}

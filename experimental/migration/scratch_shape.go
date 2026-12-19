@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 )
 
 type numericShape struct {
@@ -91,9 +93,38 @@ func identitySQL(engine string, id *IdentityFact) (string, error) {
 	return "", fmt.Errorf("identity semantics outside the source reproduction subset")
 }
 
+// renderSourceCopy renders the reference source copy of a catalog inside
+// the deterministic scope as one script, which the whole-script grammar
+// then parses like any candidate.
 func renderSourceCopy(c Catalog, names NameMap) (string, error) {
-	if c.Version != CatalogVersion || len(c.Gaps) != 0 || len(assessFacts(c)) != 0 || names.Profile.Engine != c.Engine {
-		return "", fmt.Errorf("source reproduction requires a versioned complete supported catalog")
+	statements, _, err := renderSourceStatements(c, names, false)
+	if err != nil {
+		return "", err
+	}
+	out := make([]string, 0, len(statements))
+	for _, s := range statements {
+		out = append(out, s.sql+";")
+	}
+	return strings.Join(out, "\n"), nil
+}
+
+// renderSourceStatements renders the reference source copy as statements,
+// with the physical table names in dependency order. In hybrid mode the
+// catalog must pass hybridAdmission, and each admitted default or check
+// expression is placed verbatim inside SMT's own DEFAULT (...) or
+// CHECK (...): it passed the fragment grammar in the source dialect.
+func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programStatement, []string, error) {
+	if c.Version != CatalogVersion || names.Profile.Engine != c.Engine {
+		return nil, nil, fmt.Errorf("source reproduction requires a versioned complete supported catalog")
+	}
+	var admitted map[hybridSite]bool
+	if hybrid {
+		var err error
+		if admitted, err = hybridAdmission(c); err != nil {
+			return nil, nil, fmt.Errorf("source reproduction: %w", err)
+		}
+	} else if len(c.Gaps) != 0 || len(assessFacts(c)) != 0 {
+		return nil, nil, fmt.Errorf("source reproduction requires a versioned complete supported catalog")
 	}
 	d := dialectFor(c.Engine)
 	var tableNames []string
@@ -111,7 +142,11 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 		return refs
 	})
 	if err != nil {
-		return "", err
+		return nil, nil, err
+	}
+	physical := func(kind, table, logical string) string {
+		name, _ := names.lookup(kind, table, logical)
+		return name
 	}
 	quote := func(kind, table, logical string) string {
 		physical, _ := names.lookup(kind, table, logical)
@@ -128,18 +163,20 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 		}
 		return "(" + strings.Join(result, ", ") + ")"
 	}
-	var out, indexes []string
+	var out, indexes []programStatement
+	var tables []string
 	for _, name := range order {
+		tables = append(tables, physical("table", name, name))
 		table, _ := c.table(name)
 		var fields []string
 		for _, col := range table.ColumnFacts {
 			kind, err := scratchTypeSQL(c.Engine, col)
 			if err != nil {
-				return "", err
+				return nil, nil, err
 			}
 			identity, err := identitySQL(c.Engine, col.Identity)
 			if err != nil {
-				return "", err
+				return nil, nil, err
 			}
 			field := quote("column", name, col.Name) + " " + kind + identity
 			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text {
@@ -157,10 +194,13 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 			} else {
 				field += " NULL"
 			}
-			if col.HasDefault {
+			switch {
+			case col.HasDefault && admitted[hybridSite{gaps.Default, name, col.Name}]:
+				field += " DEFAULT (" + strings.TrimSpace(col.Default) + ")"
+			case col.HasDefault:
 				value, err := normalizeDefault(c.Engine, col.Default)
 				if err != nil {
-					return "", err
+					return nil, nil, err
 				}
 				field += " DEFAULT " + value
 			}
@@ -180,9 +220,13 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 					quote("table", obj.RefTable, obj.RefTable) + " " + columns(obj.RefTable, obj.RefColumns, nil)
 				object += " ON DELETE " + obj.OnDelete + " ON UPDATE " + obj.OnUpdate
 			case CheckObject:
+				if admitted[hybridSite{gaps.Check, name, obj.Name}] {
+					object += "CHECK (" + strings.TrimSpace(obj.Definition) + ")"
+					break
+				}
 				check, err := parseCatalogCheck(c.Engine, table, obj.Definition)
 				if err != nil {
-					return "", err
+					return nil, nil, err
 				}
 				var parts []string
 				for _, term := range check {
@@ -192,7 +236,7 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 			case IndexObject, UniqueIndexObject:
 				if c.Engine == "mysql" {
 					if obj.Kind != IndexObject {
-						return "", fmt.Errorf("unsupported MySQL unique index")
+						return nil, nil, fmt.Errorf("unsupported MySQL unique index")
 					}
 					fields = append(fields, "INDEX "+quote("index", name, obj.Name)+" "+columns(name, obj.Columns, obj.Desc))
 					continue
@@ -201,18 +245,21 @@ func renderSourceCopy(c Catalog, names NameMap) (string, error) {
 				if obj.Kind == UniqueIndexObject {
 					unique = "UNIQUE "
 				}
-				indexes = append(indexes, "CREATE "+unique+scratchKeyStorage(c.Engine, obj)+"INDEX "+quote("index", name, obj.Name)+" ON "+
-					quote("table", name, name)+" "+columns(name, obj.Columns, obj.Desc)+";")
+				indexes = append(indexes, programStatement{
+					sql: "CREATE " + unique + scratchKeyStorage(c.Engine, obj) + "INDEX " + quote("index", name, obj.Name) + " ON " +
+						quote("table", name, name) + " " + columns(name, obj.Columns, obj.Desc),
+					kind: programIndex, table: physical("table", name, name), object: physical("index", name, obj.Name)})
 				continue
 			default:
-				return "", fmt.Errorf("unsupported source side object")
+				return nil, nil, fmt.Errorf("unsupported source side object")
 			}
 			fields = append(fields, object)
 		}
-		out = append(out, "CREATE TABLE "+quote("table", name, name)+" ("+strings.Join(fields, ", ")+");")
+		created := physical("table", name, name)
+		out = append(out, programStatement{sql: "CREATE TABLE " + quote("table", name, name) + " (" + strings.Join(fields, ", ") + ")",
+			kind: programTable, table: created, object: created})
 	}
-	out = append(out, indexes...)
-	return strings.Join(out, "\n"), nil
+	return append(out, indexes...), tables, nil
 }
 
 func scratchKeyStorage(engine string, obj CatalogObject) string {
@@ -320,7 +367,12 @@ type comparisonTable struct {
 	Objects []comparisonObject
 }
 
-func comparisonShape(c Catalog, project func(kind, table, name string) (string, bool), paired bool) ([]comparisonTable, error) {
+// comparisonShape projects a catalog onto the shape scratch read-back is
+// compared on. exempt, keyed by projected (physical) names, lists hybrid
+// gap sites: their default or check expression is not compared, since the
+// behavioural suite judges it, but the default's presence and the check's
+// existence, name and columns still are.
+func comparisonShape(c Catalog, project func(kind, table, name string) (string, bool), paired bool, exempt map[hybridSite]bool) ([]comparisonTable, error) {
 	var result []comparisonTable
 	for _, t := range c.Tables {
 		physical, ok := project("table", t.Name, t.Name)
@@ -350,7 +402,7 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			if err != nil {
 				return nil, err
 			}
-			if col.HasDefault {
+			if col.HasDefault && !exempt[hybridSite{gaps.Default, physical, n}] {
 				v.Default, err = normalizeDefault(c.Engine, col.Default)
 				if err != nil {
 					return nil, err
@@ -418,7 +470,7 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 					}
 				}
 			}
-			if obj.Kind == CheckObject {
+			if obj.Kind == CheckObject && !exempt[hybridSite{gaps.Check, physical, name}] {
 				terms, err := parseCatalogCheck(c.Engine, t, obj.Definition)
 				if err != nil {
 					return nil, err
@@ -452,15 +504,23 @@ func identityLimits(bits int, negative bool) (string, string) {
 	return "1", strconv.FormatUint(limit-1, 10)
 }
 
-func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool) (Build, error) {
+// compareScratchCatalog compares a scratch read-back with the source
+// catalog under names. admitted lists a hybrid rehearsal's gap sites in
+// source names (nil otherwise); see comparisonShape.
+func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, admitted map[hybridSite]bool) (Build, error) {
 	key := jsonDigest(actual)
-	if len(actual.Gaps) > 0 {
+	exempt := exemptSites(admitted, names)
+	for _, finding := range actual.Gaps {
+		// The read-back of an exempt default is a finding by design.
+		if finding.Reason == "default_expression_outside_numeric_scope" && exempt[hybridSite{gaps.Default, finding.Table, finding.Object}] {
+			continue
+		}
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target catalog contains unsupported metadata"}, nil
 	}
 	if !paired && (source.Profile.Version != actual.Profile.Version || !slices.Equal(source.Settings, actual.Settings)) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target environment or version differs"}, nil
 	}
-	want, err := comparisonShape(source, names.lookup, paired)
+	want, err := comparisonShape(source, names.lookup, paired, exempt)
 	if err != nil {
 		return Build{}, err
 	}
@@ -470,7 +530,7 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool) (
 			return n.Kind == kind && t == table && n.Physical == physical
 		})
 		return physical, ok
-	}, paired)
+	}, paired, exempt)
 	if err != nil {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
@@ -478,4 +538,25 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool) (
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil
 	}
 	return Build{Fidelity: FidelityPass, CatalogKey: key}, nil
+}
+
+// exemptSites projects admitted gap sites onto physical names under names.
+// A site without a binding projects to an empty name and exempts nothing.
+func exemptSites(admitted map[hybridSite]bool, names NameMap) map[hybridSite]bool {
+	if len(admitted) == 0 {
+		return nil
+	}
+	out := make(map[hybridSite]bool, len(admitted))
+	for site := range admitted {
+		kind := "column"
+		if site.kind == gaps.Check {
+			kind = "constraint"
+		}
+		table, tableOK := names.lookup("table", site.table, site.table)
+		name, siteOK := names.lookup(kind, site.table, site.site)
+		if tableOK && siteOK {
+			out[hybridSite{site.kind, table, name}] = true
+		}
+	}
+	return out
 }

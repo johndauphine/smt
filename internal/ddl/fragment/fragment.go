@@ -69,7 +69,8 @@ type Context struct {
 	Kind gaps.Kind
 	// Columns are the physical column names of the gap's own table, as the
 	// target will see them. A fragment may refer to these columns and to no
-	// other name. Type gaps ignore them.
+	// other name. Type and default gaps ignore them: a column default may
+	// name no column, since PostgreSQL and SQL Server refuse one there.
 	Columns []string
 }
 
@@ -100,7 +101,7 @@ const (
 // Codes is the registry of refusal codes: each code's meaning and the
 // remedy a model or operator can apply.
 var Codes = map[Code]string{
-	CodeContext:    "The gap context is invalid (unknown target or kind, an index filter on a target without partial indexes, or no columns). Remedy: an SMT bug; report it.",
+	CodeContext:    "The gap context is invalid (unknown target or kind, an index filter on a target without partial indexes, or no columns for a check, computed column or filter). Remedy: an SMT bug; report it.",
 	CodeEmpty:      "The fragment is empty or only whitespace. Remedy: return one expression or type.",
 	CodeTooLong:    "The fragment exceeds 4 KiB. Remedy: return a shorter expression.",
 	CodeEncoding:   "The fragment is not valid UTF-8. Remedy: return plain UTF-8 text.",
@@ -110,7 +111,7 @@ var Codes = map[Code]string{
 	CodeLiteral:    "A string literal is unterminated, prefixed (N'', E'', X'' or a charset introducer), holds a backslash or control character, or is too long. Remedy: use a plain '...' literal with doubled quotes for escapes.",
 	CodeNumber:     "A number is malformed: an exponent, hexadecimal, a leading or trailing point, letters attached, or too many digits. Remedy: use plain decimal digits with at most one point.",
 	CodeIdentifier: "A bare word is a reserved word or is not allowed here, or a quoted identifier is empty, too long or malformed. Remedy: quote column names with the target's identifier quotes.",
-	CodeColumn:     "A name refers to no column of the gap's own table. Remedy: refer only to the supplied physical column names.",
+	CodeColumn:     "A name refers to no column of the gap's own table, or a default refers to a column. Remedy: refer only to the supplied physical column names, and to none in a default.",
 	CodeFunction:   "A function is not in the target's allowlist, has the wrong number of arguments, or is called through a quoted name. Remedy: use only allowlisted functions.",
 	CodeType:       "A type is not in the target's allowlist or has invalid arguments. Remedy: use an allowlisted type with numeric arguments in range.",
 	CodeSyntax:     "The text is not one expression of the grammar, for example unbalanced parentheses, a missing operand or trailing text. Remedy: return exactly one expression or type.",
@@ -148,7 +149,14 @@ func check(text string, c Context) *Refusal {
 		return refuse(CodeContext, 0)
 	}
 	var columns map[string]bool
-	if c.Kind != gaps.Type {
+	switch c.Kind {
+	case gaps.Type:
+		// A type names no column.
+	case gaps.Default:
+		// A column default may refer to no column: the empty set makes
+		// every column name a CodeColumn refusal.
+		columns = map[string]bool{}
+	default:
 		if columns, ok = columnSet(c.Columns); !ok {
 			return refuse(CodeContext, 0)
 		}

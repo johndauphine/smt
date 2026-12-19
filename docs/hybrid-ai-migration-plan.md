@@ -611,7 +611,7 @@ table and column names, and the target types.
 Composition works like this:
 
 - Every fill must pass the grammar, and only the gap's own columns are
-  in scope.
+  in scope. A default has no columns in scope.
 - SMT renders again with the fills. The result must equal the skeleton
   with each placeholder replaced by its fill (`Sites.Compose`), with the
   same statements, and every statement must still pass the program's
@@ -633,13 +633,13 @@ rules exist.
 For the admitted kinds:
 
 - **Source expression.** It must pass the same grammar in the source
-  dialect, against the source table's columns, or it stays a catalog
-  gap.
+  dialect, against the source table's columns (none for a default), or it
+  stays a catalog gap.
 - **Source copy.** The reference source copy places the source
   expression verbatim. That is safe because it passed the grammar.
-- **Structural gate.** It still compares where a default or check
-  exists, its name and its columns, but not the expression at a gap
-  site. Behaviour judges the expression.
+- **Structural gate.** It still compares whether a default or check
+  exists, and the check's name and state, but not the expression at a
+  gap site. Behaviour judges the expression.
 
 **Protocol.** In hybrid mode the translator receives the gap list and no
 whole-script instructions.
@@ -742,6 +742,184 @@ The tests have three layers:
   grammar defect. It did lead to two fixes before the milestone closed:
   an even argument count for MySQL's `JSON_OBJECT`, and reserving MySQL's
   `SELECT` modifiers.
+
+#### Design: hybrid programs as built
+
+The second milestone is in `experimental/migration`
+(`hybrid_program.go`). `renderHybridProgram(catalog, target, fills)`
+returns a skeleton when `fills` is nil, and a composed program otherwise.
+Nothing outside the package calls it yet; milestone 3 adds the workflow.
+
+- **Admission.** `hybridAdmission` names the sites a hybrid program may
+  leave open, and refuses the catalog at the first fact outside the
+  scope.
+  - A default is admitted on a plain numeric column (no identity, no
+    computed column, no typed shape) when it is outside the numeric
+    literal scope and outside the expression IR, and passes the grammar
+    in the source dialect.
+  - A check is admitted when it is outside the expression IR and passes
+    the grammar in the source dialect. A check inside the IR stays
+    deterministic.
+  - Every catalog finding must be the numeric-scope finding of an
+    admitted default. Any other finding still refuses the catalog.
+- **Skeleton.** The renderer runs in gap mode over the admitted sites.
+  The gaps it records must equal the admitted sites exactly, no more and
+  no fewer, so the structural gate never exempts a site the renderer
+  translated itself. Each gap carries its physical table, its physical
+  column or constraint name, and the physical columns its fragment may
+  use. A skeleton never executes. Column types for the model's request
+  come with the protocol in milestone 3.
+- **Composition.** A composed program needs exactly one fill per gap, and
+  each fill must pass the grammar for its gap. A refused fill returns a
+  `FragmentError` with the gap ID and the refusal code, never the fill's
+  text. SMT then renders again with the fills, and requires three things:
+  - every fill reached its site;
+  - the gaps match the skeleton's;
+  - each statement equals the skeleton's statement with its placeholders
+    replaced, and `Sites.Compose` over the whole script agrees.
+
+  Every statement passes the program's post-render check in both
+  renders. Provenance records each fill's statement, offset and length.
+  Outside those spans, every byte is the skeleton's.
+- **Defaults name no column.** The grammar now gives a default gap no
+  columns in scope, whatever context it receives. PostgreSQL and SQL
+  Server refuse a column reference in a column default, and milestone 1's
+  engine tests could not see that: they prepared each default as a
+  `SELECT` expression. The generator labels a value that uses a column
+  as a computed column instead.
+- **Native scratch.**
+  - The target side accepts a hybrid program only in hybrid mode. It
+    renders the program again from the catalog, names and fills, and
+    re-checks every fill. Bytes, names, gaps, fills and provenance must
+    all match before the lease is taken.
+  - The source side installs the reference copy as SMT-rendered
+    statements. Each admitted source expression sits verbatim inside
+    `DEFAULT (...)` or `CHECK (...)`, and every statement passes the
+    program's lexical scan first.
+  - Read-back compares the default's presence and the check's
+    existence, name and state (enabled, trusted, deferrable) at a gap
+    site, but not the expression. The native readers report no columns
+    for a check. Every other site is compared as before.
+  - The source copy requires the catalog's own names, because the
+    verbatim expressions use them, and each statement's body must close
+    on its last byte.
+
+**Known limit.** The native PostgreSQL reader stores a check as
+`pg_get_constraintdef` text, `CHECK ((...))`, and a default with casts
+such as `'-1'::integer`. Neither passes the grammar, so a real
+PostgreSQL source with a check outside the IR refuses hybrid admission.
+This fails closed, like the deterministic path's own limit there.
+Milestone 3 or phase 5 strips the reader's wrapper before admission.
+
+The hermetic tests cover:
+- the skeleton and its target context on all nine engine pairs;
+- composition on all nine pairs, including restoring the skeleton from
+  the provenance spans;
+- refused fills with their codes, and missing, extra and unknown fills;
+- the admission scope;
+- a hybrid program running byte for byte in native scratch, with a
+  passing read-back;
+- a self-consistent program carrying a refused fill, which only the
+  execution boundary's own grammar check can refuse;
+- the read-back exemption, which ignores only the expression;
+- edited, refused, skeleton and mode-mismatched programs refused before
+  the lease;
+- the hybrid source copy.
+
+#### Design: hybrid workflow as built
+
+The third milestone adds `PlanHybrid` to `experimental/migration`
+(`hybrid_workflow.go`). It is `Plan` with one change: SMT renders the
+program, and the translator writes only the fragments at its gaps.
+
+- **Preconditions.** A hybrid run needs native scratch, because only the
+  native factory renders and checks a program again before running it.
+  It refuses a draft, source DDL input and caller target overrides, since
+  the target names are the renderer's own. The catalog must pass
+  `hybridAdmission`, or the run stops with `catalog_outside_hybrid_scope`.
+- **Disclosure.** The test author's catalog description keeps the
+  expressions at admitted sites as written. They passed the fragment
+  grammar, so they are one line, with no comments or separators. Every
+  other expression is normalized or refused as before.
+- **Request.** The translator receives only the gaps it fills. It gets no
+  schema description, no name map and no whole-script instructions. Each
+  gap carries:
+  - its ID and kind;
+  - the physical target table and column or constraint;
+  - the source expression and both engines;
+  - for a default, its own column with source and target types;
+  - for a check, every column it may use, with both types.
+
+  The reply schema is strict on both transports. It allows exactly the
+  requested gap IDs, one fragment each.
+- **Reply.** A reply that is not exactly one fragment per requested gap
+  stops the run with `fragment_reply_invalid`. SMT doesn't guess which
+  fragment was meant.
+- **Corrections.** Each names the gaps to replace, and every other fill
+  carries forward:
+  - **Refused fragments.** All of them are refused in one pass. The
+    attempt records the refusals, and the correction gives each refused
+    gap its code and its last fragment. Nothing runs.
+  - **Build rejection.** The correction names the gaps whose fills sit in
+    the rejected statement.
+  - The transport checks a hybrid request on its own terms: gaps only,
+    with no schema description and no name map.
+  - **Behaviour difference.** The correction names the gaps on the
+    failing step's table, with the step's input and both observations.
+  - **No gap to name.** If a difference involves no gap, the run stops
+    with `no_correctable_evidence`. This covers a structural difference,
+    since read-back ignores the expressions at gap sites.
+- **Known limit.** A behaviour difference names only the gaps on the
+  failing step's table. An effect that crosses tables, such as a child
+  default applied by `ON DELETE SET DEFAULT`, is not traced to its gap.
+  If the failing table has no gaps the run stops with
+  `no_correctable_evidence`; if it has some, the correction asks for
+  those instead, which spends budget. Both are safe, because every fill
+  still passes the grammar.
+- **Unchanged from Plan.** Every translator call counts against the
+  attempt budget. Repeated programs stop the run, and selection never
+  accepts a regression. A schema with no gaps runs SMT's program without
+  a translator call.
+- **Evidence.** Bundles move to version 5:
+  - `Bundle.Hybrid` marks the run, and the renderer record is kept as for
+    deterministic candidates;
+  - each attempt records its fills, provenance and refusals;
+  - `Report.Gaps` lists every gap as `unverified` with
+    `gap_gates_not_implemented`;
+  - the Markdown evidence gains a gap section.
+
+  Version 3 and 4 bundles still replay. A build rejection now records
+  the rejected statement's position in `Build.Statement`, which the
+  correction uses instead of parsing the detail text.
+- **Outcome cap.** The suite's own verdict selects attempts. The run's
+  outcome is capped at `incomplete` while any gap is unverified, so a
+  matched hybrid run stops with `suite_matched` and records `incomplete`.
+- **Replay.** It needs no model. It renders the selected attempt again
+  from the saved catalog and fills, which re-checks every fill, and
+  requires the same bytes, names and provenance. The scratch factory then
+  renders and checks the program once more. A bundle whose gap list
+  differs from its catalog's skeleton is refused.
+- **CLI.** `smt create --generation hybrid` still refuses. Wiring it to
+  `PlanHybrid` waits for the owner's call.
+
+The hermetic tests run the workflow end to end with a scripted
+translator against the fake native database. They cover:
+- a refused fragment, a rejected fragment and a good one, in one run;
+- fills carried forward after a fully accepted reply;
+- the admitted expressions in the test author's description;
+- a schema with no gaps;
+- an invalid reply;
+- each precondition;
+- model-free replay and tampered bundles;
+- the strict wire schema on both transports, and a hybrid request sent
+  through the real HTTP transport to a local test server.
+
+Stub steps and unit tests pin no-regression selection, repeated-program
+detection and which gaps each correction names.
+
+**Phase 3 is done** by its own criterion. The hermetic suite passes, and
+no fragment reaches `ExecContext` without passing its grammar at the
+execution boundary.
 
 ### Phase 4: Gap-focused tests and gates
 

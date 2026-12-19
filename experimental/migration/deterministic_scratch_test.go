@@ -259,7 +259,12 @@ func TestReplayReRendersDeterministicCandidate(t *testing.T) {
 		"other render option":             {func(b *Bundle) { b.Renderer.UnknownTypes = "text" }, "bundle_evidence_invalid"},
 		"record removed":                  {func(b *Bundle) { b.Renderer = nil }, "bundle_evidence_invalid"},
 		"record on an authored candidate": {func(b *Bundle) { b.Report.CandidateAuthor = "reviewed" }, "bundle_evidence_invalid"},
-		"previous bundle version":         {func(b *Bundle) { b.Version = previousBundleVersion }, "bundle_evidence_invalid"},
+		"pre-renderer bundle version":     {func(b *Bundle) { b.Version = olderBundleVersion }, "bundle_evidence_invalid"},
+	}
+	// A version 4 bundle (renderer record, no hybrid fields) still replays.
+	previous, previousDigest := clone(func(b *Bundle) { b.Version = previousBundleVersion })
+	if _, err := replay(previous, previousDigest); err != nil {
+		t.Errorf("version %d deterministic bundle no longer replays: %v", previousBundleVersion, err)
 	}
 	for name, tc := range tampered {
 		b, digest := clone(tc.edit)

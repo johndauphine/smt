@@ -230,7 +230,7 @@ var refusedCases = []fragmentCase{
 	{"mssql", gaps.Default, "xp_cmdshell('x')", CodeFunction},
 	{"mssql", gaps.Default, "NEWSEQUENTIALID()", CodeFunction},
 	{"mssql", gaps.Default, "SUSER_SNAME()", CodeFunction},
-	{"mssql", gaps.Default, "COALESCE(amount)", CodeFunction},
+	{"mssql", gaps.Computed, "COALESCE(amount)", CodeFunction},
 	{"mssql", gaps.Default, "DATEADD(fortnight, 1, GETDATE())", CodeFunction},
 	{"mssql", gaps.Default, "DATEADD('day', 1, GETDATE())", CodeFunction},
 	{"mysql", gaps.Default, "sleep(1)", CodeFunction},
@@ -280,7 +280,7 @@ var refusedCases = []fragmentCase{
 	{"postgres", gaps.Check, "name LIKE name", CodeSyntax},
 	{"postgres", gaps.Check, "name LIKE 'a' ESCAPE '!'", CodeSyntax},
 	{"postgres", gaps.Default, "CASE qty WHEN 1 THEN 2 END", CodeSyntax},
-	{"postgres", gaps.Default, "CASE WHEN qty > 0 THEN 1", CodeSyntax},
+	{"postgres", gaps.Computed, "CASE WHEN qty > 0 THEN 1", CodeSyntax},
 	{"postgres", gaps.Default, "1 AS x", CodeSyntax},
 	{"postgres", gaps.Default, "abs(1,)", CodeSyntax},
 	{"mysql", gaps.Check, "NOT amount < 0", CodeSyntax},
@@ -300,10 +300,10 @@ var refusedCases = []fragmentCase{
 	{"postgres", gaps.Default, "INTERVAL 1 day", CodeSyntax},
 
 	// Shape.
-	{"postgres", gaps.Default, "amount > 0", CodeShape},
+	{"postgres", gaps.Computed, "amount > 0", CodeShape},
 	{"postgres", gaps.Check, "amount + 1", CodeShape},
 	{"postgres", gaps.Check, "'yes'", CodeShape},
-	{"postgres", gaps.Default, "coalesce(amount > 0, TRUE)", CodeShape},
+	{"postgres", gaps.Computed, "coalesce(amount > 0, TRUE)", CodeShape},
 	{"postgres", gaps.Check, "(amount > 0) = TRUE", CodeShape},
 	{"postgres", gaps.Check, "NOT amount", ""}, // a column may be boolean on PostgreSQL
 	{"postgres", gaps.Check, "NOT 1", CodeShape},
@@ -312,7 +312,7 @@ var refusedCases = []fragmentCase{
 	{"mssql", gaps.Check, "flag", CodeShape},
 	{"mssql", gaps.Check, "NOT flag", CodeShape},
 	{"mssql", gaps.Check, "amount > 0 AND flag", CodeShape},
-	{"mssql", gaps.Default, "CASE WHEN qty > 0 THEN qty > 1 END", CodeShape},
+	{"mssql", gaps.Computed, "CASE WHEN qty > 0 THEN qty > 1 END", CodeShape},
 }
 
 // TestCheckAccepts runs every accepted case and every case again with
@@ -358,10 +358,10 @@ func TestCheckRefuses(t *testing.T) {
 // TestCheckContext refuses malformed contexts before reading the text.
 func TestCheckContext(t *testing.T) {
 	for _, c := range []Context{
-		{Target: "postgres", Kind: gaps.Default},
-		{Target: "postgres", Kind: gaps.Default, Columns: []string{""}},
-		{Target: "postgres", Kind: gaps.Default, Columns: []string{"a", "a"}},
-		{Target: "postgres", Kind: gaps.Default, Columns: []string{"a\x00b"}},
+		{Target: "postgres", Kind: gaps.Computed},
+		{Target: "postgres", Kind: gaps.Computed, Columns: []string{""}},
+		{Target: "postgres", Kind: gaps.Computed, Columns: []string{"a", "a"}},
+		{Target: "postgres", Kind: gaps.Computed, Columns: []string{"a\x00b"}},
 		{Target: "POSTGRES", Kind: gaps.Default, Columns: []string{"a"}},
 	} {
 		var r *Refusal
@@ -372,6 +372,18 @@ func TestCheckContext(t *testing.T) {
 	// Type gaps need no columns.
 	if err := Check("int", Context{Target: "postgres", Kind: gaps.Type}); err != nil {
 		t.Errorf("type gap without columns: %v", err)
+	}
+	// A default needs no columns and may name none, whatever it is given:
+	// PostgreSQL and SQL Server refuse a column reference in a default.
+	for _, columns := range [][]string{nil, {"amount"}} {
+		c := Context{Target: "postgres", Kind: gaps.Default, Columns: columns}
+		if err := Check("abs(-1)", c); err != nil {
+			t.Errorf("default with columns %v: %v", columns, err)
+		}
+		var r *Refusal
+		if err := Check("abs(amount)", c); !errors.As(err, &r) || r.Code != CodeColumn {
+			t.Errorf("default naming a column with columns %v: got %v, want %s", columns, err, CodeColumn)
+		}
 	}
 }
 

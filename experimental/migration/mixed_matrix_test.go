@@ -150,7 +150,7 @@ func TestCommerceMatrix(t *testing.T) {
 				t.Fatal("plain commerce tables rejected")
 			}
 			paired := cell.Source != cell.Target
-			build, err := compareScratchCatalog(src, dst, names, paired)
+			build, err := compareScratchCatalog(src, dst, names, paired, nil)
 			if err != nil || build.Fidelity != FidelityPass {
 				t.Fatalf("unexpected readback %+v / %v", build, err)
 			}
@@ -173,7 +173,7 @@ func TestCommerceMatrix(t *testing.T) {
 			col := &bad.Tables[3].ColumnFacts[3]
 			col.TimeScale = pointer(3)
 			col.NativeType = strings.Replace(col.NativeType, "(6)", "(3)", 1)
-			build, err = compareScratchCatalog(src, bad, names, paired)
+			build, err = compareScratchCatalog(src, bad, names, paired, nil)
 			if err != nil || build.Fidelity != FidelityDifference {
 				t.Fatalf("lost timestamp precision: %+v / %v", build, err)
 			}
