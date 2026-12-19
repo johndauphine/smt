@@ -67,14 +67,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   requested gap. A correction names only the gaps to replace, with a
   refusal code, the rejected statement or the failing step, and every
   other fragment carries forward. Every gap is reported as unverified
-  until phase 4's gap gates exist, so a hybrid run records `incomplete`
-  at best. Replay needs no model: it renders the selected attempt again
+  until phase 4's gap gates exist, so a hybrid run with gaps records
+  `incomplete` at best. Replay needs no model: it renders the selected attempt again
   from its saved fills. The CLI does not offer hybrid generation yet.
 
 ### Changed
 
-- Evidence bundles move to version 5, which adds the hybrid fields.
-  Version 4 bundles, including deterministic candidates, still replay.
+- Evidence bundles move to version 5, which adds the hybrid fields and
+  records a rejected program statement's position in `Build.Statement`.
+  Version 3 and 4 bundles, including deterministic candidates, still
+  replay.
 - The renderer's `unsupported source type` error keeps its text but now
   unwraps to `canonical.ErrUnknownType`, so callers can classify it with
   `errors.Is`.

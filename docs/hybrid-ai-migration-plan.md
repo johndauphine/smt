@@ -861,12 +861,18 @@ program, and the translator writes only the fragments at its gaps.
     attempt records the refusals, and the correction gives each refused
     gap its code and its last fragment. Nothing runs.
   - **Build rejection.** The correction names the gaps whose fills sit in
-    the rejected statement, which native scratch reports by position.
+    the rejected statement.
+  - The transport checks a hybrid request on its own terms: gaps only,
+    with no schema description and no name map.
   - **Behaviour difference.** The correction names the gaps on the
     failing step's table, with the step's input and both observations.
   - **No gap to name.** If a difference involves no gap, the run stops
     with `no_correctable_evidence`. This covers a structural difference,
     since read-back ignores the expressions at gap sites.
+- **Known limit.** A behaviour difference names only the gaps on the
+  failing step's table. An effect that crosses tables, such as a child
+  default applied by `ON DELETE SET DEFAULT`, names none and stops the
+  run safely with `no_correctable_evidence`.
 - **Unchanged from Plan.** Every translator call counts against the
   attempt budget. Repeated programs stop the run, and selection never
   accepts a regression. A schema with no gaps runs SMT's program without
@@ -879,7 +885,9 @@ program, and the translator writes only the fragments at its gaps.
     `gap_gates_not_implemented`;
   - the Markdown evidence gains a gap section.
 
-  Version 4 bundles still replay, and version 3 bundles still decode.
+  Version 3 and 4 bundles still replay. A build rejection now records
+  the rejected statement's position in `Build.Statement`, which the
+  correction uses instead of parsing the detail text.
 - **Outcome cap.** The suite's own verdict selects attempts. The run's
   outcome is capped at `incomplete` while any gap is unverified, so a
   matched hybrid run stops with `suite_matched` and records `incomplete`.
@@ -894,13 +902,17 @@ program, and the translator writes only the fragments at its gaps.
 The hermetic tests run the workflow end to end with a scripted
 translator against the fake native database. They cover:
 - a refused fragment, a rejected fragment and a good one, in one run;
+- fills carried forward after a fully accepted reply;
+- the admitted expressions in the test author's description;
 - a schema with no gaps;
 - an invalid reply;
 - each precondition;
 - model-free replay and tampered bundles;
-- the strict wire schema on both transports.
+- the strict wire schema on both transports, and a hybrid request sent
+  through the real HTTP transport to a local test server.
 
-Stub steps pin no-regression selection and repeated-program detection.
+Stub steps and unit tests pin no-regression selection, repeated-program
+detection and which gaps each correction names.
 
 **Phase 3 is done** by its own criterion. The hermetic suite passes, and
 no fragment reaches `ExecContext` without passing its grammar at the

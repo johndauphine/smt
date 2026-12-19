@@ -40,6 +40,9 @@ import (
 // hybrid mode. The target-specific quoting note is appended per request.
 const hybridInstructions = `Return raw JSON only: {"fragments":[{"id":"GAP_ID","sql":"EXPRESSION"}]}, with exactly one fragment for each requested gap and no others. SMT writes every statement itself and places each fragment verbatim at its gap. Each sql is one target-dialect expression on a single line: a value for a default, a boolean predicate for a check. A check may refer only to its gap's listed columns, by their physical target names; a default refers to no column. Use only literals, operators, CASE, CAST and built-in scalar functions. No statements, subqueries, comments, separators, variables or user-defined functions. Preserve the source expression's meaning for every row. On correction return fragments for only the gaps named.`
 
+// maxFragmentGaps bounds the gaps in one translator request.
+const maxFragmentGaps = 256
+
 // Gap statuses in Report.Gaps.
 const (
 	gapUnverified       = "unverified"
@@ -286,9 +289,9 @@ func (steps hybridSteps) run(ctx context.Context, budget int, gapIDs []string, r
 				delete(next, refusal.Gap)
 			}
 			r.Attempts = append(r.Attempts, Attempt{Stage: StagePolicy, Issue: "fragment_refused",
-				Fills: subsetFills(maps.Clone(fills), reply), Refusals: refusals})
+				Fills: mergeFills(fills, reply), Refusals: refusals})
 			feedback = &Correction{Stage: StagePolicy, Issue: "fragment_refused", Gaps: refused,
-				PreviousFills: subsetFills(reply, nil, refused...), Refusals: refusals}
+				PreviousFills: pickFills(reply, refused), Refusals: refusals}
 			fills, requested = next, refused
 			logging.Info("hybrid run %s: grammar refused %d of %d fragments; asking again for those gaps", r.RunID, len(refusals), len(reply))
 			continue
@@ -333,28 +336,31 @@ func correctionSize(c *Correction) int {
 	return len(c.Gaps)
 }
 
-// subsetFills returns base updated with every fill in extra, or, when ids
-// are given, only those ids of base. It never aliases its inputs.
-func subsetFills(base, extra map[string]string, ids ...string) map[string]string {
-	if len(ids) > 0 {
-		out := make(map[string]string, len(ids))
-		for _, id := range ids {
-			out[id] = base[id]
-		}
-		return out
-	}
-	out := maps.Clone(base)
-	if out == nil {
-		out = map[string]string{}
-	}
+// mergeFills returns a new map holding base updated with extra.
+func mergeFills(base, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(extra))
+	maps.Copy(out, base)
 	maps.Copy(out, extra)
+	return out
+}
+
+// pickFills returns a new map holding only the given gaps' fills; no ids
+// yields an empty map, never every fill.
+func pickFills(base map[string]string, ids []string) map[string]string {
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if fill, ok := base[id]; ok {
+			out[id] = fill
+		}
+	}
 	return out
 }
 
 // correctedGaps names the gaps a correction asks the model to replace.
 //
 //   - A build rejection names the gaps whose fills sit in the rejected
-//     statement; the native factory reports the statement by position.
+//     statement; the native factory records its one-based position in
+//     Build.Statement.
 //   - A behaviour difference names the gaps on the failing step's table.
 //   - A structural difference names none: read-back ignores the
 //     expression at a gap site, so no fill can cause one.
@@ -362,12 +368,8 @@ func correctedGaps(attempt Attempt, base *Correction, tests []FrozenCase, progra
 	var out []string
 	switch attempt.Stage {
 	case StageBuild:
-		var statement int
-		if _, err := fmt.Sscanf(attempt.Build.Detail, "statement %d", &statement); err != nil {
-			return nil
-		}
 		for _, span := range attempt.Provenance {
-			if span.Statement == statement-1 && !slices.Contains(out, span.Gap) {
+			if span.Statement == attempt.Build.Statement-1 && !slices.Contains(out, span.Gap) {
 				out = append(out, span.Gap)
 			}
 		}
@@ -453,7 +455,7 @@ func runHybrid(ctx context.Context, b *Bundle, deps Dependencies, req Request, s
 			base.PreviousScript = ""
 			base.Detail = correctionDetail(deps.Scratch, attempt, b.Catalog, b.TargetNames)
 			base.Gaps = correctedGaps(attempt, base, b.Tests, skeleton.gaps)
-			base.PreviousFills = subsetFills(attempt.Fills, nil, base.Gaps...)
+			base.PreviousFills = pickFills(attempt.Fills, base.Gaps)
 			return false, base
 		},
 	}

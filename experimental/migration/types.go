@@ -250,6 +250,10 @@ type Build struct {
 	Fidelity   Fidelity
 	CatalogKey string // fingerprint of the logical catalog read back from scratch
 	Detail     string `json:",omitempty"` // bounded difference or statement position from native scratch
+	// Statement is the one-based position of the program statement the
+	// database rejected, when a program ran. Hybrid corrections use it to
+	// name the gaps whose fills sit in that statement.
+	Statement int `json:",omitempty"`
 }
 
 type Fidelity string

@@ -392,7 +392,8 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 				return Build{}, fmt.Errorf("lease lock could not be confirmed after a rejected statement")
 			}
 			logging.Debug("scratch: deterministic statement %d (%s) rejected with code %s", i+1, statement.kind, rejection)
-			return Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d (%s), database rejection code %s", i+1, statement.kind, rejection)}, nil
+			return Build{Fidelity: BuildRejected, Statement: i + 1,
+				Detail: fmt.Sprintf("statement %d (%s), database rejection code %s", i+1, statement.kind, rejection)}, nil
 		}
 	}
 	return Build{}, nil

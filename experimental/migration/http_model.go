@@ -172,9 +172,17 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		response.Call.DurationMS = time.Since(start).Milliseconds()
 		response.Call.Model = m.options.Route.Model
 	}()
-	if request.Role != Translator && request.Role != TestAuthor || !utf8.ValidString(request.SourceDescription) ||
+	if request.Role == Translator && request.Gaps != nil {
+		// A hybrid translator request carries only the gaps it fills: no
+		// schema description, no name map and no test feedback.
+		if len(request.Gaps) == 0 || len(request.Gaps) > maxFragmentGaps || request.SourceDescription != "" ||
+			len(request.TargetNames) != 0 || request.TestFeedback != nil ||
+			request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 {
+			return response, &ProviderError{Kind: ProviderPolicy}
+		}
+	} else if request.Role != Translator && request.Role != TestAuthor || !utf8.ValidString(request.SourceDescription) ||
 		request.SourceDescription == "" || request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 ||
-		len(request.SourceDescription) > maxCatalogBytes ||
+		len(request.SourceDescription) > maxCatalogBytes || request.Gaps != nil ||
 		(request.Role == TestAuthor && (request.Correction != nil || len(request.TargetNames) != 0 || request.TargetProfile != (EngineProfile{}))) ||
 		(request.Role == Translator && request.TestFeedback != nil) {
 		return response, &ProviderError{Kind: ProviderPolicy}

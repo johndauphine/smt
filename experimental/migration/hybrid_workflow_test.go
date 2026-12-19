@@ -12,7 +12,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +71,15 @@ func byKind(check, def string) func(ModelRequest) map[string]string {
 // with the given catalog on both fake databases.
 func hybridPlan(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB)) (Result, error, *fakeScratchDB) {
 	t.Helper()
+	result, err, targetDB, _ := hybridPlanWithAuthor(t, catalog, translator, prepare)
+	return result, err, targetDB
+}
+
+// hybridPlanWithAuthor is hybridPlan that also returns the catalog
+// description the test author received.
+func hybridPlanWithAuthor(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB)) (Result, error, *fakeScratchDB, string) {
+	t.Helper()
+	var description string
 	factory, sourceDB, targetDB, _ := scratchFixture(t, "mssql", "postgres", false)
 	sourceDB.catalog = catalog("mssql", sourceDB.trust.Namespace)
 	targetDB.catalog = catalog("postgres", targetDB.trust.Namespace)
@@ -78,13 +91,16 @@ func hybridPlan(t *testing.T, catalog func(engine, namespace string) Catalog, tr
 		Scope:         Scope{Required: []Operation{Insert}}},
 		Dependencies{
 			Translator: translator,
-			TestAuthor: scratchFixtureModel(func(ModelRequest) (string, error) { return nativeRoutesCases, nil }),
-			Source:     scratchFixtureCatalog{catalog("mssql", "carrier")}, Scratch: factory, Artifacts: &MemoryArtifacts{},
+			TestAuthor: scratchFixtureModel(func(r ModelRequest) (string, error) {
+				description = r.SourceDescription
+				return nativeRoutesCases, nil
+			}),
+			Source: scratchFixtureCatalog{catalog("mssql", "carrier")}, Scratch: factory, Artifacts: &MemoryArtifacts{},
 		})
 	if sourceDB.lock || len(sourceDB.created) != 0 {
 		t.Fatalf("source scratch was not released: %+v", sourceDB.created)
 	}
-	return result, err, targetDB
+	return result, err, targetDB, description
 }
 
 func hybridRoutesCatalog(engine, namespace string) Catalog {
@@ -214,9 +230,13 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 		edit func(*Bundle)
 		code string
 	}{
-		"edited fill":         {editFill("abs(stopno) > 1"), "hybrid_program_changed"},
-		"refused fill":        {editFill(hostile), "hybrid_program_changed"},
-		"gap list dropped":    {func(b *Bundle) { b.Report.Gaps = nil }, "bundle_evidence_invalid"},
+		"edited fill":      {editFill("abs(stopno) > 1"), "hybrid_program_changed"},
+		"refused fill":     {editFill(hostile), "hybrid_program_changed"},
+		"gap list dropped": {func(b *Bundle) { b.Report.Gaps = nil }, "bundle_evidence_invalid"},
+		"provenance moved": {func(b *Bundle) {
+			b.Report.Attempts[*b.Report.Selected].Provenance[0].Offset++
+			b.Report.Replay.Provenance[0].Offset++
+		}, "hybrid_program_changed"},
 		"gap marked verified": {func(b *Bundle) { b.Report.Gaps[0].Status = "verified" }, "bundle_evidence_invalid"},
 		"hybrid flag dropped": {func(b *Bundle) { b.Hybrid = false }, "bundle_evidence_invalid"},
 		"previous version":    {func(b *Bundle) { b.Version = previousBundleVersion }, "bundle_evidence_invalid"},
@@ -268,7 +288,8 @@ func TestPlanHybridPreconditions(t *testing.T) {
 		catalog Catalog
 		code    string
 	}{
-		"draft": {func(r *Request, _ *Dependencies) { r.Draft = true }, hybridRoutesCatalog("mssql", "carrier"), "hybrid_requires_rehearsal"},
+		"draft":      {func(r *Request, _ *Dependencies) { r.Draft = true }, hybridRoutesCatalog("mssql", "carrier"), "hybrid_requires_rehearsal"},
+		"source DDL": {func(r *Request, _ *Dependencies) { r.SourceDDL = "CREATE TABLE t (id int)" }, hybridRoutesCatalog("mssql", "carrier"), "hybrid_source_ddl_unavailable"},
 		"target overrides": {func(r *Request, _ *Dependencies) {
 			r.TargetOverrides = []NameBinding{{Kind: "table", Table: "route", Logical: "route", Physical: "elsewhere"}}
 		}, hybridRoutesCatalog("mssql", "carrier"), "hybrid_forbids_target_overrides"},
@@ -393,8 +414,122 @@ func TestHybridPayload(t *testing.T) {
 		schema := format["schema"].(map[string]any)
 		items := schema["properties"].(map[string]any)["fragments"].(map[string]any)["items"].(map[string]any)
 		ids := items["properties"].(map[string]any)["id"].(map[string]any)["enum"].([]any)
+		fragments := schema["properties"].(map[string]any)["fragments"].(map[string]any)
+		if fragments["minItems"] != float64(1) || fragments["maxItems"] != float64(1) {
+			t.Fatalf("%s: fragment count is not pinned: %v", kind, fragments)
+		}
 		if format["name"] != "smt_fragments" || format["strict"] != true || len(ids) != 1 || ids[0] != "check:t:ck" {
 			t.Fatalf("%s: schema = %v", kind, format)
 		}
+	}
+}
+
+// A correction after a fully accepted reply keeps the other gaps' fills:
+// the target rejects the check, and the next request names only it.
+func TestPlanHybridCarriesFillsAfterARejection(t *testing.T) {
+	const rejected = "abs(stopno) > 99"
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{
+		byKind(rejected, routesDefault),
+		byKind(routesCheck, ""),
+	}}
+	result, err, _, description := hybridPlanWithAuthor(t, hybridRoutesCatalog, translator, func(d *fakeScratchDB) {
+		d.rejectAlter, d.rejectContaining = &pgconn.PgError{Code: "42883"}, rejected
+	})
+	r := result.Bundle.Report
+	if err != nil || r.Selected == nil || *r.Selected != 1 || len(r.Attempts) != 2 || r.Attempts[0].Build.Statement == 0 {
+		t.Fatalf("plan: %v, stop %s, %d attempts", err, r.Stop, len(r.Attempts))
+	}
+	if second := translator.requests[1]; len(second.Gaps) != 1 || second.Gaps[0].Kind != gaps.Check {
+		t.Fatalf("second request asked for %d gaps", len(second.Gaps))
+	}
+	var def string
+	for _, g := range r.Gaps {
+		if g.Kind == gaps.Default {
+			def = g.ID
+		}
+	}
+	if fills := r.Attempts[1].Fills; len(fills) != 2 || fills[def] != routesDefault {
+		t.Fatalf("the default did not carry forward: %v", fills)
+	}
+	// The test author saw the admitted expressions as written.
+	if !strings.Contains(description, "abs(stopno)") || !strings.Contains(description, "abs(1)") {
+		t.Fatalf("test author description lacks the admitted expressions: %s", description)
+	}
+}
+
+// correctedGaps names the gaps in a rejected statement, the gaps on a
+// failing step's table, and none for a structural difference.
+func TestCorrectedGaps(t *testing.T) {
+	program := []ProgramGap{{Gap: gaps.Gap{ID: "c", Kind: gaps.Check, Table: "stop"}}, {Gap: gaps.Gap{ID: "d", Kind: gaps.Default, Table: "route"}}}
+	tests := []FrozenCase{{Case: Case{ID: "k", Steps: []Action{{Op: Insert, Table: "route"}, {Op: Insert, Table: "stop"}}}}}
+	build := Attempt{Stage: StageBuild, Build: Build{Fidelity: BuildRejected, Statement: 4},
+		Provenance: []FillProvenance{{Gap: "d", Statement: 0}, {Gap: "c", Statement: 3}}}
+	if got := correctedGaps(build, &Correction{}, tests, program); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("build rejection names %v", got)
+	}
+	behaviour := Attempt{Stage: StageBehavior}
+	if got := correctedGaps(behaviour, &Correction{CaseID: "k", Step: 1}, tests, program); !slices.Equal(got, []string{"d"}) {
+		t.Errorf("behaviour difference on route names %v", got)
+	}
+	if got := correctedGaps(behaviour, &Correction{CaseID: "k", Step: 2}, tests, program); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("behaviour difference on stop names %v", got)
+	}
+	if got := correctedGaps(Attempt{Stage: StageStructure}, &Correction{}, tests, program); got != nil {
+		t.Errorf("structural difference names %v", got)
+	}
+	if got := pickFills(map[string]string{"c": "x", "d": "y"}, nil); len(got) != 0 {
+		t.Errorf("no ids picked %v", got)
+	}
+}
+
+// The real transport accepts a hybrid request, which has no schema
+// description, and refuses one that carries a description, a name map or
+// no gaps.
+func TestHTTPModelSendsHybridRequests(t *testing.T) {
+	gap := FragmentGap{ID: "check_1", Kind: gaps.Check, Table: "t", Site: "ck", SourceExpression: "abs(x) > 0"}
+	for _, kind := range []HTTPModelKind{OpenAIResponses, LMStudioChat} {
+		t.Run(string(kind), func(t *testing.T) {
+			const fragments = `{"fragments":[{"id":"check_1","sql":"abs(x) > 0"}]}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(raw), "source_schema") || !strings.Contains(string(raw), "smt_fragments") {
+					t.Error("hybrid request carried a schema description or lost its strict schema")
+				}
+				reply, _ := json.Marshal(fragments)
+				if kind == OpenAIResponses {
+					fmt.Fprintf(w, `{"model":"fixture","status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%s}]}],"usage":{"input_tokens":1,"output_tokens":1}}`, reply)
+				} else {
+					fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%s}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`, reply)
+				}
+			}))
+			defer server.Close()
+			model, err := NewHTTPModel(HTTPModelOptions{Kind: kind, Route: ProviderRoute{Endpoint: server.URL, Model: "fixture"}, Key: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer model.CloseIdleConnections()
+			req := ModelRequest{Role: Translator, MaxOutputTokens: 1024, TargetEngine: "postgres", Gaps: []FragmentGap{gap}}
+			reply, err := model.Generate(t.Context(), req)
+			if err != nil {
+				t.Fatalf("hybrid request refused: %v", err)
+			}
+			if fills, err := parseFragmentReply(reply.Content, []string{"check_1"}); err != nil || fills["check_1"] != "abs(x) > 0" {
+				t.Fatalf("reply: %v", err)
+			}
+			for name, edit := range map[string]func(*ModelRequest){
+				"description": func(r *ModelRequest) { r.SourceDescription = "schema" },
+				"name map": func(r *ModelRequest) {
+					r.TargetNames = []NameBinding{{Kind: "table", Table: "t", Logical: "t", Physical: "t"}}
+				},
+				"no gaps": func(r *ModelRequest) { r.Gaps = []FragmentGap{} },
+			} {
+				bad := req
+				edit(&bad)
+				var provider *ProviderError
+				if _, err := model.Generate(t.Context(), bad); !errors.As(err, &provider) || provider.Kind != ProviderPolicy {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
 	}
 }
