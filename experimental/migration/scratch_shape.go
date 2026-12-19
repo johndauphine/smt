@@ -2,10 +2,11 @@ package migration
 
 import (
 	"fmt"
-	"github.com/johndauphine/smt/internal/ddl/gaps"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 )
 
 type numericShape struct {

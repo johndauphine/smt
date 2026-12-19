@@ -317,8 +317,8 @@ func (f *nativeScratch) openProgram(ctx context.Context, slot *scratchSlot, req 
 	program, err := req.program.rerender(req.SourceCatalog, req.Names.Profile)
 	if err != nil || program.target != req.Engine || program.script() != req.Script ||
 		!sameProgram(program, *req.program) || !slices.Equal(program.names, req.Names.Names) {
-		logging.Debug("scratch: deterministic program refused before lease (render error: %v)", err != nil)
-		return nil, Build{}, fmt.Errorf("deterministic program does not match its catalog and names")
+		logging.Debug("scratch: program refused before lease (hybrid %t, render error: %v)", req.hybrid, err != nil)
+		return nil, Build{}, fmt.Errorf("program does not match its catalog, names and fills")
 	}
 	s, err := f.lease(ctx, slot)
 	if err != nil {
@@ -694,6 +694,13 @@ func (f *nativeScratch) openHybridSource(ctx context.Context, slot *scratchSlot,
 	if req.Side != SourceSide || req.Engine != req.SourceCatalog.Engine {
 		return nil, Build{}, fmt.Errorf("hybrid source copy runs only on the source side")
 	}
+	// The admitted expressions sit verbatim in the copy and so use the
+	// catalog's own column names: the source names must be the identity
+	// map FreezeNames gives without replacements.
+	identity, err := FreezeNames(req.SourceCatalog, req.Names.Profile, nil)
+	if err != nil || !slices.Equal(identity.Names, req.Names.Names) {
+		return nil, Build{}, fmt.Errorf("hybrid source copy requires the catalog's own names")
+	}
 	statements, order, err := renderSourceStatements(req.SourceCatalog, req.Names, true)
 	if err != nil {
 		return nil, Build{}, err
@@ -702,8 +709,14 @@ func (f *nativeScratch) openHybridSource(ctx context.Context, slot *scratchSlot,
 		if err := scanProgramText(req.Engine, statement.sql); err != nil {
 			return nil, Build{}, fmt.Errorf("source copy statement %d: %w", i+1, err)
 		}
-		if _, err := matchProgramParen(req.Engine, statement.sql, strings.IndexByte(statement.sql, '(')); err != nil {
+		// The first parenthesis opens the statement's body, which must
+		// close on its last byte: nothing may follow the body.
+		end, err := matchProgramParen(req.Engine, statement.sql, strings.IndexByte(statement.sql, '('))
+		if err != nil {
 			return nil, Build{}, fmt.Errorf("source copy statement %d: %w", i+1, err)
+		}
+		if end != len(statement.sql)-1 {
+			return nil, Build{}, fmt.Errorf("source copy statement %d: text follows its body", i+1)
 		}
 	}
 	s, err := f.lease(ctx, slot)

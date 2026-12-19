@@ -43,8 +43,8 @@ type ProgramGap struct {
 	TargetSite  string `json:"target_site"`
 	// TargetColumns are the physical names of every column of a check
 	// gap's table, in catalog order: the only names its fragment may use.
-	// A default gap has none, since no engine lets a column default name a
-	// column of its table on every target.
+	// A default gap has none: PostgreSQL and SQL Server refuse a column
+	// reference in a column default, so it is excluded on every target.
 	TargetColumns []string `json:"target_columns"`
 }
 

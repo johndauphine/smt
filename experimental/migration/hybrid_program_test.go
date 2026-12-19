@@ -237,26 +237,29 @@ func TestHybridAdmissionScope(t *testing.T) {
 		t := items(c)
 		return &t.ColumnFacts[slices.IndexFunc(t.ColumnFacts, func(f ColumnFact) bool { return f.Name == name })]
 	}
-	refused := map[string]func(*Catalog){
-		"check outside the grammar":  setCheck("abs(quantity) > 0 -- note"),
-		"check on an unknown column": setCheck("abs(qty) > 0"),
-		"default on a text column": func(c *Catalog) {
+	refused := []struct {
+		name, reason string
+		edit         func(*Catalog)
+	}{
+		{"check outside the grammar", string(fragment.CodeComment), setCheck("abs(quantity) > 0 -- note")},
+		{"check on an unknown column", string(fragment.CodeColumn), setCheck("abs(qty) > 0")},
+		{"default on a text column", "outside the hybrid scope", func(c *Catalog) {
 			col := column(c, "description")
 			col.HasDefault, col.Default = true, "upper('x')"
-		},
-		"default inside the IR":   func(c *Catalog) { column(c, "quantity").Default = "1 + 1" },
-		"default naming a column": func(c *Catalog) { column(c, "quantity").Default = "abs(line_no)" },
-		"other catalog finding": func(c *Catalog) {
+		}},
+		{"default inside the IR", "inside the expression IR", func(c *Catalog) { column(c, "quantity").Default = "1 + 1" }},
+		{"default naming a column", string(fragment.CodeColumn), func(c *Catalog) { column(c, "quantity").Default = "abs(line_no)" }},
+		{"other catalog finding", "unsupported_object", func(c *Catalog) {
 			c.Gaps = append(c.Gaps, CatalogGap{Reason: "unsupported_object", Table: "orders", Object: "trg"})
-		},
+		}},
 	}
-	for name, edit := range refused {
-		c := hybridCommerce("mysql", edit)
-		if _, err := hybridAdmission(c); err == nil {
-			t.Errorf("%s: admitted", name)
+	for _, tc := range refused {
+		c := hybridCommerce("mysql", tc.edit)
+		if _, err := hybridAdmission(c); err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.reason)
 		}
 		if _, err := renderHybridProgram(c, EngineProfile{Engine: "postgres", Namespace: "lab"}, nil); err == nil {
-			t.Errorf("%s: skeleton rendered", name)
+			t.Errorf("%s: skeleton rendered", tc.name)
 		}
 	}
 	// A catalog inside the IR has no hybrid sites and a gapless program.
@@ -289,11 +292,12 @@ const (
 
 // hybridScratch builds the native fixture with the hybrid routes catalog
 // on both fake databases, and a target request for the rendered program.
-// A MySQL source has no identity, as in the deterministic scratch tests:
-// the fixture's identity is outside MySQL's source reproduction subset.
-func hybridScratch(t *testing.T, source, target string) (*nativeScratch, *fakeScratchDB, *fakeScratchDB, ScratchRequest, deterministicProgram) {
+// The fake database reports its own engine's identity facts, which differ
+// from a cross-engine projection, so read-back can pass only without an
+// identity column; a MySQL source copy needs none either, since the
+// fixture's identity is outside MySQL's source reproduction subset.
+func hybridScratch(t *testing.T, source, target string, identity bool) (*nativeScratch, *fakeScratchDB, *fakeScratchDB, ScratchRequest, deterministicProgram) {
 	t.Helper()
-	identity := source != "mysql"
 	factory, sourceDB, targetDB, _ := scratchFixture(t, source, target, identity)
 	sourceDB.catalog = hybridRoutes(source, sourceDB.trust.Namespace, identity)
 	targetDB.catalog = hybridRoutes(target, targetDB.trust.Namespace, identity)
@@ -326,12 +330,12 @@ func hybridScratch(t *testing.T, source, target string) (*nativeScratch, *fakeSc
 func TestNativeScratchRunsHybridProgram(t *testing.T) {
 	for _, pair := range [][2]string{{"mssql", "postgres"}, {"postgres", "mssql"}, {"postgres", "mysql"}} {
 		t.Run(pair[0]+"_to_"+pair[1], func(t *testing.T) {
-			factory, _, targetDB, req, program := hybridScratch(t, pair[0], pair[1])
+			factory, _, targetDB, req, program := hybridScratch(t, pair[0], pair[1], false)
 			if len(program.gaps) != 2 {
 				t.Fatalf("program has %d gaps", len(program.gaps))
 			}
 			session, build, err := factory.Open(t.Context(), req)
-			if err != nil || session == nil || build.Fidelity == BuildRejected {
+			if err != nil || session == nil || build.Fidelity != FidelityPass {
 				t.Fatalf("open: %v, build %+v", err, build)
 			}
 			for _, statement := range program.statements {
@@ -352,7 +356,7 @@ func TestNativeScratchRunsHybridProgram(t *testing.T) {
 }
 
 func TestNativeScratchRefusesAlteredHybridProgram(t *testing.T) {
-	factory, _, targetDB, req, program := hybridScratch(t, "mssql", "postgres")
+	factory, _, targetDB, req, program := hybridScratch(t, "mssql", "postgres", false)
 	var check, def string
 	for _, g := range program.gaps {
 		if g.Kind == gaps.Check {
@@ -382,7 +386,7 @@ func TestNativeScratchRefusesAlteredHybridProgram(t *testing.T) {
 		"not hybrid":     func(r *ScratchRequest) { r.program, r.hybrid = &deterministic, false },
 		"no program":     func(r *ScratchRequest) { r.program = nil },
 		"edited script":  func(r *ScratchRequest) { r.Script += "\n" },
-		"closed catalog": func(r *ScratchRequest) { r.SourceCatalog = syntheticRoutes("mssql", "carrier", true) },
+		"closed catalog": func(r *ScratchRequest) { r.SourceCatalog = syntheticRoutes("mssql", "carrier", false) },
 		"source side":    func(r *ScratchRequest) { r.Side, r.Engine = SourceSide, "mssql" },
 	}
 	for name, edit := range cases {
@@ -401,14 +405,14 @@ func TestNativeScratchRunsHybridSourceCopy(t *testing.T) {
 	for _, pair := range [][2]string{{"mssql", "postgres"}, {"postgres", "mssql"}, {"mysql", "postgres"}} {
 		source := pair[0]
 		t.Run(source, func(t *testing.T) {
-			factory, sourceDB, _, req, _ := hybridScratch(t, source, pair[1])
+			factory, sourceDB, _, req, _ := hybridScratch(t, source, pair[1], source != "mysql")
 			names, err := FreezeNames(req.SourceCatalog, EngineProfile{Engine: source, Version: fixtureVersion(source)}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			req = ScratchRequest{Side: SourceSide, Engine: source, SourceCatalog: req.SourceCatalog, Names: names, hybrid: true}
 			session, build, err := factory.Open(t.Context(), req)
-			if err != nil || session == nil || build.Fidelity == BuildRejected {
+			if err != nil || session == nil || build.Fidelity != FidelityPass {
 				t.Fatalf("open: %v, build %+v", err, build)
 			}
 			for _, want := range []string{"CHECK (" + routesCheck + ")", "DEFAULT (" + routesDefault + ")"} {
@@ -426,5 +430,129 @@ func TestNativeScratchRunsHybridSourceCopy(t *testing.T) {
 				t.Error("non-hybrid source copy accepted a hybrid catalog")
 			}
 		})
+	}
+}
+
+// ungrammaticalProgram composes a hybrid program the way hybridProgram
+// does but skips the fragment grammar, so its bytes, gaps, fills and
+// provenance agree with one another. Only the execution boundary's own
+// grammar check can refuse it.
+func ungrammaticalProgram(t *testing.T, c Catalog, profile EngineProfile, valid deterministicProgram, fills map[string]string) deterministicProgram {
+	t.Helper()
+	admitted, err := hybridAdmission(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites, err := gaps.NewSites(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skeleton, err := renderProgram(c, profile, programMode{admitted: admitted, sites: sites})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filledSites, err := gaps.NewSites(fills)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled, err := renderProgram(c, profile, programMode{admitted: admitted, sites: filledSites})
+	if err != nil {
+		t.Fatalf("the ungrammatical fill fails the post-render check, so this test proves nothing: %v", err)
+	}
+	composed, provenance, err := composeProgram(skeleton.statements, sites, fills)
+	if err != nil || len(composed) != len(filled.statements) {
+		t.Fatalf("compose: %v", err)
+	}
+	for i := range composed {
+		if composed[i] != filled.statements[i].sql {
+			t.Fatalf("statement %d is not self-consistent", i+1)
+		}
+	}
+	filled.hybrid, filled.gaps, filled.fills, filled.provenance = true, valid.gaps, fills, provenance
+	return filled
+}
+
+// The central invariant of the milestone: a fill the grammar refuses never
+// reaches the database, even inside a program whose every recorded part
+// agrees. Without the re-check at the execution boundary this program
+// would run.
+func TestNativeScratchRechecksFillsAtTheBoundary(t *testing.T) {
+	factory, _, targetDB, req, program := hybridScratch(t, "mssql", "postgres", false)
+	const hostileFill = "stopno > 0 OR (SELECT count(*) FROM pg_class) > 0"
+	fills := maps.Clone(program.fills)
+	var check string
+	for _, g := range program.gaps {
+		if g.Kind == gaps.Check {
+			check = g.ID
+		}
+	}
+	fills[check] = hostileFill
+	if err := fragment.Check(hostileFill, fragment.Context{Target: "postgres", Kind: gaps.Check, Columns: []string{"stopno"}}); err == nil {
+		t.Fatal("the grammar accepts the hostile fill; pick another")
+	}
+	hostile := ungrammaticalProgram(t, req.SourceCatalog, req.Names.Profile, program, fills)
+	if !strings.Contains(hostile.script(), hostileFill) {
+		t.Fatal("the hostile fill is not in the program")
+	}
+	names, err := FreezeNames(req.SourceCatalog, req.Names.Profile, hostile.names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.program, req.Script, req.Names = &hostile, hostile.script(), names
+	if session, _, err := factory.Open(t.Context(), req); err == nil || session != nil {
+		t.Fatal("a program carrying a refused fill was opened")
+	}
+	if targetDB.lock || len(targetDB.ddl) != 0 {
+		t.Fatalf("a refused fill reached the database: %v", targetDB.ddl)
+	}
+}
+
+// Read-back at a gap site ignores the expression but still requires the
+// default to exist and the check to exist with its state; every other
+// site compares as before.
+func TestCompareScratchCatalogExemptsOnlyExpressions(t *testing.T) {
+	source := hybridRoutes("postgres", "carrier", false)
+	names, err := FreezeNames(source, EngineProfile{Engine: "postgres", Version: fixtureVersion("postgres")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := hybridAdmission(source)
+	if err != nil || len(admitted) != 2 {
+		t.Fatalf("admission: %v, %d sites", err, len(admitted))
+	}
+	edit := func(change func(route, stop *Table)) Catalog {
+		c := cloneCatalog(source)
+		change(&c.Tables[tableIndex(&c, "route")], &c.Tables[tableIndex(&c, "stop")])
+		return c
+	}
+	checkAt := func(stop *Table) *CatalogObject {
+		return &stop.Objects[slices.IndexFunc(stop.Objects, func(o CatalogObject) bool { return o.Kind == CheckObject })]
+	}
+	otherExpressions := edit(func(route, stop *Table) {
+		route.ColumnFacts[1].Default = "abs(2)"
+		checkAt(stop).Definition = "abs(stopno) > 1"
+	})
+	if build, err := compareScratchCatalog(source, otherExpressions, names, false, admitted); err != nil || build.Fidelity != FidelityPass {
+		t.Fatalf("other expressions at gap sites: %v, %+v", err, build)
+	}
+	// Without admission the comparator cannot normalize these expressions
+	// at all, and fails closed.
+	if build, err := compareScratchCatalog(source, otherExpressions, names, false, nil); err == nil && build.Fidelity == FidelityPass {
+		t.Fatal("without admission, other expressions compared equal")
+	}
+	differences := map[string]Catalog{
+		"default dropped": edit(func(route, _ *Table) { route.ColumnFacts[1].HasDefault, route.ColumnFacts[1].Default = false, "" }),
+		"check dropped": edit(func(_, stop *Table) {
+			stop.Objects = slices.DeleteFunc(stop.Objects, func(o CatalogObject) bool { return o.Kind == CheckObject })
+		}),
+		"check disabled":    edit(func(_, stop *Table) { checkAt(stop).Enabled = false }),
+		"check untrusted":   edit(func(_, stop *Table) { checkAt(stop).Trusted = false }),
+		"check renamed":     edit(func(_, stop *Table) { checkAt(stop).Name = "ck_other" }),
+		"other column null": edit(func(_, stop *Table) { stop.ColumnFacts[2].Nullable = !stop.ColumnFacts[2].Nullable }),
+	}
+	for name, actual := range differences {
+		if build, err := compareScratchCatalog(source, actual, names, false, admitted); err != nil || build.Fidelity != FidelityDifference {
+			t.Errorf("%s: %v, %+v", name, err, build)
+		}
 	}
 }

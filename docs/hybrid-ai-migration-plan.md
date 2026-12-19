@@ -637,9 +637,9 @@ For the admitted kinds:
   stays a catalog gap.
 - **Source copy.** The reference source copy places the source
   expression verbatim. That is safe because it passed the grammar.
-- **Structural gate.** It still compares where a default or check
-  exists, its name and its columns, but not the expression at a gap
-  site. Behaviour judges the expression.
+- **Structural gate.** It still compares whether a default or check
+  exists, and the check's name and state, but not the expression at a
+  gap site. Behaviour judges the expression.
 
 **Protocol.** In hybrid mode the translator receives the gap list and no
 whole-script instructions.
@@ -796,9 +796,20 @@ Nothing outside the package calls it yet; milestone 3 adds the workflow.
     statements. Each admitted source expression sits verbatim inside
     `DEFAULT (...)` or `CHECK (...)`, and every statement passes the
     program's lexical scan first.
-  - Read-back compares the default's presence and the check's name and
-    columns at a gap site, but not the expression. Every other site is
-    compared as before.
+  - Read-back compares the default's presence and the check's
+    existence, name and state (enabled, trusted, deferrable) at a gap
+    site, but not the expression. The native readers report no columns
+    for a check. Every other site is compared as before.
+  - The source copy requires the catalog's own names, because the
+    verbatim expressions use them, and each statement's body must close
+    on its last byte.
+
+**Known limit.** The native PostgreSQL reader stores a check as
+`pg_get_constraintdef` text, `CHECK ((...))`, and a default with casts
+such as `'-1'::integer`. Neither passes the grammar, so a real
+PostgreSQL source with a check outside the IR refuses hybrid admission.
+This fails closed, like the deterministic path's own limit there.
+Milestone 3 or phase 5 strips the reader's wrapper before admission.
 
 The hermetic tests cover:
 - the skeleton and its target context on all nine engine pairs;
@@ -806,7 +817,11 @@ The hermetic tests cover:
   the provenance spans;
 - refused fills with their codes, and missing, extra and unknown fills;
 - the admission scope;
-- a hybrid program running byte for byte in native scratch;
+- a hybrid program running byte for byte in native scratch, with a
+  passing read-back;
+- a self-consistent program carrying a refused fill, which only the
+  execution boundary's own grammar check can refuse;
+- the read-back exemption, which ignores only the expression;
 - edited, refused, skeleton and mode-mismatched programs refused before
   the lease;
 - the hybrid source copy.
