@@ -309,16 +309,17 @@ func TestMixedColumnBoundaries(t *testing.T) {
 			if err != nil || !strings.Contains(description, dst.Tables[0].ColumnFacts[2].Collation) {
 				t.Fatal("safe collation missing from disclosure")
 			}
-			// A non-binary collation is admitted only as neutral text, whose
-			// values are confined to the neutral alphabet. PostgreSQL reports
-			// such collations as other:<name>; anything else stays a gap.
+			// A collation outside the neutral allowlist stays a gap; an
+			// allowlisted one is admitted only as neutral text, whose values
+			// are confined to the neutral alphabet.
 			dst.Tables[0].ColumnFacts[2].Collation = "unverified"
-			shape, typed := columnTypedShape(dst.Engine, dst.Tables[0].ColumnFacts[2])
-			switch {
-			case engine == "postgres" && len(assessFacts(dst)) == 0:
-				t.Fatal("unrecognized PostgreSQL text collation admitted")
-			case engine != "postgres" && (!typed || !shape.neutral):
-				t.Fatal("non-binary text collation not confined to neutral values")
+			if len(assessFacts(dst)) == 0 {
+				t.Fatal("unrecognized text collation admitted")
+			}
+			dst.Tables[0].ColumnFacts[2].Collation = map[string]string{
+				"postgres": "other:en-x-icu", "mssql": "Latin1_General_CI_AS", "mysql": "utf8mb4_0900_ai_ci"}[engine]
+			if shape, typed := columnTypedShape(dst.Engine, dst.Tables[0].ColumnFacts[2]); !typed || !shape.neutral {
+				t.Fatal("allowlisted text collation not confined to neutral values")
 			}
 		})
 	}
@@ -343,13 +344,17 @@ func TestMixedPairPreflight(t *testing.T) {
 	}
 	for _, col := range []ColumnFact{
 		{NativeType: "datetime2", TimeScale: pointer(7)},
-		{NativeType: "nvarchar", Length: pointer(200), Collation: sqlServerTextCollation},
 		{NativeType: "varbinary", Length: pointer(4)},
 		{NativeType: "timestamp"},
 	} {
 		if _, ok := columnTypedShape("mssql", col); ok {
 			t.Fatalf("unsupported SQL Server type admitted: %v", col)
 		}
+	}
+	// Bounded binary-collated text is admitted only as neutral text: its
+	// values are confined to the neutral alphabet, so the collation is moot.
+	if shape, ok := columnTypedShape("mssql", ColumnFact{NativeType: "nvarchar", Length: pointer(200), Collation: sqlServerTextCollation}); !ok || !shape.neutral {
+		t.Fatal("bounded binary SQL Server text not admitted as neutral text")
 	}
 	for _, col := range []ColumnFact{
 		{NativeType: "datetime(6)", TimeScale: pointer(3)},

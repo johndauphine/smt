@@ -416,7 +416,7 @@ func (p *scratchParser) column(t *ddlTable, table string) error {
 	shape, typed := columnTypedShape(p.catalog.Engine, col)
 	if p.sourceFile {
 		typed = !numericType(kind)
-	} else if typed && kind != string(shape.kind) || !typed && !numericType(kind) {
+	} else if typed && kind != string(shape.kind) && !(kind == neutralTextKind && shape.neutral) || !typed && !numericType(kind) {
 		return p.invalid("candidate column domain differs from the frozen action domain")
 	}
 	seen := make(map[string]bool)
@@ -513,13 +513,10 @@ func (p *scratchParser) columnType() (string, error) {
 		if p.engine != "mssql" {
 			return "", p.invalid("expected SQL Server large-value column")
 		}
-		if err := p.expect("(", "MAX", ")"); err != nil {
-			return "", err
-		}
 		if kind == "varbinary" {
-			return string(Bytes), nil
+			return string(Bytes), p.expect("(", "MAX", ")")
 		}
-		return string(Text), p.expect("COLLATE", sqlServerTextCollation)
+		return p.mssqlText(kind)
 	case "longtext", "longblob":
 		if p.engine != "mysql" {
 			return "", p.invalid("expected MySQL large-value column")
@@ -527,7 +524,18 @@ func (p *scratchParser) columnType() (string, error) {
 		if kind == "longblob" {
 			return string(Bytes), nil
 		}
-		return string(Text), p.expect("CHARACTER", "SET", "utf8mb4", "COLLATE", mysqlTextCollation)
+		// The pinned binary form is large text; any other is neutral text.
+		save := p.i
+		if p.expect("CHARACTER", "SET", "utf8mb4", "COLLATE", mysqlTextCollation) == nil {
+			return string(Text), nil
+		}
+		p.i = save
+		return neutralTextKind, p.neutralCollation()
+	case "tinytext", "mediumtext":
+		if p.engine != "mysql" {
+			return "", p.invalid("expected a MySQL text tier")
+		}
+		return neutralTextKind, p.neutralCollation()
 	case "datetime", "datetime2":
 		if kind == "datetime" && p.engine != "mysql" || kind == "datetime2" && p.engine != "mssql" {
 			return "", p.invalid("unsupported local timestamp declaration")
@@ -537,7 +545,17 @@ func (p *scratchParser) columnType() (string, error) {
 		}
 		return string(LocalTimestamp), p.optionalTypeLength(0, 6)
 	case "text", "varchar", "character":
-		if p.engine != "postgres" || kind != "text" && !p.sourceFile && p.catalog.Engine != "postgres" {
+		switch {
+		case p.engine == "mssql" && kind == "varchar":
+			return p.mssqlText(kind)
+		case p.engine == "mysql" && kind == "varchar":
+			if err := p.requiredTypeLength(1, maxNeutralLength); err != nil {
+				return "", err
+			}
+			return neutralTextKind, p.neutralCollation()
+		case p.engine == "mysql" && kind == "text":
+			return neutralTextKind, p.neutralCollation()
+		case p.engine != "postgres":
 			return "", p.invalid("typed text requires the PostgreSQL adapter")
 		}
 		if kind == "character" {
@@ -550,14 +568,21 @@ func (p *scratchParser) columnType() (string, error) {
 				return "", err
 			}
 		}
-		if err := p.expect("COLLATE", "pg_catalog", "."); err != nil {
-			return "", err
+		// The pinned pg_catalog C collation is the binary text shape. Any
+		// other collation, or none, declares neutral text.
+		save := p.i
+		if p.take("COLLATE") && p.take("pg_catalog") && p.take(".") {
+			if collation, err := p.identifier(); err == nil && collation == "C" {
+				if kind != "text" && !p.sourceFile && p.catalog.Engine != "postgres" {
+					// Bounded C-collated text from another engine can only
+					// hold a neutral source column; C compares bytewise.
+					return neutralTextKind, nil
+				}
+				return string(Text), nil
+			}
 		}
-		collation, err := p.identifier()
-		if err != nil || collation != "C" {
-			return "", p.invalid("text requires the pinned pg_catalog C collation")
-		}
-		return string(Text), nil
+		p.i = save
+		return neutralTextKind, p.neutralCollation()
 	case "date":
 		return string(Date), nil
 	case "bytea", "time", "timestamp":
@@ -587,6 +612,100 @@ func (p *scratchParser) columnType() (string, error) {
 		p.take("UNSIGNED")
 	}
 	return kind, nil
+}
+
+// neutralTextKind is the column kind of a text declaration outside the
+// pinned binary forms. It is accepted only for a neutral text column, whose
+// values do not depend on collation (see neutralText).
+const neutralTextKind = "neutral_text"
+
+// mssqlText parses a SQL Server NVARCHAR or VARCHAR after its keyword. Only
+// NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2 is the binary text shape;
+// any other length or collation declares neutral text.
+func (p *scratchParser) mssqlText(kind string) (string, error) {
+	if err := p.expect("("); err != nil {
+		return "", err
+	}
+	unbounded := p.take("MAX")
+	if !unbounded {
+		value, err := p.number(true)
+		if n, convErr := strconv.Atoi(value); err != nil || convErr != nil || n < 1 || n > maxNeutralLength {
+			return "", p.invalid("column length is outside the neutral text subset")
+		}
+	}
+	if err := p.expect(")"); err != nil {
+		return "", err
+	}
+	if unbounded && kind == "nvarchar" {
+		save := p.i
+		if p.take("COLLATE") && p.take(sqlServerTextCollation) {
+			return string(Text), nil
+		}
+		p.i = save
+	}
+	return neutralTextKind, p.neutralCollation()
+}
+
+// neutralCharsets are the MySQL character sets whose default collations are
+// on the neutral allowlist.
+var neutralCharsets = map[string]bool{"utf8mb4": true, "utf8mb3": true, "utf8": true, "latin1": true, "ascii": true}
+
+// neutralCollation consumes an optional MySQL CHARACTER SET and an optional
+// COLLATE clause, schema-qualified on PostgreSQL. SQL Server and MySQL names
+// must be on the neutral allowlist (see neutralCollationAllowed), because a
+// language tailoring can merge neutral values. PostgreSQL names are not
+// checked: a candidate cannot create a collation, and the predefined ones
+// are deterministic. An omitted collation takes the scratch database
+// default; the target read-back types the column only under an allowlisted
+// collation, so any other default fails the comparison.
+func (p *scratchParser) neutralCollation() error {
+	name := func() (string, error) {
+		if p.i == len(p.tokens) || p.tokens[p.i].kind != sqlWord && p.tokens[p.i].kind != sqlName {
+			return "", p.invalid("expected a collation or character set name")
+		}
+		p.i++
+		return p.tokens[p.i-1].text, nil
+	}
+	if p.engine == "mysql" && p.take("CHARACTER") {
+		if err := p.expect("SET"); err != nil {
+			return err
+		}
+		charset, err := name()
+		if err != nil {
+			return err
+		}
+		if !neutralCharsets[strings.ToLower(charset)] {
+			return p.invalid("character set is outside the neutral text subset")
+		}
+	}
+	if !p.take("COLLATE") {
+		return nil
+	}
+	collation, err := name()
+	if err != nil {
+		return err
+	}
+	switch p.engine {
+	case "postgres":
+		if p.take(".") {
+			_, err = name()
+		}
+		return err
+	case "mysql":
+		collation = strings.ToLower(collation)
+	}
+	if !neutralCollationAllowed(p.engine, collation) {
+		return p.invalid("collation is outside the neutral text subset")
+	}
+	return nil
+}
+
+// requiredTypeLength parses a mandatory (n) with n in [minimum, maximum].
+func (p *scratchParser) requiredTypeLength(minimum, maximum int) error {
+	if p.i == len(p.tokens) || p.tokens[p.i].text != "(" {
+		return p.invalid("explicit column length required")
+	}
+	return p.optionalTypeLength(minimum, maximum)
 }
 
 func (p *scratchParser) nonzeroNumber() error {

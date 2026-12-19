@@ -184,6 +184,11 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 				case "mssql":
 					field += " COLLATE " + sqlServerTextCollation
 				case "mysql":
+					if shape.neutral && shape.length > 0 {
+						// Bounded neutral text is ASCII: one byte a character.
+						field += " CHARACTER SET ascii COLLATE ascii_bin"
+						break
+					}
 					field += " CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation
 				case "postgres":
 					field += ` COLLATE pg_catalog."C"`
@@ -392,7 +397,8 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
 				if paired {
 					// Compare the allowlisted storage domain, preserving temporal
-					// precision. Unknown collations never become typed shapes.
+					// precision. Collations outside the binary shapes and the
+					// neutral allowlist never become typed shapes.
 					v.TypedDeclaration = fmt.Sprintf("%s(%d,%d)", domain.kind, domain.length, domain.timeScale)
 				}
 			} else {

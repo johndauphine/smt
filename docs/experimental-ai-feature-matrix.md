@@ -85,9 +85,11 @@ of 18: the defaults that increment B addresses stop every source.
 
 The remaining type gaps are mostly `timestamptz` (increment C), booleans,
 fixed-width `char`, JSON, arrays and legacy SQL Server types such as
-`ntext`, `money` and `datetime`. Two CRM PostgreSQL checks and one CRM
-MySQL check compare neutral text with a literal outside the alphabet, and
-report `text_literal_outside_neutral_alphabet`.
+`ntext`, `money` and `datetime`. Every lab collation is on the neutral
+allowlist. Twelve CRM checks report `text_predicate_outside_neutral_scope`:
+eleven apply `UPPER`, `LOWER` or a pattern match to neutral text (five on
+PostgreSQL, three each on MySQL and SQL Server), and MySQL reads one back
+in a form the expression parser does not recognize.
 
 Bringing the labs up surfaced one product fix. SQL Server 2022 reports
 `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
@@ -253,23 +255,47 @@ limits still require individual review.
 
 ## Collation-neutral text
 
-A character column under a collation other than the binary collations
-above is typed as neutral text: PostgreSQL `varchar(n)` and `text`, SQL
-Server `varchar(n)`, `nvarchar(n)` and their `max` forms, and MySQL
-`varchar(n)` and the `text` tiers. Bounded lengths run from 1 through
-4000 characters. Fixed-width `char` and `nchar`, `ntext` and enumerated
-types stay outside the scope.
+A character column under an allowlisted collation is typed as neutral
+text: PostgreSQL `varchar(n)` and `text`, SQL Server `varchar(n)`,
+`nvarchar(n)` and their `max` forms, and MySQL `varchar(n)` and the
+`text` tiers (`tinytext` counts as 255 characters). Bounded lengths run
+from 1 through 4000 characters. Fixed-width `char` and `nchar`, `ntext`
+and enumerated types stay outside the scope.
+
+The allowlist holds collations whose equality on the neutral alphabet is
+plain character identity:
+
+- PostgreSQL: any deterministic collation, which compares equal only for
+  equal bytes. Nondeterministic collations stay outside the scope.
+- SQL Server: the `Latin1_General_` and `SQL_Latin1_General_` families.
+- MySQL: the `utf8mb4` root, Unicode, general and binary collations, their
+  `utf8mb3` counterparts, and the `latin1` and `ascii` general, Swedish
+  and binary collations.
+
+Language tailorings stay out because they can merge sequences of plain
+letters: under a Hungarian collation, `ccs` equals `cscs`.
 
 Test values for neutral columns use only lowercase ASCII letters and
 digits, at most the declared length. The test author sees such columns
-with collation `neutral`. Under that alphabet, binary, case-insensitive,
-accent-insensitive, `PAD SPACE` and `NO PAD` collations agree on equality,
-uniqueness and foreign-key matching. One character is also one byte, one
-UTF-16 unit and one code point on every engine. So the source scratch
-rebuild keeps a binary collation, and neutral columns and keys are
-allowed across engines. A CHECK or filtered index that mentions a neutral
-column and contains a string literal outside the alphabet keeps the table
-outside the scope.
+with collation `neutral`. Under that alphabet, the allowlisted collations
+agree on equality, uniqueness and foreign-key matching. They need not
+agree on order. One character is also one byte, one UTF-16 unit and one
+code point on every engine. The source scratch rebuild declares a bounded
+neutral column as single-byte `VARCHAR(n)` with a binary collation (ASCII
+on MySQL). A reference into a neutral column must come from a neutral
+column no longer than it.
+
+Neutral columns may form keys across engines when every key column is
+bounded and the key holds at most 400 neutral characters, which stays
+inside SQL Server's 900-byte key limit. Same-engine pairs keep their
+source limits.
+
+A CHECK or filtered-index predicate that touches a neutral column stays
+in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
+neutral columns, neutral string literals and `NULL`, combined with `AND`,
+`OR` and `NOT`. Ordering comparisons, `LIKE`, functions such as `UPPER`
+and numeric or hexadecimal literals keep the table outside the scope, as
+does any predicate the expression parser does not recognize.
 
 ## Additional PostgreSQL coverage
 

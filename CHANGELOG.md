@@ -103,9 +103,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is in the feature matrix.
 
 - **Collation-neutral text in the AI migration typed scope** (phase 5).
-  Character columns under non-binary collations are admitted as neutral
-  text, with test values confined to lowercase ASCII letters and digits so
-  every collation compares them alike. This roughly halves the type and
+  Character columns under allowlisted collations (deterministic
+  PostgreSQL collations, the SQL Server Latin1 General families, and the
+  MySQL root, Unicode, general and binary collations) are admitted as
+  neutral text, with test values confined to lowercase ASCII letters and
+  digits so those collations compare them alike. Predicates over neutral
+  columns are limited to equality and `IN` lists, and cross-engine keys
+  to 400 bounded neutral characters. This roughly halves the type and
   collation catalog gaps on the lab schemas.
 
 ### Changed

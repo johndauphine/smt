@@ -72,10 +72,11 @@ func temporalValue(kind ValueKind, value string) bool {
 type typedShape struct {
 	kind              ValueKind
 	length, timeScale int64
-	// neutral marks a character column under a non-binary collation. Its
-	// test values are confined to neutralAlphabet, so every collation SMT
-	// reads compares them as binary does and every engine measures their
-	// length in the same unit. native is the source base type and length
+	// neutral marks a character column under an allowlisted collation (see
+	// neutralCollationAllowed). Its test values are confined to lowercase
+	// ASCII letters and digits (see neutralText), so those collations
+	// compare them for equality as binary does and every engine measures
+	// their length in the same unit. native is the source base type and length
 	// counts characters (-1 for an unbounded type).
 	neutral bool
 	native  string
@@ -85,6 +86,11 @@ type typedShape struct {
 // largest bounded NVARCHAR is 4000, so a longer source bound would render as
 // an unbounded target type and no longer share its length.
 const maxNeutralLength = 4000
+
+// maxNeutralKeyChars caps the bounded neutral characters in one cross-engine
+// key: 400 two-byte characters stay inside SQL Server's 900-byte key with
+// room for the key's other columns.
+const maxNeutralKeyChars = 400
 
 // neutralText reports whether text is a valid test value for a neutral
 // column of the given length: lowercase ASCII letters and digits only, at
@@ -111,10 +117,12 @@ func typedValueFits(shape typedShape, value Value) bool {
 		(!shape.neutral || neutralText(value.Text, shape.length))
 }
 
-// neutralTextShape recognizes a character column under a collation that is
-// not one of the binary collations above, and that SMT therefore admits only
-// with neutral test values. Fixed-width char types stay out: their padding
-// differs by engine. The binary shapes take precedence (see columnTypedShape).
+// neutralTextShape recognizes a character column that SMT admits only with
+// neutral test values: any collation outside the binary shapes above, and
+// also the binary collations on bounded types, which is how SMT's own
+// scratch rebuild declares a bounded neutral column. Fixed-width char types
+// stay out: their padding differs by engine. The binary shapes take
+// precedence (see columnTypedShape).
 func neutralTextShape(engine string, col ColumnFact) (typedShape, bool) {
 	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
 	bounded := func(native string, chars int64) (typedShape, bool) {
@@ -128,7 +136,7 @@ func neutralTextShape(engine string, col ColumnFact) (typedShape, bool) {
 	}
 	switch engine {
 	case "postgres":
-		if !strings.HasPrefix(col.Collation, "other:") {
+		if !neutralCollationAllowed(engine, col.Collation) {
 			return typedShape{}, false
 		}
 		if typ == "text" && col.Length == nil {
@@ -138,7 +146,7 @@ func neutralTextShape(engine string, col ColumnFact) (typedShape, bool) {
 			return bounded("character varying", *col.Length)
 		}
 	case "mssql":
-		if col.Collation == "" || col.Collation == sqlServerTextCollation || col.Length == nil {
+		if !neutralCollationAllowed(engine, col.Collation) || col.Length == nil {
 			return typedShape{}, false
 		}
 		// sys.columns.max_length counts bytes: two per NVARCHAR character.
@@ -151,17 +159,49 @@ func neutralTextShape(engine string, col ColumnFact) (typedShape, bool) {
 			return bounded(typ, *col.Length)
 		}
 	case "mysql":
-		if col.Collation == "" || col.Collation == mysqlTextCollation {
+		if !neutralCollationAllowed(engine, col.Collation) {
 			return typedShape{}, false
 		}
 		switch {
-		case typ == "tinytext" || typ == "text" || typ == "mediumtext" || typ == "longtext":
+		case typ == "tinytext":
+			return bounded(typ, 255)
+		case typ == "text" || typ == "mediumtext" || typ == "longtext":
 			return unbounded(typ)
 		case col.Length != nil && typ == fmt.Sprintf("varchar(%d)", *col.Length):
 			return bounded("varchar", *col.Length)
 		}
 	}
 	return typedShape{}, false
+}
+
+// neutralMySQLCollations lists the MySQL collations whose equality on the
+// neutral alphabet is plain character identity: no contractions, expansions
+// or letter merges among a-z and 0-9.
+var neutralMySQLCollations = map[string]bool{
+	"utf8mb4_0900_ai_ci": true, "utf8mb4_0900_as_ci": true, "utf8mb4_0900_as_cs": true,
+	"utf8mb4_0900_bin": true, "utf8mb4_bin": true, "utf8mb4_general_ci": true,
+	"utf8mb4_unicode_ci": true, "utf8mb4_unicode_520_ci": true,
+	"utf8mb3_general_ci": true, "utf8mb3_unicode_ci": true, "utf8mb3_bin": true,
+	"latin1_swedish_ci": true, "latin1_general_ci": true, "latin1_general_cs": true,
+	"latin1_bin": true, "ascii_general_ci": true, "ascii_bin": true,
+}
+
+// neutralCollationAllowed reports whether a column collation keeps equality
+// on neutral values identical to byte equality. Language tailorings can
+// merge sequences (Hungarian "ccs" equals "cscs"), so only allowlisted
+// collations qualify. PostgreSQL deterministic collations compare equal
+// only for equal bytes; the catalog query marks the others
+// "nondeterministic:" so they never reach the "other:" prefix.
+func neutralCollationAllowed(engine, collation string) bool {
+	switch engine {
+	case "postgres":
+		return strings.HasPrefix(collation, "other:")
+	case "mssql":
+		return strings.HasPrefix(collation, "Latin1_General_") || strings.HasPrefix(collation, "SQL_Latin1_General_")
+	case "mysql":
+		return neutralMySQLCollations[collation]
+	}
+	return false
 }
 
 const (
@@ -272,11 +312,9 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 	switch shape.kind {
 	case Text:
 		if shape.neutral && shape.length > 0 {
-			n := strconv.FormatInt(shape.length, 10)
-			if engine == "mssql" {
-				return "NVARCHAR(" + n + ")", nil
-			}
-			return "VARCHAR(" + n + ")", nil
+			// Neutral values are ASCII, so a single-byte VARCHAR holds them
+			// on every engine without doubling the scratch storage.
+			return "VARCHAR(" + strconv.FormatInt(shape.length, 10) + ")", nil
 		}
 		switch engine {
 		case "mssql":
@@ -393,11 +431,29 @@ func typedPairAllowed(c Catalog, target string) bool {
 		return true
 	}
 	for _, t := range c.Tables {
+		// Neutral text shares its length unit and comparison semantics on
+		// every engine. Keys still meet byte limits (SQL Server 900 bytes,
+		// MySQL 3072), so a cross-engine key may hold no unbounded neutral
+		// column and at most maxNeutralKeyChars bounded neutral characters,
+		// which leaves room for the key's other columns.
+		for _, obj := range t.Objects {
+			var chars int64
+			for _, name := range obj.Columns {
+				col, _ := columnFact(t, name)
+				if shape, ok := columnTypedShape(c.Engine, col); ok && shape.neutral {
+					if shape.length < 0 {
+						return false
+					}
+					chars += shape.length
+				}
+			}
+			if chars > maxNeutralKeyChars {
+				return false
+			}
+		}
 		for _, col := range t.ColumnFacts {
 			shape, ok := columnTypedShape(c.Engine, col)
 			if !ok || shape.neutral {
-				// Neutral text shares its length unit and comparison
-				// semantics on every engine, keys included.
 				continue
 			}
 			// Only the large-value text domain is portable. In particular,
@@ -439,6 +495,11 @@ func referenceTypeAllowed(c Catalog, table Table, column string, value Value) bo
 	origin, typedSource := columnTypedShape(c.Engine, source)
 	target, typedTarget := columnTypedShape(c.Engine, destination)
 	if typedSource || typedTarget {
+		// A neutral destination accepts only values that are neutral and
+		// short enough for it, so the origin must be neutral and no longer.
+		if target.neutral && (!origin.neutral || target.length >= 0 && (origin.length < 0 || origin.length > target.length)) {
+			return false
+		}
 		return typedSource && typedTarget && origin.kind == target.kind
 	}
 	shape, err := numericColumnShape(c.Engine, source)

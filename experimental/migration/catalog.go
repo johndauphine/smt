@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/johndauphine/smt/internal/expr"
 	"path"
 	"slices"
 	"strings"
@@ -252,9 +253,20 @@ func assessFacts(c Catalog) []CatalogGap {
 		}
 		neutral := neutralColumns(c.Engine, table)
 		for _, object := range table.Objects {
-			for _, predicate := range []string{object.Definition, object.Predicate} {
-				if predicate != "" && mentionsAny(predicate, neutral) && !neutralLiterals(predicate) {
-					add(object.Name, "text_literal_outside_neutral_alphabet")
+			// Only CHECK definitions and index filters are predicates; other
+			// definitions name columns or index options. PostgreSQL reads a
+			// CHECK through pg_get_constraintdef, which keeps the keyword.
+			predicates := []string{object.Predicate}
+			if object.Kind == CheckObject {
+				definition := strings.TrimSpace(object.Definition)
+				if len(definition) > 5 && strings.EqualFold(definition[:5], "CHECK") {
+					definition = definition[5:]
+				}
+				predicates = append(predicates, definition)
+			}
+			for _, predicate := range predicates {
+				if strings.TrimSpace(predicate) != "" && !neutralPredicate(c.Engine, predicate, neutral) {
+					add(object.Name, "text_predicate_outside_neutral_scope")
 					break
 				}
 			}
@@ -312,27 +324,129 @@ func mentionsAny(text string, names []string) bool {
 	})
 }
 
-// neutralLiterals reports whether every single-quoted string literal in a
-// predicate lies in the neutral alphabet, so that comparing it with a
-// neutral column gives the same answer under every collation. A doubled
-// quote inside a literal is itself outside the alphabet; an unterminated
-// literal fails.
-func neutralLiterals(text string) bool {
-	for {
-		start := strings.IndexByte(text, '\'')
-		if start < 0 {
-			return true
-		}
-		end := strings.IndexByte(text[start+1:], '\'')
-		if end < 0 {
-			return false
-		}
-		literal := text[start+1 : start+1+end]
-		text = text[start+1+end+1:]
-		if strings.HasPrefix(text, "'") || !neutralText(literal, -1) {
-			return false
-		}
+// neutralPredicate reports whether a CHECK or index predicate uses the
+// neutral columns only in ways whose answer is the same under every
+// allowlisted collation: equality, inequality and IN lists between neutral
+// columns, neutral string literals and NULL, plus IS [NOT] NULL, combined
+// with AND, OR and NOT. Ordering comparisons, LIKE, functions (UPPER,
+// CHAR(65)), numeric or hexadecimal literals and anything the expression
+// parser does not recognize fall outside the scope when they touch a
+// neutral column. A predicate that mentions no neutral column passes.
+func neutralPredicate(engine, text string, neutral []string) bool {
+	if len(neutral) == 0 {
+		return true
 	}
+	names := map[string]bool{}
+	for _, name := range neutral {
+		names[strings.ToLower(name)] = true
+	}
+	n := expr.ParseCheck(text, engine)
+	if !expr.Closed(n) {
+		// Unparsed text: over-approximate a reference by substring match.
+		return !mentionsAny(text, neutral)
+	}
+	return neutralNode(n, names)
+}
+
+// neutralNode checks one predicate node; see neutralPredicate.
+func neutralNode(n expr.Node, names map[string]bool) bool {
+	if !touchesNeutral(n, names) {
+		return true
+	}
+	switch v := n.(type) {
+	case expr.Paren:
+		return neutralNode(v.X, names)
+	case expr.Unary:
+		switch v.Op {
+		case "NOT":
+			return neutralNode(v.X, names)
+		case "IS NULL", "IS NOT NULL":
+			return neutralIdent(v.X, names)
+		}
+	case expr.Binary:
+		switch v.Op {
+		case "AND", "OR":
+			return neutralNode(v.L, names) && neutralNode(v.R, names)
+		case "=", "<>", "!=":
+			return neutralOperand(v.L, names) && neutralOperand(v.R, names) &&
+				(neutralIdent(v.L, names) || neutralIdent(v.R, names))
+		}
+	case expr.In:
+		if !neutralIdent(v.X, names) {
+			return false
+		}
+		for _, item := range v.List {
+			if !neutralOperand(item, names) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// neutralIdent reports whether n is a reference to a neutral column,
+// possibly qualified or parenthesized.
+func neutralIdent(n expr.Node, names map[string]bool) bool {
+	for {
+		p, ok := n.(expr.Paren)
+		if !ok {
+			break
+		}
+		n = p.X
+	}
+	id, ok := n.(expr.Ident)
+	if !ok {
+		return false
+	}
+	name := strings.ToLower(id.Name)
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		name = name[i+1:]
+	}
+	return names[name]
+}
+
+// neutralOperand reports whether n may stand beside a neutral column in an
+// equality: a neutral column, a neutral string literal or NULL.
+func neutralOperand(n expr.Node, names map[string]bool) bool {
+	if neutralIdent(n, names) {
+		return true
+	}
+	for {
+		p, ok := n.(expr.Paren)
+		if !ok {
+			break
+		}
+		n = p.X
+	}
+	lit, ok := n.(expr.Lit)
+	return ok && (lit.Kind == expr.LitNull || lit.Kind == expr.LitString && !lit.Bare && neutralText(lit.Str, -1))
+}
+
+// touchesNeutral reports whether any column reference under n names a
+// neutral column.
+func touchesNeutral(n expr.Node, names map[string]bool) bool {
+	switch v := n.(type) {
+	case expr.Ident:
+		return neutralIdent(v, names)
+	case expr.Paren:
+		return touchesNeutral(v.X, names)
+	case expr.Unary:
+		return touchesNeutral(v.X, names)
+	case expr.Binary:
+		return touchesNeutral(v.L, names) || touchesNeutral(v.R, names)
+	case expr.In:
+		return touchesNeutral(v.X, names) || slices.ContainsFunc(v.List, func(m expr.Node) bool { return touchesNeutral(m, names) })
+	case expr.Like:
+		return touchesNeutral(v.X, names) || touchesNeutral(v.Pattern, names)
+	case expr.Cast:
+		return touchesNeutral(v.X, names)
+	case expr.AtTimeZone:
+		return touchesNeutral(v.X, names)
+	case expr.Call:
+		return slices.ContainsFunc(v.Args, func(m expr.Node) bool { return touchesNeutral(m, names) })
+	}
+	return false
 }
 
 func referentialAction(s string) bool {
