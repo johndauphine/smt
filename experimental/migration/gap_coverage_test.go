@@ -229,3 +229,77 @@ func TestHTTPModelSendsTestGapsOnlyToTheAuthor(t *testing.T) {
 		}
 	}
 }
+
+// Review finding: an advisory repair must never cost the run. When the
+// replacement fails, the earlier proposal stands.
+func TestAdvisoryRepairKeepsTheEarlierProposal(t *testing.T) {
+	c, scope, raw := chainProposal(t)
+	b := Bundle{Catalog: c, Hybrid: true, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mssql", Gaps: chainGaps()}}
+	calls := 0
+	cases, err := proposeTests(t.Context(), &b, scratchFixtureModel(func(ModelRequest) (string, error) {
+		calls++
+		if calls == 1 {
+			return raw, nil
+		}
+		return `{"cases":[]}`, nil
+	}), 1)
+	if err != nil || calls != 2 || len(cases) != 1 || !connected(cases[0]) {
+		t.Fatalf("advisory repair cost the run: %v after %d calls", err, calls)
+	}
+}
+
+// Review finding: a slip in an optional rejection case never fails the
+// connected proposal. An invalid one is dropped; a setup slip goes on to
+// the source, where at worst the case is excluded.
+func TestRejectionCaseSlipsAreNotFatal(t *testing.T) {
+	c, scope, raw := chainProposal(t)
+	slip := `{"id":"reject_slip","steps":[{"op":"insert","table":"node0","values":{"id":9}},{"op":"insert","table":"node1","values":{"id":9,"parent":{"from":"node0","column":"id"}}},{"op":"insert","table":"node2","values":{"id":9,"qty":1,"parent":{"from":"node1","column":"id"}}}]}`
+	invalid := `{"id":"reject_bad","steps":[{"op":"insert","table":"nowhere","values":{"id":1}}]}`
+	reply := strings.TrimSuffix(raw, "]}") + "," + slip + "," + invalid + "]}"
+	b := Bundle{Catalog: c, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mssql"}}
+	cases, err := proposeTests(t.Context(), &b, scratchFixtureModel(func(ModelRequest) (string, error) { return reply, nil }), 0)
+	if err != nil || len(cases) != 2 || cases[1].ID != "reject_slip" {
+		t.Fatalf("rejection slip: %v, %d cases", err, len(cases))
+	}
+	// With a repair left, the slip is reported at its reply position.
+	b = Bundle{Catalog: c, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mssql"}}
+	var feedback *TestFeedback
+	if _, err := proposeTests(t.Context(), &b, scratchFixtureModel(func(r ModelRequest) (string, error) {
+		if r.TestFeedback != nil {
+			feedback = r.TestFeedback
+		}
+		return reply, nil
+	}), 1); err != nil {
+		t.Fatal(err)
+	}
+	if feedback == nil || feedback.Issue != "missing_required_column_in_setup" || feedback.CasePosition != 9 {
+		t.Fatalf("slip feedback %+v", feedback)
+	}
+}
+
+func TestRejectionLimitAndCheckCoverageShapes(t *testing.T) {
+	c, scope, raw := chainProposal(t)
+	exactly, err := decodeProposal(withRejections(raw, maxRejectionCases))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if split, f := connectProposal(exactly, proposalLayout(c, scope)); f.Issue != "" || len(split) != maxRejectionCases+1 {
+		t.Fatalf("exactly the limit refused: %+v", f)
+	}
+	insert := func(values string) Action {
+		return Action{Op: Insert, Table: "t", Values: map[string]Value{"id": {Kind: Number, Text: values}}}
+	}
+	gap := TestGap{ID: "check:t:ck", Kind: gaps.Check, Table: "t", Check: "ck"}
+	// An accepted insert and a separate case that breaks the check.
+	if !plansCoverage([]Case{{ID: "ok", Steps: []Action{insert("1")}}, {ID: "bad", Steps: []Action{insert("-1")}}}, gap) {
+		t.Fatal("independent accepted write plus rejection reported uncovered")
+	}
+	// One write alone, or a final delete, plans no rejection.
+	if plansCoverage([]Case{{ID: "ok", Steps: []Action{insert("1")}}}, gap) {
+		t.Fatal("a single write reported covered")
+	}
+	del := Action{Op: Delete, Table: "t", Where: map[string]Value{"id": {Kind: Number, Text: "1"}}}
+	if plansCoverage([]Case{{ID: "ok", Steps: []Action{insert("1"), del}}}, gap) {
+		t.Fatal("a final delete counted as a planned rejection")
+	}
+}

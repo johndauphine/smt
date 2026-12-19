@@ -73,11 +73,11 @@ func testGaps(reports []GapReport) []TestGap {
 // gapCoverageInstructions tell the author how each gap kind is covered.
 // A default's coverage comes first: it overrides the general advice to
 // exercise optional fields.
-const gapCoverageInstructions = ` The request lists gaps: parts of the schema whose behaviour must be shown by your tests. Cover every gap. For a "default" gap, include an insert into its table that omits that column, so the default applies; this takes priority over exercising optional fields, and in a connected scenario an update may still set the column explicitly. For a "check" gap, include an accepted write to its table and a separate case whose final step breaks that check alone.`
+const gapCoverageInstructions = ` The request lists gaps: parts of the schema whose behaviour must be shown by your tests. Cover every gap. For a "default" gap, include an insert into its table that omits that column, so the default applies; this takes priority over exercising optional fields, and in a connected scenario an update may still set the column explicitly. For a "check" gap, include an accepted write to its table and a separate case whose final step breaks that check alone; in a connected scenario, make that a rejection case.`
 
 // connectedRejectionInstructions describe the optional rejection cases a
 // connected proposal may add after its one case per table.
-var connectedRejectionInstructions = fmt.Sprintf(` After the per-table cases you may add up to %d independent rejection cases. Each has an id starting with %q, at most %d steps, inserts its own parent rows, and ends with one write that breaks exactly one rule. They run on their own fresh database.`,
+var connectedRejectionInstructions = fmt.Sprintf(` After the per-table cases you may add up to %d independent rejection cases. Each has an id starting with %q, at most %d steps, inserts its own parent rows, and ends with one write that breaks exactly one rule. They run on their own fresh database, so the one-table and no-duplicate-setup rules apply only to the per-table cases. All cases together must still fit in 64 KiB.`,
 	maxRejectionCases, rejectionPrefix, maxSteps)
 
 // connectProposal splits a connected proposal into its per-table cases and
@@ -106,6 +106,25 @@ func connectProposal(cases []Case, layout []connectedTable) ([]Case, TestFeedbac
 	return append([]Case{scenario}, rejections...), TestFeedback{}
 }
 
+// keepValidRejections drops rejection cases that could not freeze: an
+// invalid or repeated ID, or an action outside the protocol. They are
+// optional, so one slip never fails the proposal. connected is the
+// scenario followed by the rejection cases; positions are the rejection
+// cases' reply positions, kept in step.
+func keepValidRejections(connected []Case, positions []int, catalog Catalog, required []Operation) ([]Case, []int) {
+	kept, at := connected[:1:1], []int(nil)
+	ids := map[string]bool{connected[0].ID: true}
+	for i, c := range connected[1:] {
+		if !caseIDPattern.MatchString(c.ID) || ids[c.ID] || !validCase(c, catalog, required) {
+			logging.Debug("connected proposal: dropped rejection case at position %d", positions[i])
+			continue
+		}
+		ids[c.ID] = true
+		kept, at = append(kept, c), append(at, positions[i])
+	}
+	return kept, at
+}
+
 // gapCoverageFinding reports the first gap the proposal plans no coverage
 // for, by ID only. A default needs an insert into its table that omits the
 // column. A check needs a planned accepted write to its table, and a case
@@ -120,28 +139,32 @@ func gapCoverageFinding(cases []Case, reports []GapReport) TestFeedback {
 	return TestFeedback{}
 }
 
-// plansCoverage reports whether the cases plan coverage for one gap.
+// plansCoverage reports whether the cases plan coverage for one gap. For a
+// check it asks for two writes to the table, one of them the final step of
+// an independent case, where a rejection is planned: a final write may be
+// either the accepted or the rejected one, so it counts toward both.
 func plansCoverage(cases []Case, g TestGap) bool {
-	accepted, rejected := false, false
+	writes, finalWrite := 0, false
 	for _, c := range cases {
 		for i, a := range c.Steps {
 			if a.Table != g.Table {
 				continue
 			}
-			final := i == len(c.Steps)-1 && !connected(c)
 			switch g.Kind {
 			case gaps.Default:
 				if _, set := a.Values[g.Column]; a.Op == Insert && !set {
 					return true
 				}
 			case gaps.Check:
-				if final && a.Op != Delete {
-					rejected = true
-				} else if a.Op == Insert && !nullProbe(c, i) {
-					accepted = true
+				if a.Op == Delete || nullProbe(c, i) {
+					continue
+				}
+				writes++
+				if i == len(c.Steps)-1 && !connected(c) {
+					finalWrite = true
 				}
 			}
 		}
 	}
-	return accepted && rejected
+	return writes >= 2 && finalWrite
 }

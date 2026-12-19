@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 // Discard a rejected proposal before asking for another. Only bounded static
@@ -14,6 +17,10 @@ import (
 // position of a connected step the author chose, never what was observed.
 func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]Case, error) {
 	r := &b.Report
+	// fallback is the last proposal that failed only advisory checks. A
+	// repair spent on advisory findings must never cost the run: if the
+	// replacement fails, the run goes on with this proposal instead.
+	var fallback []Case
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -31,21 +38,42 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
 		if layout := proposalLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
+			// Reply positions of the rejection cases, for feedback.
+			var positions []int
+			for i, c := range cases {
+				if strings.HasPrefix(c.ID, rejectionPrefix) {
+					positions = append(positions, i+1)
+				}
+			}
 			connected, finding := connectProposal(cases, layout)
 			if finding.Issue == "" {
-				cases = connected
-				finding = reviewProposal(cases, b.Catalog, r.Required)
+				// Only the scenario's findings are fatal, as before.
+				finding = reviewProposal(connected[:1], b.Catalog, r.Required)
 			}
 			if finding.Issue == "" {
-				// Gap coverage is advisory: it spends a repair if one is
-				// left, and never stops the run.
-				if gap := gapCoverageFinding(cases, r.Gaps); gap.Issue != "" && len(r.TestRepairs) < repairs {
-					r.TestRepairs = append(r.TestRepairs, gap)
+				// Rejection cases are reviewed like independent cases: an
+				// invalid one is dropped, and any other finding, like gap
+				// coverage, is advisory. It spends a repair if one is left.
+				cases, positions = keepValidRejections(connected, positions, b.Catalog, r.Required)
+				advisory := reviewProposal(cases, b.Catalog, r.Required)
+				if advisory.CasePosition > 1 {
+					advisory.CasePosition = positions[advisory.CasePosition-2]
+				}
+				if advisory.Issue == "" {
+					advisory = gapCoverageFinding(cases, r.Gaps)
+				}
+				if advisory.Issue != "" && len(r.TestRepairs) < repairs {
+					fallback = cases
+					r.TestRepairs = append(r.TestRepairs, advisory)
 					continue
 				}
 				return cases, nil
 			}
 			if len(r.TestRepairs) >= repairs {
+				if fallback != nil {
+					logging.Debug("test proposal: replacement failed %s; keeping the previous proposal", finding.Issue)
+					return fallback, nil
+				}
 				return nil, &RunError{StageProposal, finding.Issue}
 			}
 			r.TestRepairs = append(r.TestRepairs, finding)
@@ -62,7 +90,9 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 				// The decoder returns only fixed protocol codes.
 				finding.Issue = err.Error()
 			} else if finding = reviewProposal(cases, b.Catalog, r.Required); finding.Issue == "" {
-				finding = gapCoverageFinding(cases, r.Gaps)
+				if finding = gapCoverageFinding(cases, r.Gaps); finding.Issue != "" {
+					fallback = cases
+				}
 			}
 			if finding.Issue != "" {
 				r.TestRepairs = append(r.TestRepairs, finding)
@@ -70,6 +100,10 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			}
 		}
 		if err != nil {
+			if fallback != nil {
+				logging.Debug("test proposal: replacement failed %s; keeping the previous proposal", err.Error())
+				return fallback, nil
+			}
 			return nil, &RunError{StageProposal, err.Error()}
 		}
 		// The final proposal goes through normal freezing and real source

@@ -307,7 +307,9 @@ insert that omits its column. A check gap needs an accepted write to its
 table and a case that breaks the check. Before freezing, SMT can spend a
 `MaxTestRepairs` repair on a gap the proposal does not plan to cover
 (`gap_coverage_not_planned`, with the gap ID only). This review never
-stops the run. Read the action and rejection counts
+stops the run: if the replacement fails, SMT keeps the earlier proposal.
+A rejection case that cannot freeze is dropped, and other findings in
+rejection cases are advisory in the same way. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
