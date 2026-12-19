@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Proposal · 19 December 2026 · awaiting owner decisions**
+**Proposal · 19 December 2026 · decision 1 approved, decisions 2–5 pending**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -10,8 +10,11 @@ parts are right.
 
 It follows the architecture review in
 [issue 264](https://github.com/johndauphine/smt/issues/264). Nothing here is
-implemented. Work starts only after the [owner decisions](#owner-decisions-needed-first)
-below are made.
+implemented. The owner approved hybrid as a new mode (decision 1) on
+19 December 2026. Work starts once decision 2, the scratch-policy amendment,
+is also made, because phase 0 depends on it. See the
+[owner decisions](#owner-decisions-needed-first) and the
+[decision log](#decision-log).
 
 ## Why change
 
@@ -59,13 +62,24 @@ splice a real referee and all three targets.
 These reverse or amend settled decisions. They are not implementation
 details and are not mine to make.
 
-| # | Decision | Recommendation |
-| --- | --- | --- |
-| 1 | The design record says "AI authors the entire candidate and every replacement" and excludes hybrids. Hybrid mode supersedes that for its own path. | Approve for a new mode. Leave the record's text in place and add a dated note that links here. |
-| 2 | The scratch policy in `CLAUDE.md` and `AGENTS.md` permits only "the exact bytes of a complete candidate parsed and validated". A hybrid candidate is composed by SMT from deterministic bytes plus validated model fragments. | Amend the policy in a reviewed change before any fragment reaches a database. Keep scratch-only execution, attestation, consent and replay unchanged. |
-| 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). |
-| 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. |
-| 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. |
+| # | Decision | Recommendation | Status |
+| --- | --- | --- | --- |
+| 1 | The design record says "AI authors the entire candidate and every replacement" and excludes hybrids. Hybrid mode supersedes that for its own path. | Approve for a new mode. Leave the record's text in place and add a dated note that links here. | **Approved** 19 December 2026 |
+| 2 | The scratch policy in `CLAUDE.md` and `AGENTS.md` permits only "the exact bytes of a complete candidate parsed and validated". A hybrid candidate is composed by SMT from deterministic bytes plus validated model fragments. | Amend the policy in a reviewed change before any fragment reaches a database. Keep scratch-only execution, attestation, consent and replay unchanged. | Pending. Blocks phase 0. |
+| 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). | Pending |
+| 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. | Pending |
+| 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. | Pending |
+
+### Decision log
+
+**Decision 1 · approved · 19 December 2026.** The owner approved hybrid as
+a new generation mode. In that mode the deterministic renderer writes all
+the target DDL it can, and the model writes only the fragments for gaps
+the renderer refuses. This sets aside the design record's rule that AI
+authors the entire candidate, for hybrid mode only. The rule still governs
+whole-script mode, which is unchanged. The approval does not amend the
+scratch policy (decision 2) and does not decide what `auto` selects
+(decision 3). The design record carries a dated note that points here.
 
 ## How a run works
 
