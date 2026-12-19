@@ -459,6 +459,79 @@ the same day, which found the check-predicate injection described below.
 **Done when** golden tests show unchanged default output, and unit tests
 cover collection and override for each gap kind on each target.
 
+#### Design: gap mode as built
+
+- **Package.** `internal/ddl/gaps` is a leaf below both renderers. It
+  defines `Kind`, `Gap`, `ColumnRef` and `Sites`. `Renderer.WithGaps(sites)`
+  turns gap mode on for the postgres, mssql and mysql targets.
+  `pgddl.Options.Sites` does the same for the PostgreSQL renderer.
+- **Gap mode implies strict mode.** A site becomes a gap only where strict
+  mode would refuse it because only a legacy rewrite could translate it:
+  - a DEFAULT or CHECK outside the expression IR;
+  - every computed column;
+  - every filtered index on PostgreSQL and SQL Server;
+  - a plain column whose source type has no mapping, under the `fail`
+    unknown-type policy.
+
+  The legacy pipeline is never used. Computed columns and index filters
+  have no IR path, so they are always gaps. Other refusals in strict mode
+  still fail:
+  - the override fields;
+  - expression index keys;
+  - a MySQL filtered index (MySQL has no filtered indexes);
+  - a MySQL `ON UPDATE` expression outside the IR;
+  - a computed column with no expression;
+  - an unknown type on an identity, computed or defaulted column.
+
+  The lossy unknown-type policies (`warn`, `text_fallback`) produce no
+  type gaps.
+- **Placeholders and fills.** `Sites` holds the fills, keyed by gap ID.
+  With no fill, a site renders as `<<smt-gap:NONCE:ID>>`, where `NONCE` is
+  random for each `Sites`, so source text cannot forge one. A gap ID is the
+  kind plus a hash of the table and site names, so it is stable across
+  runs. `Sites.Compose` replaces placeholders with fills, and a render with
+  the same fills must equal it. That proves, byte for byte, that the
+  renderer changes nothing outside the sites because of the fills. It
+  does not prove that a fill stays syntactically inside its site; a fill
+  such as `1) --` would not. Keeping fills contained is the phase 3
+  fragment grammar's job. `Sites.Unused` reports fills that no site
+  consumed, such as a fill for a site the renderer translated itself.
+- **Scopes.** Each table, index, check or lone column render records its
+  gaps in a scope and commits them only if the render succeeds. A failed
+  render leaves no gap behind that appears in no skeleton.
+- **Fixed wrappers.** SMT writes the bytes around every fill. The fill is
+  placed verbatim, with no target post-processing, such as MySQL's
+  default form or the boolean rewrites.
+
+  | Kind | Wrapper |
+  | --- | --- |
+  | Default | `DEFAULT (fill)` |
+  | Check | `CHECK (fill)` |
+  | Index filter | `WHERE (fill)` |
+  | Computed | PostgreSQL `GENERATED ALWAYS AS (fill) STORED`; SQL Server `AS (fill)` plus `PERSISTED` when the source persists it; MySQL `GENERATED ALWAYS AS (fill) VIRTUAL` or `STORED` |
+  | Type | the fill is the column type |
+- **Computed storage comes from the source,** not from the model. This
+  narrows the "plus stored or virtual" in the [gap kinds](#gap-kinds)
+  table. SMT always renders STORED on PostgreSQL, as the default renderer
+  does.
+- **Facts.** Each gap records:
+  - its table and column or object;
+  - the source expression, or the source type for a type gap;
+  - both dialects;
+  - the renderer's reason;
+  - the columns it involves, with their source types.
+
+  The involved columns are found by a lexical scan of the expression
+  against the table's column names, which is not a parser.
+- **Table context.** Gaps arise in table, index and check renders. A lone
+  column definition must name its table first (`WithGapTable`), or a gap
+  in it is an error.
+- **Errors.** The unknown-type error keeps its text, and now also unwraps
+  to `canonical.ErrUnknownType`.
+- **Overrides.** `--apply-suggested` keeps its PostgreSQL-only override
+  fields until phase 6. Fills are the general mechanism, and gap mode
+  refuses the override fields as strict mode does.
+
 ### Phase 3: Fragments and composition
 
 - Define the fragment request and reply protocol, with strict JSON schema
