@@ -424,6 +424,15 @@ func TestNativeScratchRunsHybridSourceCopy(t *testing.T) {
 				t.Fatalf("close: %v, created %v", err, sourceDB.created)
 			}
 
+			// The verbatim expressions use the catalog's own names, so any
+			// other source binding is refused before the lease.
+			renamed := req
+			renamed.Names = cloneNames(names)
+			renamed.Names.Names[len(renamed.Names.Names)-1].Physical = "elsewhere"
+			if session, _, err := factory.Open(t.Context(), renamed); err == nil || session != nil {
+				t.Error("hybrid source copy accepted renamed source bindings")
+			}
+
 			// Without hybrid mode the same catalog stays refused.
 			req.hybrid = false
 			if session, _, err := factory.Open(t.Context(), req); err == nil || session != nil {
