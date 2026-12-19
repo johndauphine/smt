@@ -146,6 +146,32 @@ smt -c migration.yaml create --generation deterministic --verify \
 
 Nothing is written to or applied on the configured target.
 
+## Hybrid generation
+
+Hybrid generation is experimental. SMT's deterministic renderer writes all
+the DDL it can. The translator writes only fragments at the gaps the
+renderer refuses: column defaults and check predicates. Each fragment must
+pass the fragment grammar for its gap and target before SMT places it.
+
+```sh
+smt -c migration.yaml create --generation hybrid \
+  --lab-trust /absolute/private/admin-trust.json \
+  --data-dir /absolute/private/evidence
+```
+
+- The configuration and consent are those of AI generation: an
+  `ai_migration` block with both roles, and `--allow-cloud` when a role is
+  remote. Select `hybrid` explicitly; `auto` never picks it.
+- It needs native scratch and a live source catalog, so `--draft-only` and
+  `--source-ddl` are refused. Nothing is applied.
+- The report lists every gap with its status and reason, then
+  `Gaps N found, N verified, N unverified. Translator calls N.` A schema
+  with no gaps makes no translator call. Any unverified gap caps the run at
+  `incomplete`, so SQL is written with `--out` only when every gap is
+  verified.
+- `smt ai replay` renders the selected attempt again from the saved
+  catalog and fills, without a model.
+
 ## Independent administrator prerequisites
 
 Trust binds the exact server, database, namespace, role, version, and TLS

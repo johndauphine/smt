@@ -68,7 +68,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refusal code, the rejected statement or the failing step, and every
   other fragment carries forward. The gap gates below decide each gap's
   status. Replay needs no model: it renders the selected attempt again
-  from its saved fills. The CLI does not offer hybrid generation yet.
+  from its saved fills.
+- **Experimental `smt create --generation hybrid`** (phase 5). The CLI
+  runs `PlanHybrid` under the AI rules: `ai_migration` roles, lab trust,
+  consent and no apply. It refuses `--draft-only` and `--source-ddl`, and
+  `auto` never selects it. The report lists each gap's status and reason
+  and the translator calls.
 - **Gap gates for hybrid runs** (phase 4). Each gap is `verified` only
   when the frozen suite exercised it on the source, could tell it from
   its absence, and matched the source on every case that drove it.

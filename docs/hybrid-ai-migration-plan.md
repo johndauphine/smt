@@ -176,6 +176,19 @@ the source observed. Author calls stay at `MaxTestRepairs` plus two. The
 rejected options were a separate gap repair on top of the connected one,
 and no gap repair at all.
 
+**Decision 10 · approved · 19 December 2026.** For phase 5 the owner
+chose the following:
+
+- The product path is an experimental `smt create --generation hybrid`
+  under the AI rules. `auto` still never selects hybrid, and phase 6
+  decides that.
+- The live runs use two models: Claude as the cloud model and a local
+  model.
+- The untuned public schemas are Sakila (MySQL), Pagila (PostgreSQL) and
+  Northwind (SQL Server), each loaded in its native engine.
+- Live runs send source DDL, and never data, to the cloud model. The
+  owner gives a go-ahead before each batch.
+
 ## How a run works
 
 1. **Preflight.** Unchanged: mode, consent, lab trust, scratch attestation.

@@ -84,6 +84,10 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		return configError(err.Error())
 	}
 	fromFile := c.IsSet("source-ddl")
+	if fromFile && mode == migration.Hybrid {
+		// Hybrid renders its source copy from a live catalog (phase 3).
+		return configError("--source-ddl is unavailable in hybrid generation")
+	}
 	if fromFile && (mode == migration.Deterministic || selection.Draft || c.IsSet("source-schema") || c.String("source-ddl") == "") {
 		return configError("--source-ddl requires AI rehearsal, a file and no --source-schema")
 	}
@@ -213,6 +217,12 @@ func sameDatabase(conn config.ScratchConnection, engine, host, database string) 
 
 func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, cfg *config.Config, s migration.Selection, sourceDDL string) error {
 	translator, tester := cfg.AIMigration.Roles()
+	// The selection was checked before this call; resolving it again is
+	// pure and tells the plain AI and hybrid paths apart.
+	mode, err := migration.ResolveSelection(s)
+	if err != nil {
+		return configError(err.Error())
+	}
 	p := migration.Preflight{Disclosure: migration.Disclosure{LocalOnly: !s.AllowCloud}}
 	if s.Verify {
 		// SMT's renderer writes the candidate: the translator role is never
@@ -274,7 +284,10 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	if s.Verify {
 		fmt.Fprintln(c.App.Writer, "Generation mode deterministic selected. Verifying the renderer's output in scratch. Nothing is applied.")
 	} else {
-		fmt.Fprintln(c.App.Writer, "Generation mode ai selected by migration configuration")
+		fmt.Fprintf(c.App.Writer, "Generation mode %s selected by migration configuration\n", mode)
+	}
+	if mode == migration.Hybrid {
+		fmt.Fprintln(c.App.Writer, "Hybrid: SMT's renderer writes the DDL and the translator writes only the fragments it refuses. Nothing is applied.")
 	}
 	fmt.Fprintf(c.App.Writer, "Schema scope %q to %q. Include tables %q. Exclude tables %q.\n",
 		cfg.Source.Type, cfg.Target.Type, cfg.Migration.IncludeTables, cfg.Migration.ExcludeTables)
@@ -327,6 +340,8 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		request.MaxAttempts = 1
 		result, err = migration.Verify(ctx, migration.VerifyRequest{Request: request, CandidateAuthor: migration.DeterministicAuthor},
 			migration.VerifyDependencies{TestAuthor: deps.TestAuthor, Source: deps.Source, Scratch: deps.Scratch, Artifacts: deps.Artifacts})
+	} else if mode == migration.Hybrid {
+		result, err = migration.PlanHybrid(ctx, request, deps)
 	} else {
 		result, err = migration.Plan(ctx, request, deps)
 	}

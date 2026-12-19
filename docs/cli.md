@@ -206,14 +206,16 @@ errors through the shared exit-code classifier above.
 
 ## Experimental AI migration
 
-`smt create --generation auto|ai|deterministic` selects the generation mode.
-When omitted, a well-formed `ai_migration` block selects AI. An explicit
-deterministic pin wins unless the CLI overrides it. The TUI always uses
-deterministic generation. Provider credentials and legacy review settings
-alone do not opt in. `hybrid` is a recognised mode, but `smt create` refuses
-it until it is implemented. As with any configured mode, an explicit
-`--generation` override or the TUI selects another mode instead. The
-[hybrid AI migration plan](hybrid-ai-migration-plan.md) describes it.
+`smt create --generation auto|ai|deterministic|hybrid` selects the
+generation mode. When omitted, a well-formed `ai_migration` block selects
+AI. An explicit deterministic pin wins unless the CLI overrides it. The TUI
+always uses deterministic generation. Provider credentials and legacy
+review settings alone do not opt in. `hybrid` is experimental and must be
+selected explicitly: `auto` never picks it. It follows the AI rules
+(an `ai_migration` block, `--lab-trust`, `--allow-cloud` for remote
+roles, no `--apply`) and also refuses `--draft-only` and `--source-ddl`,
+because it needs native scratch and a live source catalog. See
+[hybrid generation](experimental-ai-migration.md#hybrid-generation).
 
 Set the independent trust path using `--lab-trust FILE` or
 `SMT_AI_LAB_TRUST`, then use ordinary `smt create`. The explicit flag wins.

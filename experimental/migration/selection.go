@@ -1,7 +1,6 @@
 package migration
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -22,18 +21,13 @@ const (
 	// Deterministic uses only SMT's Go renderer, with no model calls.
 	Deterministic GenerationMode = "deterministic"
 	// Hybrid lets the deterministic renderer write all the DDL it can and
-	// asks the model only for the gaps it refuses. It is recognised so that
-	// configurations and flags can name it, but ResolveSelection refuses it
-	// with ErrHybridUnavailable until it is implemented. See
-	// docs/hybrid-ai-migration-plan.md, phases 0 to 3.
+	// asks the translator only for fragments at the gaps it refuses
+	// (docs/hybrid-ai-migration-plan.md). It is experimental and follows
+	// the AI rules: migration configuration, consent, scratch rehearsal
+	// and no apply. It also needs rehearsal, so it has no draft. Auto never
+	// selects it (decision 3 defers that to phase 6).
 	Hybrid GenerationMode = "hybrid"
 )
-
-// ErrHybridUnavailable reports that hybrid generation was requested before
-// it is implemented. It is distinct from an unknown mode, so callers and
-// operators can tell "planned but not ready" from a typing mistake. No
-// model, credential, database or scratch resource is touched first.
-var ErrHybridUnavailable = errors.New("hybrid generation is planned but not available yet; use auto, ai or deterministic")
 
 // Selection carries everything that decides the generation mode for one
 // `smt create` invocation, before any credential, pool or model exists.
@@ -58,14 +52,14 @@ type Selection struct {
 // ResolveSelection is pure. Configured concerns migration generation only.
 //
 // It resolves Auto to AI or Deterministic and returns an explicit AI or
-// Deterministic request as given. It never returns Hybrid: a request that
-// resolves to Hybrid fails with ErrHybridUnavailable.
+// Deterministic request as given. An explicit Hybrid request passes the
+// same configured and conflict checks as AI, and cannot be a draft.
 func ResolveSelection(s Selection) (GenerationMode, error) {
 	valid := func(mode GenerationMode) bool {
 		return mode == "" || mode == Auto || mode == AI || mode == Deterministic || mode == Hybrid
 	}
 	if !valid(s.ConfigMode) || !valid(s.Override) {
-		return "", fmt.Errorf("generation must be auto, ai, or deterministic")
+		return "", fmt.Errorf("generation must be auto, ai, deterministic or hybrid")
 	}
 	if s.Draft && (s.Apply || s.ApplySuggested) {
 		return "", fmt.Errorf("--draft-only cannot be combined with --apply or --apply-suggested")
@@ -79,12 +73,6 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 			return "", fmt.Errorf("AI migration is unavailable in the TUI")
 		}
 		mode = Deterministic
-	}
-	// Refuse before the configured and conflict checks, so the operator
-	// learns the mode itself is unavailable rather than chasing settings
-	// that would not make it work either.
-	if mode == Hybrid {
-		return "", ErrHybridUnavailable
 	}
 	if mode == "" || mode == Auto {
 		mode = Deterministic
@@ -106,6 +94,11 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 	}
 	if s.Apply || s.ApplySuggested || s.LegacyAI || s.NonLegacyFidelity || s.LossyFallback {
 		return "", fmt.Errorf("AI generation conflicts with apply, legacy AI review or fixes, opt-in fidelity, or lossy fallback")
+	}
+	if mode == Hybrid && s.Draft {
+		// A hybrid candidate exists only as a rendered program with fills,
+		// which only native scratch renders and checks.
+		return "", fmt.Errorf("hybrid generation requires scratch rehearsal; --draft-only is unavailable")
 	}
 	return mode, nil
 }

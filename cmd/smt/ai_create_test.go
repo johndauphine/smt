@@ -83,8 +83,13 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 		{"legacy suggestions", createRoutingYAML + "\nai_review: {suggest_fixes: true}\n", nil, "conflicts"},
 		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
 		{"draft deterministic", createRoutingYAML, []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
-		{"hybrid flag", createRoutingYAML, []string{"--generation", "hybrid"}, "hybrid generation is planned but not available yet"},
-		{"hybrid config", createRoutingYAML + "schema_generation: {mode: hybrid}\n", nil, "hybrid generation is planned but not available yet"},
+		// Hybrid follows the AI routing rules, so it reaches the same lab
+		// trust check; it has no draft and no source DDL file.
+		{"hybrid flag", createRoutingYAML, []string{"--generation", "hybrid"}, "requires --lab-trust"},
+		{"hybrid config", createRoutingYAML + "schema_generation: {mode: hybrid}\n", nil, "requires --lab-trust"},
+		{"hybrid draft", createRoutingYAML, []string{"--generation", "hybrid", "--draft-only"}, "requires scratch rehearsal"},
+		{"hybrid apply", createRoutingYAML, []string{"--generation", "hybrid", "--apply"}, "conflicts"},
+		{"hybrid source DDL", createRoutingYAML, []string{"--generation", "hybrid", "--source-ddl", "source.sql"}, "unavailable in hybrid generation"},
 		// An explicit override still wins over a hybrid pin. These rows reach
 		// the next routing check, which proves selection did not stop at hybrid.
 		{"hybrid config deterministic override", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
@@ -106,8 +111,9 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 
 // TestAICreateTemplatedHybridModeRefused covers a mode supplied through the
 // legacy template loader. It is provisionally deterministic before expansion,
-// so the expanded value must be resolved again: hybrid is refused unless an
-// explicit override selects another mode. No pool is opened in either case
+// so the expanded value must be resolved again: a templated hybrid pin
+// cannot enrol AI roles, so it is refused unless an explicit override
+// selects another mode. No pool is opened in either case
 // that errors, because selection runs before runDeterministicCreate.
 func TestAICreateTemplatedHybridModeRefused(t *testing.T) {
 	const raw = `
@@ -117,7 +123,7 @@ schema_generation: {mode: "${env:SMT_TEST_GENERATION_MODE}"}
 `
 	t.Setenv("SMT_TEST_GENERATION_MODE", "hybrid")
 	_, err := runAICommandTest(t, raw, nil)
-	if err == nil || !strings.Contains(err.Error(), "hybrid generation is planned but not available yet") {
+	if err == nil || !strings.Contains(err.Error(), "requires ai_migration") {
 		t.Fatalf("templated hybrid: want hybrid refusal, got %v", err)
 	}
 	// An explicit deterministic override still wins over the expanded pin;
@@ -312,5 +318,75 @@ func TestDeterministicVerifyRouting(t *testing.T) {
 	}
 	if strings.Contains(report, "Generation mode ai selected") {
 		t.Errorf("report claims AI generation:\n%s", report)
+	}
+}
+
+// TestHybridCreateRouting proves --generation hybrid reaches PlanHybrid:
+// both roles are described and set up, and the run stops at the hybrid
+// preflight that only PlanHybrid has, because the injected scratch does
+// not render programs. No model is called.
+func TestHybridCreateRouting(t *testing.T) {
+	lab := func(engine, server string) migration.LabIdentity {
+		return migration.LabIdentity{Engine: engine, Server: server, Database: "lab", Namespace: "lab", Principal: "writer-" + server,
+			Lease: "lease-" + server, Version: "1", AdministratorDesignated: true, ProtectedResourcesExcluded: true,
+			PrivilegesVerified: true, NamespaceVerified: true, CleanupReady: true}
+	}
+	var described []config.MigrationRole
+	var calls []migration.Role
+	backend := &aiCreateBackend{
+		describe: func(_ context.Context, role config.MigrationRole) (migration.ProviderRoute, error) {
+			described = append(described, role)
+			return migration.ProviderRoute{Model: "fixture", Endpoint: "https://provider.invalid/v1"}, nil
+		},
+		attest: func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error) {
+			return lab("mssql", "source-lab"), lab("postgres", "target-lab"), nil
+		},
+		setup: func(_ context.Context, _ *config.Config, _, _ config.MigrationRole, p migration.Preflight) (migration.Dependencies, error) {
+			if p.Translator == (migration.ProviderRoute{}) || p.TestAuthor == (migration.ProviderRoute{}) {
+				t.Fatalf("hybrid setup lacks a role route: %+v", p)
+			}
+			generate := testModel(func(_ context.Context, request migration.ModelRequest) (migration.ModelResponse, error) {
+				calls = append(calls, request.Role)
+				return migration.ModelResponse{}, errors.New("no model call is expected before preflight")
+			})
+			return migration.Dependencies{Source: testCatalog{}, TestAuthor: generate, Translator: generate,
+				Scratch: draftValidator{t}, Artifacts: &migration.MemoryArtifacts{}}, nil
+		},
+	}
+	report, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "hybrid", "--allow-cloud")
+	if err == nil || !strings.Contains(err.Error(), "hybrid_program_requires_native_scratch") {
+		t.Fatalf("hybrid did not reach PlanHybrid: %v\n%s", err, report)
+	}
+	if len(described) != 2 || len(calls) != 0 {
+		t.Fatalf("described %d roles, %d model calls", len(described), len(calls))
+	}
+	for _, want := range []string{"Generation mode hybrid selected", "the translator writes only the fragments", "translator uses fixture", "test_author uses fixture"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+}
+
+// TestHybridGapReport pins the gap lines phase 5 records per run: each
+// gap's status and reason, then the totals and translator calls. A run
+// without gaps prints none of them.
+func TestHybridGapReport(t *testing.T) {
+	report := migration.Report{DDLCalls: 3, Gaps: []migration.GapReport{
+		{ID: "default:t:c", Kind: "default", Table: "t", Status: "verified"},
+		{ID: "check:t:ck", Kind: "check", Table: "t", Status: "unverified", Reason: "gap_not_exercised"},
+	}}
+	var b bytes.Buffer
+	writeHybridGaps(&b, report)
+	want := `Gap "default:t:c" "default" on "t": "verified" "".
+Gap "check:t:ck" "check" on "t": "unverified" "gap_not_exercised".
+Gaps 2 found, 1 verified, 1 unverified. Translator calls 3.
+`
+	if b.String() != want {
+		t.Fatalf("gap report:\n%s", b.String())
+	}
+	b.Reset()
+	writeHybridGaps(&b, migration.Report{DDLCalls: 1})
+	if b.Len() != 0 {
+		t.Fatalf("report without gaps printed %q", b.String())
 	}
 }

@@ -292,6 +292,7 @@ func writeAIReport(w io.Writer, report migration.Report) {
 	if len(report.CoverageGaps) > 0 {
 		fmt.Fprintf(w, "Coverage gaps %q.\n", report.CoverageGaps)
 	}
+	writeHybridGaps(w, report)
 	for i, attempt := range report.Attempts {
 		counts := attempt.Counts
 		fmt.Fprintf(w, "Attempt %d stage %q %q with %d matched, %d different, %d unverified.\n",
@@ -376,4 +377,23 @@ func (o *aiOutput) publish(script string) error {
 		return fmt.Errorf("verified output destination changed after preflight")
 	}
 	return o.root.Rename(temp, name)
+}
+
+// writeHybridGaps reports a hybrid run's gaps: each one's status and
+// reason from the gap gates, then the totals and the translator calls the
+// phase 5 qualification records. Gap IDs and source names only; fills and
+// expressions stay in the evidence bundle.
+func writeHybridGaps(w io.Writer, report migration.Report) {
+	if len(report.Gaps) == 0 {
+		return
+	}
+	verified := 0
+	for _, g := range report.Gaps {
+		if g.Status == "verified" {
+			verified++
+		}
+		fmt.Fprintf(w, "Gap %q %q on %q: %q %q.\n", g.ID, g.Kind, g.Table, g.Status, g.Reason)
+	}
+	fmt.Fprintf(w, "Gaps %d found, %d verified, %d unverified. Translator calls %d.\n",
+		len(report.Gaps), verified, len(report.Gaps)-verified, report.DDLCalls)
 }
