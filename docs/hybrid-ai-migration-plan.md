@@ -1076,6 +1076,81 @@ matches the source on every case still records `incomplete`, with
 **Done when** the feature matrix records, per direction: gaps found, gaps
 verified, gaps unverified with reasons, and translator calls.
 
+#### Phase 5, milestone 4: widen the typed scope (design)
+
+The admission baseline admitted 0 of 18 untuned directions. Two facts
+stop every run before any model call:
+
+- Most non-numeric columns fall outside the compiler's typed scope. SMT
+  rebuilds the source scratch tables from allowlisted shapes with binary
+  collations, and the cross-engine pair rule refuses `varchar(n)` and text
+  keys because the engines measure length and compare text differently.
+- Clock, UUID and string defaults are admitted only on plain numeric
+  columns.
+
+Widening either alone admits nothing. CRM and Sakila still stop on their
+defaults if every type is admitted. So M4 lands in four reviewed
+increments, re-measuring after each.
+
+**A. Collation-neutral text.**
+
+- Admit `varchar(n)`, `nvarchar(n)`, PostgreSQL `varchar(n)` and `text`,
+  and MySQL `varchar(n)` and the `text` tiers, under any collation the
+  catalog reports. Fixed-width `char` and `nchar` stay out, because of
+  padding.
+- Test values for these columns use only the neutral alphabet `[a-z0-9]`,
+  at most the declared length (and at most 4096). The protocol refuses
+  any other value, as it refuses out-of-range numbers today.
+- Under that alphabet, every collation on all three engines agrees on
+  equality, uniqueness and foreign-key matching. That holds for binary,
+  case-insensitive, accent-insensitive, `PAD SPACE` and `NO PAD`
+  collations alike.
+- Each character is also one byte, one UTF-16 unit and one code point.
+  Declared lengths then share a unit across engines.
+- So the scratch rebuild keeps its binary collation, and the pair rule
+  admits these columns, keys included, across engines.
+- Collations can still disagree where a predicate compares a column with
+  a literal. A CHECK, filtered index or default that pairs a
+  neutral-text column with a string literal outside the alphabet keeps
+  the table outside scope. New gap reason:
+  `text_literal_outside_neutral_alphabet`.
+
+**B. Generated and literal defaults on typed columns.**
+
+- A default inside the expression IR is rendered deterministically: a
+  clock, a UUID generator, or a literal in the typed domain.
+- A default outside the IR becomes a hybrid gap site, as numeric defaults
+  are today.
+- When a case omits a column whose default is nondeterministic (clock or
+  UUID), SMT checks only that the stored value is present and well typed.
+  It does not compare that value across engines.
+- Literal defaults are compared exactly.
+- This removes `typed_default_or_identity_requires_adapter` and most of
+  `default_expression_outside_numeric_scope`.
+
+**C. Offset timestamps.**
+
+- A new value kind, `offset_timestamp`: ISO 8601 with an explicit
+  offset, compared as an instant at the column's fractional scale.
+- Covers PostgreSQL `timestamptz(p)` and SQL Server `datetimeoffset(p)`.
+- MySQL `TIMESTAMP` stays out, because it depends on the session time
+  zone. Pairs whose target would hold such a column in MySQL stay refused.
+
+**D. UUIDs.**
+
+- A new value kind, `uuid`: lowercase 8-4-4-4-12, compared by value.
+- Covers PostgreSQL `uuid` and SQL Server `uniqueidentifier`. MySQL
+  holds it in the renderer's mapping (`char(36)` or `binary(16)`).
+- Comparison is by equality only, so the engines' different UUID sort
+  orders do not matter.
+
+Each increment adds hermetic tests on all three engines. It also updates
+the catalog gap reasons, re-runs the lab sweep and records the new
+admission rate next to the baseline. Every column the compiler cannot
+type and compare remains a catalog gap. Inheritance, triggers,
+non-plain tables, untrusted constraints and the remaining column features
+stay out of M4.
+
 ### Phase 6: Product readiness
 
 - Update the operator guide, feature matrix, CLI reference and changelog.
