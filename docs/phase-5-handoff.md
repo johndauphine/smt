@@ -61,6 +61,19 @@ deliberately unchanged.
 
 ## M4: widen the hybrid scope
 
+> **Status (read this first).** The list below was written before M4
+> started. Done so far:
+>
+> - increment A, collation-neutral text (approved);
+> - increment B, typed defaults (approved);
+> - booleans (committed as 5a9bc79; its review is pending).
+>
+> What each one actually does is in the "As implemented" notes of
+> [the plan](hybrid-ai-migration-plan.md). What each one measured is in
+> the [feature matrix](experimental-ai-feature-matrix.md). Next is
+> increment C, offset timestamps, as specified in the plan. See
+> [Resuming M4](#resuming-m4) at the end of this document.
+
 Goal: make ordinary columns admissible so that untuned schemas reach the
 translator and test author. The two biggest buckets are types or
 collations outside the compiler scope and non-numeric defaults. Start
@@ -214,3 +227,105 @@ python3 labs/loopback/smtlab.py down
   feature matrix.
 - Next: increment C (offset timestamps), then optionally D (UUIDs), then M5
   live runs. Each live batch needs the owner's go-ahead.
+
+## Resuming M4
+
+### Where to work
+
+The work so far was done in the owner's Mac checkout, on branch
+`claude/stoic-cray-q6kf9o`, with the lab containers running there.
+
+Phase 5 ships as **one pull request** for the whole phase. It has not
+been opened yet. Open it only after M5's feature matrix is filled in,
+and merge it only under the rules in [Working rules](#working-rules).
+
+Never read the owner's SMT secrets file. Live model batches (M5) send
+source DDL, never data. Before each batch, state the directions, the
+models and the expected number of calls, then wait for the owner's
+go-ahead.
+
+### The open decision after increment C
+
+Every one of the 18 sweep directions is still blocked: a schema with
+even one catalog gap is not admitted. The remaining gaps after C are
+mostly UUIDs (increment D), JSON, fixed-length `char`, arrays and MySQL
+`ON UPDATE`. After C, the owner chooses between two ways forward:
+
+- **(a) Keep widening the typed scope** until whole schemas admit. This
+  means more increments.
+- **(b) Run M5 on reduced schemas.** Drop the columns and objects that
+  are still out of scope, and record them in the feature matrix as
+  unverified, with their reasons.
+
+Present this choice to the owner. Do not decide it yourself.
+
+### Checklist: adding a value kind
+
+The booleans commit (5a9bc79) is a worked example of this checklist,
+all of it in `experimental/migration/`.
+
+1. `types.go`: add the `ValueKind` constant.
+2. `typed_value.go`:
+   - `boundKind`
+   - `typedLexical` (the canonical text form)
+   - a shape recognizer called from `columnTypedShape`
+   - `scratchTypeSQL` (the source-rebuild declaration for each engine)
+   - `nativeValue` (the Go value the driver binds)
+   - `canonicalTyped` and `temporalCast` if they apply
+3. `scratch_parser.go`, `columnType`: accept each engine's candidate
+   declaration and return the kind. Refuse anything that narrows the
+   source domain.
+4. `deterministic_program.go`, `programTypedColumn`: set the data type
+   that `smt create`'s readers report, so the renderer maps it.
+5. `scratch_observer.go`:
+   - the snapshot projection for each target engine;
+   - `typedObservation`, which must parse what that projection returns.
+6. The bind enum and validation sites that list value kinds by hand:
+   - `proposal.go` (the bind enum);
+   - `protocol.go` (`validInput`);
+   - `compiler.go` (parameter binding);
+   - `evidence_findings.go` (`describeValue`).
+7. `typed_default.go`: add a literal or default class if the kind has
+   one.
+8. `workflow.go`:
+   - the translator's per-target declaration;
+   - `typedAuthorInstructions`, the bind syntax shown to the test
+     author.
+9. Tests: shapes, parser accept and refuse cases, and defaults.
+   - Use the renderer round trip shown in `typed_default_test.go` and
+     `boolean_test.go`, for every source and target pair.
+   - Add catalog read-back strings taken from the live labs.
+10. Probe the labs by hand: create a table with the new defaults, read
+    back the catalog default strings and run the snapshot projection.
+    Then run `make build` and a sweep with a new label. Update the
+    feature matrix (add a column, keep earlier ones), `CHANGELOG.md` and
+    the plan's "As implemented" note.
+11. Run gofmt, `go vet`, `go test -short ./...` and `golangci-lint run`.
+    Then commit, push, and ask for the independent review.
+
+### Lessons learned
+
+- **The source copy is parsed like a candidate.** The source scratch
+  rebuild goes through the same parser as a model's candidate. A source
+  rebuild must therefore keep the source's repertoire and capacity, or
+  the fidelity check refuses it.
+- **Recompute the description in tests.** Tests that mutate a catalog
+  must set `c.Description = describeCatalog(c)`, or `validCatalog`
+  fails.
+- **MySQL defaults are quoted in the catalog query.** The query in
+  `native_queries.go` quotes literal defaults on non-numeric columns, so
+  all three engines report them alike.
+- **SQL Server pads mixed CASE results.** A `CASE` that mixes `CHAR` and
+  `VARCHAR` branches pads the result. The boolean projection was fixed
+  for this.
+- **Write tests from real read-backs.** Engines rewrite defaults when
+  they store them. For example, PostgreSQL adds `::text` casts, SQL
+  Server adds `((...))` and MySQL writes `utc_timestamp(3)`. Write tests
+  from strings read back from the labs, never from assumed spellings.
+- **The reviewer's recurring finds were silent narrowing and
+  indistinguishable labels.** Narrowing: charset, tier, byte versus
+  character length. Labels: UTC versus local time. Ask of every new class
+  whether two different source facts could produce the same label.
+- **Out of scope means a gap, never a guess.** When something is out of
+  scope, prefer refusing it as a catalog gap (fail closed) to
+  approximating it.
