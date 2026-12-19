@@ -1,0 +1,400 @@
+package migration
+
+// Hermetic end-to-end tests for the hybrid workflow (phase 3, milestone 3
+// of docs/hybrid-ai-migration-plan.md). A scripted translator answers the
+// fragment protocol; the native scratch factory runs against the fake
+// database of scratch_factory_test.go. They cover a good fragment, a
+// refused fragment, a wrong fragment that is then corrected, no-regression
+// selection, a schema with no gaps, model-free replay, and the protocol's
+// wire format.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/johndauphine/smt/internal/ddl/fragment"
+	"github.com/johndauphine/smt/internal/ddl/gaps"
+)
+
+// scriptedTranslator answers each hybrid request from its script in turn
+// and keeps every request it received.
+type scriptedTranslator struct {
+	t        *testing.T
+	replies  []func(ModelRequest) map[string]string
+	requests []ModelRequest
+}
+
+func (m *scriptedTranslator) Generate(_ context.Context, r ModelRequest) (ModelResponse, error) {
+	m.requests = append(m.requests, r)
+	if r.Role != Translator || len(m.requests) > len(m.replies) {
+		m.t.Fatalf("unexpected translator call %d", len(m.requests))
+	}
+	fills := m.replies[len(m.requests)-1](r)
+	var reply struct {
+		Fragments []map[string]string `json:"fragments"`
+	}
+	for _, g := range r.Gaps {
+		if fill, ok := fills[g.ID]; ok {
+			reply.Fragments = append(reply.Fragments, map[string]string{"id": g.ID, "sql": fill})
+		}
+	}
+	raw, _ := json.Marshal(reply)
+	return ModelResponse{Content: string(raw)}, nil
+}
+
+// byKind answers every requested gap with the fill for its kind.
+func byKind(check, def string) func(ModelRequest) map[string]string {
+	return func(r ModelRequest) map[string]string {
+		fills := map[string]string{}
+		for _, g := range r.Gaps {
+			fills[g.ID] = def
+			if g.Kind == gaps.Check {
+				fills[g.ID] = check
+			}
+		}
+		return fills
+	}
+}
+
+// hybridPlan runs PlanHybrid from mssql to postgres on the native fixture
+// with the given catalog on both fake databases.
+func hybridPlan(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB)) (Result, error, *fakeScratchDB) {
+	t.Helper()
+	factory, sourceDB, targetDB, _ := scratchFixture(t, "mssql", "postgres", false)
+	sourceDB.catalog = catalog("mssql", sourceDB.trust.Namespace)
+	targetDB.catalog = catalog("postgres", targetDB.trust.Namespace)
+	if prepare != nil {
+		prepare(targetDB)
+	}
+	result, err := PlanHybrid(t.Context(), Request{RunID: "hybrid_plan", SourceEngine: "mssql", TargetEngine: "postgres",
+		TargetProfile: EngineProfile{Engine: "postgres", Version: fixtureVersion("postgres")},
+		Scope:         Scope{Required: []Operation{Insert}}},
+		Dependencies{
+			Translator: translator,
+			TestAuthor: scratchFixtureModel(func(ModelRequest) (string, error) { return nativeRoutesCases, nil }),
+			Source:     scratchFixtureCatalog{catalog("mssql", "carrier")}, Scratch: factory, Artifacts: &MemoryArtifacts{},
+		})
+	if sourceDB.lock || len(sourceDB.created) != 0 {
+		t.Fatalf("source scratch was not released: %+v", sourceDB.created)
+	}
+	return result, err, targetDB
+}
+
+func hybridRoutesCatalog(engine, namespace string) Catalog {
+	return hybridRoutes(engine, namespace, false)
+}
+
+// The full correction path: a refused fragment, then a fragment the
+// target rejects, then a good one. Each correction names only the failing
+// gap, the other fill carries forward, and the run is capped at incomplete
+// because the gap gates do not exist yet.
+func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
+	const hostile, rejected = "stopno > 0; DROP TABLE x", "abs(stopno) > 99"
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{
+		byKind(hostile, routesDefault),
+		byKind(rejected, ""),
+		byKind(routesCheck, ""),
+	}}
+	result, err, targetDB := hybridPlan(t, hybridRoutesCatalog, translator, func(d *fakeScratchDB) {
+		d.rejectAlter, d.rejectContaining = &pgconn.PgError{Code: "42883"}, rejected
+	})
+	b, r := result.Bundle, result.Bundle.Report
+	if err != nil || r.Selected == nil || *r.Selected != 2 || len(r.Attempts) != 3 || r.DDLCalls != 3 {
+		t.Fatalf("plan: %v, stop %s, %d attempts, %d calls", err, r.Stop, len(r.Attempts), r.DDLCalls)
+	}
+	if r.Outcome != Incomplete || r.Stop != "suite_matched" || !b.Hybrid || b.Renderer == nil || b.Version != BundleVersion {
+		t.Fatalf("outcome %s, stop %s, hybrid %t", r.Outcome, r.Stop, b.Hybrid)
+	}
+	if len(r.Gaps) != 2 || slices.ContainsFunc(r.Gaps, func(g GapReport) bool { return g.Status != gapUnverified || g.Reason != gapGatesUnavailable }) {
+		t.Fatalf("gaps = %+v", r.Gaps)
+	}
+	var check, def string
+	for _, g := range r.Gaps {
+		if g.Kind == gaps.Check {
+			check = g.ID
+		} else {
+			def = g.ID
+		}
+	}
+
+	// Attempt 1: the grammar refused the check; nothing ran.
+	first := r.Attempts[0]
+	if first.Issue != "fragment_refused" || !slices.Equal(first.Refusals, []GapRefusal{{check, fragment.CodeSeparator}}) || first.Script != "" {
+		t.Fatalf("first attempt = %+v", first)
+	}
+	if slices.ContainsFunc(targetDB.ddl, func(sql string) bool { return strings.Contains(sql, hostile) }) {
+		t.Fatal("a refused fragment reached the database")
+	}
+	// Attempt 2: the target rejected the statement holding the check.
+	if second := r.Attempts[1]; second.Stage != StageBuild || second.Fills[check] != rejected || second.Fills[def] != routesDefault {
+		t.Fatalf("second attempt = stage %s, fills %v", second.Stage, second.Fills)
+	}
+	// Attempt 3 carried the default forward and matched the suite.
+	selected := r.Attempts[2]
+	if !maps.Equal(selected.Fills, map[string]string{check: routesCheck, def: routesDefault}) || len(selected.Provenance) != 2 {
+		t.Fatalf("selected fills %v, provenance %v", selected.Fills, selected.Provenance)
+	}
+
+	// The requests: every gap first, then only the failing one, with the
+	// reason; never a schema description or whole-script instructions.
+	reqs := translator.requests
+	if len(reqs[0].Gaps) != 2 || reqs[0].Correction != nil || reqs[0].SourceDescription != "" || !strings.HasPrefix(reqs[0].Instructions, hybridInstructions) {
+		t.Fatalf("first request = %+v", reqs[0])
+	}
+	for _, g := range reqs[0].Gaps {
+		switch g.Kind {
+		case gaps.Default:
+			if g.Column == nil || g.Column.TargetType == "" || g.Column.SourceType == "" || len(g.Columns) != 0 || g.SourceExpression != routesDefault {
+				t.Errorf("default gap request = %+v", g)
+			}
+		case gaps.Check:
+			if g.Column != nil || len(g.Columns) != 3 || !slices.ContainsFunc(g.Columns, func(c FragmentColumn) bool { return c.Name == "stopno" && c.TargetType != "" }) {
+				t.Errorf("check gap request = %+v", g)
+			}
+		}
+	}
+	refusal := reqs[1].Correction
+	if len(reqs[1].Gaps) != 1 || reqs[1].Gaps[0].ID != check || refusal == nil || !slices.Equal(refusal.Gaps, []string{check}) ||
+		refusal.Issue != "fragment_refused" || refusal.PreviousFills[check] != hostile || len(refusal.Refusals) != 1 {
+		t.Fatalf("refusal correction = %+v", refusal)
+	}
+	build := reqs[2].Correction
+	if len(reqs[2].Gaps) != 1 || build == nil || build.Stage != StageBuild || !slices.Equal(build.Gaps, []string{check}) ||
+		build.PreviousFills[check] != rejected || build.PreviousScript != "" {
+		t.Fatalf("build correction = %+v", build)
+	}
+
+	// The evidence names every gap and its status.
+	markdown := string(evidenceMarkdown(b))
+	if !strings.Contains(markdown, "## Gaps") || !strings.Contains(markdown, gapGatesUnavailable) || !strings.Contains(markdown, "2 gap sites") {
+		t.Fatalf("evidence does not report the gaps:\n%s", markdown)
+	}
+
+	// Replay needs no model: it renders the selected attempt again from the
+	// saved catalog and fills, and runs the same bytes.
+	replay := func(b Bundle, digest string) (Result, error) {
+		fresh, sourceDB, targetDB, _ := scratchFixture(t, "mssql", "postgres", false)
+		sourceDB.catalog = hybridRoutesCatalog("mssql", sourceDB.trust.Namespace)
+		targetDB.catalog = hybridRoutesCatalog("postgres", targetDB.trust.Namespace)
+		out, err := Replay(t.Context(), "hybrid_replay", b, digest, ReplayDependencies{Scratch: fresh, Artifacts: &MemoryArtifacts{}})
+		if err != nil && len(targetDB.ddl) != 0 {
+			t.Errorf("refused replay executed target DDL: %v", targetDB.ddl)
+		}
+		return out, err
+	}
+	replayed, err := replay(result.Bundle, result.Digest)
+	if err != nil || replayed.Bundle.Report.Outcome != Incomplete || replayed.Bundle.Report.DDLCalls != 0 || !replayed.Bundle.Hybrid {
+		t.Fatalf("replay: %v, outcome %s", err, replayed.Bundle.Report.Outcome)
+	}
+
+	clone := func(edit func(*Bundle)) (Bundle, string) {
+		raw, _ := json.Marshal(result.Bundle)
+		var b Bundle
+		if err := json.Unmarshal(raw, &b); err != nil {
+			t.Fatal(err)
+		}
+		edit(&b)
+		raw, _ = json.Marshal(b)
+		return b, sha(string(raw))
+	}
+	editFill := func(fill string) func(*Bundle) {
+		return func(b *Bundle) {
+			b.Report.Attempts[*b.Report.Selected].Fills[check] = fill
+			b.Report.Replay.Fills[check] = fill
+		}
+	}
+	tampered := map[string]struct {
+		edit func(*Bundle)
+		code string
+	}{
+		"edited fill":         {editFill("abs(stopno) > 1"), "hybrid_program_changed"},
+		"refused fill":        {editFill(hostile), "hybrid_program_changed"},
+		"gap list dropped":    {func(b *Bundle) { b.Report.Gaps = nil }, "bundle_evidence_invalid"},
+		"gap marked verified": {func(b *Bundle) { b.Report.Gaps[0].Status = "verified" }, "bundle_evidence_invalid"},
+		"hybrid flag dropped": {func(b *Bundle) { b.Hybrid = false }, "bundle_evidence_invalid"},
+		"previous version":    {func(b *Bundle) { b.Version = previousBundleVersion }, "bundle_evidence_invalid"},
+	}
+	for name, tc := range tampered {
+		b, digest := clone(tc.edit)
+		_, err := replay(b, digest)
+		var runErr *RunError
+		if !errors.As(err, &runErr) || runErr.Code != tc.code {
+			t.Errorf("%s: replay error %v, want %s", name, err, tc.code)
+		}
+	}
+}
+
+// A schema with no gaps is SMT's program alone: no translator call, and
+// the suite's verdict is not capped.
+func TestPlanHybridWithoutGapsMakesNoTranslatorCall(t *testing.T) {
+	translator := &scriptedTranslator{t: t}
+	closed := func(engine, namespace string) Catalog { return syntheticRoutes(engine, namespace, false) }
+	result, err, _ := hybridPlan(t, closed, translator, nil)
+	r := result.Bundle.Report
+	if err != nil || r.DDLCalls != 0 || len(translator.requests) != 0 || len(r.Gaps) != 0 || r.Outcome != VerifiedForSuite || !result.Bundle.Hybrid {
+		t.Fatalf("plan: %v, outcome %s, %d calls, %d gaps", err, r.Outcome, r.DDLCalls, len(r.Gaps))
+	}
+	fresh, _, _, _ := scratchFixture(t, "mssql", "postgres", false)
+	if out, err := Replay(t.Context(), "hybrid_closed_replay", result.Bundle, result.Digest, ReplayDependencies{Scratch: fresh, Artifacts: &MemoryArtifacts{}}); err != nil || out.Bundle.Report.Outcome != VerifiedForSuite {
+		t.Fatalf("replay: %v", err)
+	}
+}
+
+func TestPlanHybridStopsOnAnInvalidReply(t *testing.T) {
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{
+		func(r ModelRequest) map[string]string { return map[string]string{r.Gaps[0].ID: routesCheck} }, // one gap missing
+	}}
+	result, err, targetDB := hybridPlan(t, hybridRoutesCatalog, translator, nil)
+	r := result.Bundle.Report
+	if err != nil || r.Stop != "fragment_reply_invalid" || r.Selected != nil || r.Outcome != Blocked || len(targetDB.ddl) != 0 {
+		t.Fatalf("plan: %v, stop %s, outcome %s", err, r.Stop, r.Outcome)
+	}
+}
+
+func TestPlanHybridPreconditions(t *testing.T) {
+	translator := &scriptedTranslator{t: t}
+	test := scratchFixtureModel(func(ModelRequest) (string, error) { return nativeRoutesCases, nil })
+	base := Request{RunID: "hybrid_pre", SourceEngine: "mssql", TargetEngine: "postgres",
+		TargetProfile: EngineProfile{Engine: "postgres", Version: fixtureVersion("postgres")}}
+	cases := map[string]struct {
+		edit    func(*Request, *Dependencies)
+		catalog Catalog
+		code    string
+	}{
+		"draft": {func(r *Request, _ *Dependencies) { r.Draft = true }, hybridRoutesCatalog("mssql", "carrier"), "hybrid_requires_rehearsal"},
+		"target overrides": {func(r *Request, _ *Dependencies) {
+			r.TargetOverrides = []NameBinding{{Kind: "table", Table: "route", Logical: "route", Physical: "elsewhere"}}
+		}, hybridRoutesCatalog("mssql", "carrier"), "hybrid_forbids_target_overrides"},
+		"simulated scratch": {func(_ *Request, d *Dependencies) { d.Scratch = DraftValidator{} }, hybridRoutesCatalog("mssql", "carrier"), "hybrid_program_requires_native_scratch"},
+		"outside the scope": {nil, func() Catalog {
+			c := hybridRoutesCatalog("mssql", "carrier")
+			for i := range c.Tables {
+				for j := range c.Tables[i].Objects {
+					if c.Tables[i].Objects[j].Kind == CheckObject {
+						c.Tables[i].Objects[j].Definition = routesCheck + " -- note"
+					}
+				}
+			}
+			c.Description = describeCatalog(c)
+			return c
+		}(), "catalog_outside_hybrid_scope"},
+	}
+	for name, tc := range cases {
+		factory, _, targetDB, _ := scratchFixture(t, "mssql", "postgres", false)
+		req := base
+		deps := Dependencies{Translator: translator, TestAuthor: test, Source: scratchFixtureCatalog{tc.catalog}, Scratch: factory, Artifacts: &MemoryArtifacts{}}
+		if tc.edit != nil {
+			tc.edit(&req, &deps)
+		}
+		result, err := PlanHybrid(t.Context(), req, deps)
+		var runErr *RunError
+		if !errors.As(err, &runErr) || runErr.Code != tc.code || !result.Bundle.Hybrid || len(targetDB.ddl) != 0 {
+			t.Errorf("%s: err %v, want %s", name, err, tc.code)
+		}
+	}
+	if len(translator.requests) != 0 {
+		t.Fatal("a refused run called the translator")
+	}
+}
+
+// The loop itself, with stub steps: a later attempt that does not improve
+// on the selection never replaces it, and an identical program stops the
+// run.
+func TestHybridStepsKeepTheBestAttempt(t *testing.T) {
+	verdicts := [][]Verdict{{MatchedAcceptance, LostValidWrite}, {LostValidWrite, MatchedAcceptance}}
+	r := &Report{RunID: "loop"}
+	var asked [][]string
+	steps := hybridSteps{
+		generate: func(requested []string, _ *Correction) (map[string]string, error) {
+			asked = append(asked, slices.Clone(requested))
+			return map[string]string{"g": "fill" + string(rune('0'+len(asked)%2))}, nil
+		},
+		compose: func(fills map[string]string) (deterministicProgram, []GapRefusal, error) {
+			return deterministicProgram{statements: []programStatement{{sql: fills["g"]}}, hybrid: true, fills: fills}, nil, nil
+		},
+		evaluate: func(p deterministicProgram) (Attempt, error) {
+			a := Attempt{Script: p.script(), ScriptSHA: sha(p.script()), Stage: StageBehavior, Build: Build{Fidelity: FidelityPass}, Fills: p.fills}
+			for i, v := range verdicts[(len(r.Attempts))%2] {
+				a.Cases = append(a.Cases, CaseResult{ID: string(rune('a' + i)), Verdict: v})
+			}
+			return a, nil
+		},
+		decide: func(a Attempt) (bool, *Correction) {
+			selectAttempt(r, a)
+			return false, &Correction{Gaps: []string{"g"}}
+		},
+	}
+	if err := steps.run(t.Context(), 5, []string{"g"}, r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Selected == nil || *r.Selected != 0 || r.Stop != "repeated_script" || len(r.Attempts) != 3 {
+		t.Fatalf("selected %v, stop %s, %d attempts", r.Selected, r.Stop, len(r.Attempts))
+	}
+}
+
+func TestParseFragmentReply(t *testing.T) {
+	requested := []string{"a", "b"}
+	good := `{"fragments":[{"id":"a","sql":"1"},{"id":"b","sql":"x > 0"}]}`
+	if fills, err := parseFragmentReply(good, requested); err != nil || fills["b"] != "x > 0" {
+		t.Fatalf("good reply: %v", err)
+	}
+	for name, reply := range map[string]string{
+		"missing gap":   `{"fragments":[{"id":"a","sql":"1"}]}`,
+		"unknown gap":   `{"fragments":[{"id":"a","sql":"1"},{"id":"c","sql":"1"}]}`,
+		"repeated gap":  `{"fragments":[{"id":"a","sql":"1"},{"id":"a","sql":"2"}]}`,
+		"empty sql":     `{"fragments":[{"id":"a","sql":""},{"id":"b","sql":"1"}]}`,
+		"extra field":   `{"fragments":[{"id":"a","sql":"1","note":"x"},{"id":"b","sql":"1"}]}`,
+		"trailing text": good + ` {}`,
+		"fenced":        "```json\n" + good + "\n```",
+		"too long":      `{"fragments":[{"id":"a","sql":"` + strings.Repeat("1", fragment.MaxBytes+1) + `"},{"id":"b","sql":"1"}]}`,
+	} {
+		if _, err := parseFragmentReply(reply, requested); !errors.Is(err, errFragmentReply) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+// The wire format: a hybrid request carries only its gaps, under a strict
+// schema whose ids are exactly the requested gap IDs, on both transports.
+func TestHybridPayload(t *testing.T) {
+	req := ModelRequest{Role: Translator, MaxOutputTokens: 1024, TargetEngine: "postgres", SourceDescription: "must not be sent",
+		TargetNames: []NameBinding{{Kind: "table", Table: "t", Logical: "t", Physical: "hidden_name"}},
+		Gaps:        []FragmentGap{{ID: "check:t:ck", Kind: gaps.Check, Table: "t", Site: "ck", SourceExpression: "abs(x) > 0"}},
+		Correction:  &Correction{Gaps: []string{"check:t:ck"}, Refusals: []GapRefusal{{"check:t:ck", fragment.CodeSeparator}}}}
+	for _, kind := range []HTTPModelKind{OpenAIResponses, LMStudioChat} {
+		m := HTTPModel{options: HTTPModelOptions{Kind: kind}}
+		raw, err := m.payload(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		// The encoder escapes ">", which a model decodes as usual.
+		if strings.Contains(text, "must not be sent") || strings.Contains(text, "hidden_name") || !strings.Contains(text, `abs(x) \\u003e 0`) ||
+			!strings.Contains(text, string(fragment.CodeSeparator)) {
+			t.Fatalf("%s: hybrid payload content is wrong", kind)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		var format map[string]any
+		if kind == OpenAIResponses {
+			format = body["text"].(map[string]any)["format"].(map[string]any)
+		} else {
+			format = body["response_format"].(map[string]any)["json_schema"].(map[string]any)
+		}
+		schema := format["schema"].(map[string]any)
+		items := schema["properties"].(map[string]any)["fragments"].(map[string]any)["items"].(map[string]any)
+		ids := items["properties"].(map[string]any)["id"].(map[string]any)["enum"].([]any)
+		if format["name"] != "smt_fragments" || format["strict"] != true || len(ids) != 1 || ids[0] != "check:t:ck" {
+			t.Fatalf("%s: schema = %v", kind, format)
+		}
+	}
+}

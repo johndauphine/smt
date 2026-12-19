@@ -4,11 +4,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 )
 
 // The provider gets typed schema facts, not raw definitions, query text,
 // connection details, arbitrary catalog settings, comments or source rows.
-func modelDescription(c Catalog) (string, error) {
+func modelDescription(c Catalog) (string, error) { return describeForModel(c, nil) }
+
+// hybridDescription describes a hybrid run's catalog. The expressions at
+// admitted gap sites passed the fragment grammar in the source dialect,
+// so they are disclosed as written; every other expression is normalized
+// or refused as in modelDescription.
+func hybridDescription(c Catalog) (string, error) {
+	admitted, err := hybridAdmission(c)
+	if err != nil {
+		return "", err
+	}
+	return describeForModel(c, admitted)
+}
+
+func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 	if c.Version == 0 {
 		return c.Description, nil
 	} // explicit scripted library input
@@ -25,7 +41,9 @@ func modelDescription(c Catalog) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if col.HasDefault {
+			if col.HasDefault && admitted[hybridSite{gaps.Default, table.Name, col.Name}] {
+				col.Default = strings.TrimSpace(col.Default)
+			} else if col.HasDefault {
 				col.Default, err = normalizeDefault(c.Engine, col.Default)
 				if err != nil {
 					return "", err
@@ -36,7 +54,9 @@ func modelDescription(c Catalog) (string, error) {
 		for j := range table.Objects {
 			o := &table.Objects[j]
 			o.RefSchema, o.Predicate = "", ""
-			if o.Kind == CheckObject {
+			if o.Kind == CheckObject && admitted[hybridSite{gaps.Check, table.Name, o.Name}] {
+				o.Definition = strings.TrimSpace(o.Definition)
+			} else if o.Kind == CheckObject {
 				terms, err := parseCatalogCheck(c.Engine, *table, o.Definition)
 				if err != nil {
 					return "", err

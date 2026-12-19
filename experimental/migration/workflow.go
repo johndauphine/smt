@@ -11,7 +11,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 	"github.com/johndauphine/smt/internal/driver"
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
@@ -72,6 +74,23 @@ func plan(ctx context.Context, req Request, deps Dependencies, candidate *truste
 			return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_verification_candidate"})
 		}
 		b.Report.CandidateAuthor = candidate.author
+	}
+	if req.hybrid {
+		// Hybrid programs skip Validate, so only a native factory, which
+		// renders and checks the program itself, may run them. The target
+		// names are the renderer's own, and the source copy is rendered
+		// from a live catalog.
+		b.Hybrid = true
+		switch {
+		case req.Draft:
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_requires_rehearsal"})
+		case req.SourceDDL != "":
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_source_ddl_unavailable"})
+		case len(req.TargetOverrides) != 0:
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_forbids_target_overrides"})
+		case !runsPrograms(deps.Scratch):
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_program_requires_native_scratch"})
+		}
 	}
 	switch req.DDLPolicy {
 	case "", PlainDDL:
@@ -176,13 +195,30 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			}
 		}
 	}
+	if b.Hybrid {
+		admitted, err := hybridAdmission(catalog)
+		if err != nil || catalog.Version != CatalogVersion {
+			logging.Info("hybrid run %s: catalog is outside the hybrid scope", r.RunID)
+			logging.Debug("hybrid admission: %v", err)
+			return &RunError{StagePreflight, "catalog_outside_hybrid_scope"}
+		}
+		// An admitted default's numeric-scope finding is its gap, reported
+		// in r.Gaps instead.
+		r.CatalogGaps = slices.DeleteFunc(r.CatalogGaps, func(g CatalogGap) bool {
+			return g.Reason == "default_expression_outside_numeric_scope" && admitted[hybridSite{gaps.Default, g.Table, g.Object}]
+		})
+	}
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
 	if !typedPairAllowed(catalog, r.TargetEngine) {
 		return &RunError{StagePreflight, "typed_catalog_target_adapter_unavailable"}
 	}
-	if _, err := modelDescription(catalog); err != nil {
+	describe := modelDescription
+	if b.Hybrid {
+		describe = hybridDescription
+	}
+	if _, err := describe(catalog); err != nil {
 		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
 	}
 	b.Catalog = cloneCatalog(catalog)
@@ -215,6 +251,20 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		req.TargetOverrides = program.names
 		record := currentRendererRecord(program.source, program.target)
 		b.Renderer = &record
+	}
+	// A hybrid run renders its skeleton before the suite is frozen, for the
+	// same reason: the target names are the names the renderer emits.
+	var skeleton deterministicProgram
+	if b.Hybrid {
+		skeleton, err = renderHybridProgram(b.Catalog, targetProfile, nil)
+		if err != nil {
+			return &RunError{StagePreflight, "hybrid_render_failed"}
+		}
+		req.TargetOverrides = skeleton.names
+		record := currentRendererRecord(skeleton.source, skeleton.target)
+		b.Renderer = &record
+		r.Gaps = gapReports(skeleton)
+		logging.Info("hybrid run %s: %d gaps left to fragments", r.RunID, len(r.Gaps))
 	}
 	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
 	if err != nil {
@@ -255,7 +305,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if req.Draft {
 		return planDraft(ctx, b, deps)
 	}
-	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests)
+	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
 	if err != nil {
 		return err
 	}
@@ -299,6 +349,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	run := func() error { return steps.run(ctx, req.MaxAttempts, r) }
 	if candidate != nil {
 		run = func() error { return verifyCandidate(ctx, r, candidate.script, steps.evaluate) }
+	}
+	if b.Hybrid {
+		run = func() error { return runHybrid(ctx, b, deps, req, skeleton) }
 	}
 	if err := run(); err != nil {
 		return err
@@ -350,7 +403,7 @@ func selectAttempt(r *Report, attempt Attempt) bool {
 		r.Selected = &i
 		r.Counts = attempt.Counts
 	}
-	return attemptOutcome(*r) == VerifiedForSuite
+	return suiteOutcome(*r) == VerifiedForSuite
 }
 
 // Both Plan and the full CRM qualification use this loop. Only the evaluator
@@ -446,7 +499,11 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 }
 
 func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
-	description, _ := modelDescription(b.Catalog)
+	describe := modelDescription
+	if b.Hybrid {
+		describe = hybridDescription
+	}
+	description, _ := describe(b.Catalog)
 	r := ModelRequest{ProtocolVersion: modelProtocolVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
@@ -632,7 +689,19 @@ func improves(best, next Attempt) bool {
 	return moreMatches || fewerLost
 }
 
+// attemptOutcome is the run's outcome: the suite's verdict, capped at
+// incomplete while any hybrid gap is unverified (until phase 4's gap gates
+// exist, every gap is).
 func attemptOutcome(r Report) Outcome {
+	outcome := suiteOutcome(r)
+	if outcome == VerifiedForSuite && slices.ContainsFunc(r.Gaps, func(g GapReport) bool { return g.Status != "verified" }) {
+		return Incomplete
+	}
+	return outcome
+}
+
+// suiteOutcome is the outcome the suite alone supports.
+func suiteOutcome(r Report) Outcome {
 	if r.Selected == nil {
 		if slices.ContainsFunc(r.Attempts, func(a Attempt) bool { return a.Stage == StageStructure }) {
 			return Differences
@@ -662,7 +731,7 @@ func attemptOutcome(r Report) Outcome {
 
 func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) error {
 	r := &b.Report
-	reference, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Tests)
+	reference, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
 	b.ReplaySource, b.ReplayBuild = reference, build
 	if err != nil {
 		return err
@@ -671,7 +740,7 @@ func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) e
 		return &RunError{StageReplay, "source_observations_changed"}
 	}
 	selected := r.Attempts[*r.Selected]
-	program, err := candidateProgram(b, selected.Script)
+	program, err := candidateProgram(b, selected)
 	if err != nil {
 		return err
 	}
@@ -691,7 +760,7 @@ func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, re
 	if len(b.Holdouts) == 0 {
 		return nil
 	}
-	source, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Holdouts)
+	source, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Holdouts, b.Hybrid)
 	if err != nil {
 		return err
 	}
@@ -699,7 +768,7 @@ func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, re
 		return &RunError{StageReplay, "holdout_source_observations_changed"}
 	}
 	selected := b.Report.Attempts[*b.Report.Selected]
-	program, err := candidateProgram(b, selected.Script)
+	program, err := candidateProgram(b, selected)
 	if err != nil {
 		return err
 	}
@@ -797,9 +866,12 @@ func validReplayBundle(b Bundle) bool {
 	}
 	// A renderer record exists exactly for deterministic candidates, only
 	// in current bundles, and only with the constant render options.
-	if (r.CandidateAuthor == DeterministicAuthor) != (b.Renderer != nil) ||
-		b.Renderer != nil && (b.Version != BundleVersion ||
+	if (r.CandidateAuthor == DeterministicAuthor || b.Hybrid) != (b.Renderer != nil) ||
+		b.Renderer != nil && (b.Version < previousBundleVersion ||
 			*b.Renderer != currentRendererRecord(driver.Canonicalize(r.SourceEngine), driver.Canonicalize(r.TargetEngine))) {
+		return false
+	}
+	if !validHybridEvidence(b) {
 		return false
 	}
 	selected := r.Attempts[*r.Selected]

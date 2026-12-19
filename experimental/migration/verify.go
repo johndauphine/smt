@@ -151,7 +151,23 @@ func renderVerifyProgram(c Catalog, target EngineProfile) (*deterministicProgram
 // selected script must equal, or nil when the candidate was authored
 // outside SMT. It re-renders from the bundle's own catalog and target
 // profile, so a saved script is never trusted on its label alone.
-func candidateProgram(b *Bundle, script string) (*deterministicProgram, error) {
+func candidateProgram(b *Bundle, selected Attempt) (*deterministicProgram, error) {
+	script := selected.Script
+	if b.Hybrid {
+		// A hybrid attempt is rendered again with its own fills, which
+		// re-checks every fill, and must hold the same bytes and spans.
+		fills := selected.Fills
+		if fills == nil {
+			fills = map[string]string{} // a program with no gaps
+		}
+		program, err := renderHybridProgram(b.Catalog, b.TargetNames.Profile, fills)
+		if err != nil || program.script() != script || !slices.Equal(program.names, b.TargetNames.Names) ||
+			!slices.Equal(program.provenance, selected.Provenance) {
+			logging.Debug("hybrid program no longer matches the saved attempt (render error: %v)", err != nil)
+			return nil, &RunError{StageReplay, "hybrid_program_changed"}
+		}
+		return &program, nil
+	}
 	if b.Report.CandidateAuthor != DeterministicAuthor {
 		return nil, nil
 	}

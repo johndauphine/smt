@@ -11,10 +11,13 @@ import (
 )
 
 const (
-	// BundleVersion 4 adds Bundle.Renderer for deterministic candidates.
-	// Version 3 bundles have the same shape without it.
-	BundleVersion         = 4
-	previousBundleVersion = 3
+	// BundleVersion 5 adds hybrid evidence: Bundle.Hybrid, Report.Gaps,
+	// and each attempt's fills, provenance and refusals. Version 4 added
+	// Bundle.Renderer for deterministic candidates. Versions 3 and 4 have
+	// the same shape without the fields added after them.
+	BundleVersion         = 5
+	previousBundleVersion = 4
+	olderBundleVersion    = 3
 	legacyBundleVersion   = 2
 	modelProtocolVersion  = 3
 )
@@ -55,6 +58,10 @@ type Request struct {
 	MaxAttempts     int // zero defaults to 3, including the first response
 	MaxTestRepairs  int // additional format or catalog repairs before freeze, default zero
 	MaxOutputTokens int // zero defaults to 8192 per response
+
+	// hybrid is set by PlanHybrid: SMT renders the program and the
+	// translator writes only the fragments at its gap sites.
+	hybrid bool
 }
 
 type Catalog struct {
@@ -101,6 +108,9 @@ type ModelRequest struct {
 	RequiredActions   []Operation
 	Correction        *Correction
 	TestFeedback      *TestFeedback
+	// Gaps is set only for a hybrid translator request: the gaps whose
+	// fragments the reply must hold, one each and no others.
+	Gaps []FragmentGap
 }
 
 // TestFeedback contains only static format and catalog findings. No scratch
@@ -115,7 +125,13 @@ type TestFeedback struct {
 }
 
 type Correction struct {
+	// PreviousScript is empty in a hybrid correction, which names gaps
+	// instead: Gaps lists the gaps to replace, PreviousFills their last
+	// fragments, and Refusals the grammar's code for each refused one.
 	PreviousScript string
+	Gaps           []string          `json:",omitempty"`
+	PreviousFills  map[string]string `json:",omitempty"`
+	Refusals       []GapRefusal      `json:",omitempty"`
 	Issue          string
 	Detail         string `json:",omitempty"`
 	Action         *Action
@@ -381,6 +397,11 @@ type Attempt struct {
 	Issue     string
 	Build     Build
 	Cases     []CaseResult
+	// Hybrid attempts record every fill by gap ID, where each fill landed
+	// in the script, and the gaps whose fills the grammar refused.
+	Fills      map[string]string `json:",omitempty"`
+	Provenance []FillProvenance  `json:",omitempty"`
+	Refusals   []GapRefusal      `json:",omitempty"`
 }
 
 type Report struct {
@@ -412,6 +433,10 @@ type Report struct {
 	// run, such as "deterministic". It is empty for Plan, where the
 	// translator writes every candidate.
 	CandidateAuthor string `json:",omitempty"`
+	// Gaps lists every gap of a hybrid run with its verification status.
+	// Until the gap gates exist each one is unverified, and a run with
+	// gaps reaches incomplete at best.
+	Gaps []GapReport `json:",omitempty"`
 }
 
 type Bundle struct {
@@ -436,6 +461,9 @@ type Bundle struct {
 	// DeterministicAuthor). Replay re-renders from Catalog with exactly
 	// these options and requires the saved script byte for byte.
 	Renderer *RendererRecord `json:",omitempty"`
+	// Hybrid marks a PlanHybrid run. Replay re-renders the selected
+	// attempt from Catalog and its fills, re-checking every fill.
+	Hybrid bool `json:",omitempty"`
 }
 
 type Result struct {

@@ -60,10 +60,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the fills. Provenance marks each model-authored byte. Native scratch
   renders a hybrid program again and re-checks its fills before running
   it, and the reference source copy places the source expressions
-  verbatim. No workflow calls this yet.
+  verbatim.
+- **Experimental `PlanHybrid`** in `experimental/migration`, completing
+  phase 3. SMT renders the program, and the translator writes only the
+  fragments at its gaps. It replies with strict JSON, one fragment per
+  requested gap. A correction names only the gaps to replace, with a
+  refusal code, the rejected statement or the failing step, and every
+  other fragment carries forward. Every gap is reported as unverified
+  until phase 4's gap gates exist, so a hybrid run records `incomplete`
+  at best. Replay needs no model: it renders the selected attempt again
+  from its saved fills. The CLI does not offer hybrid generation yet.
 
 ### Changed
 
+- Evidence bundles move to version 5, which adds the hybrid fields.
+  Version 4 bundles, including deterministic candidates, still replay.
 - The renderer's `unsupported source type` error keeps its text but now
   unwraps to `canonical.ErrUnknownType`, so callers can classify it with
   `errors.Is`.

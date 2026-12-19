@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -250,9 +251,31 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 		Correction *Correction   `json:"correction,omitempty"`
 		Repair     *TestFeedback `json:"proposal_feedback,omitempty"`
 	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction, r.TestFeedback}
-	content, err := json.Marshal(input)
+	hybrid := r.Role == Translator && r.Gaps != nil
+	var content []byte
+	var err error
+	if hybrid {
+		// A hybrid translator sees only the gaps it fills: no schema
+		// description, no name map and no whole-script instructions.
+		content, err = json.Marshal(struct {
+			Target     string        `json:"target_engine"`
+			Profile    EngineProfile `json:"target_profile,omitzero"`
+			Gaps       []FragmentGap `json:"gaps"`
+			Correction *Correction   `json:"correction,omitempty"`
+		}{r.TargetEngine, r.TargetProfile, r.Gaps, r.Correction})
+	} else {
+		content, err = json.Marshal(input)
+	}
 	if err != nil || len(content) > maxModelEnvelope {
 		return nil, &ProviderError{Kind: ProviderPolicy}
+	}
+	// strict is the provider-enforced reply schema, where the role has one.
+	var strict map[string]any
+	switch {
+	case r.Role == TestAuthor:
+		strict = map[string]any{"name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}
+	case hybrid:
+		strict = map[string]any{"name": "smt_fragments", "strict": true, "schema": fragmentSchema(r.Gaps)}
 	}
 	instructions := r.Instructions
 	if r.Role == TestAuthor {
@@ -270,15 +293,17 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 			}
 			body["reasoning"] = map[string]string{"effort": effort}
 		}
-		if r.Role == TestAuthor {
-			body["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}}
+		if strict != nil {
+			format := map[string]any{"type": "json_schema"}
+			maps.Copy(format, strict)
+			body["text"] = map[string]any{"format": format}
 		}
 		return json.Marshal(body)
 	}
 	body := map[string]any{"model": m.options.Route.Model, "stream": false, "max_tokens": r.MaxOutputTokens,
 		"messages": []map[string]string{{"role": "system", "content": instructions}, {"role": "user", "content": string(content)}}}
-	if r.Role == TestAuthor {
-		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}}
+	if strict != nil {
+		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": strict}
 	}
 	if m.options.Reasoning == "off" {
 		body["reasoning_effort"] = "none"
@@ -427,4 +452,31 @@ func checkedModelText(r ModelResponse, text string, limit int) (ModelResponse, e
 	}
 	r.Content = text
 	return r, nil
+}
+
+// fragmentSchema is the strict reply schema for a hybrid request: an
+// object holding exactly one fragment for each requested gap, with the
+// gap IDs as the only allowed ids.
+func fragmentSchema(requested []FragmentGap) map[string]any {
+	ids := make([]string, 0, len(requested))
+	for _, g := range requested {
+		ids = append(ids, g.ID)
+	}
+	fragment := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":  map[string]any{"type": "string", "enum": ids},
+			"sql": map[string]any{"type": "string"},
+		},
+		"required":             []string{"id", "sql"},
+		"additionalProperties": false,
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"fragments": map[string]any{"type": "array", "items": fragment, "minItems": len(ids), "maxItems": len(ids)},
+		},
+		"required":             []string{"fragments"},
+		"additionalProperties": false,
+	}
 }

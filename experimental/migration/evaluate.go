@@ -10,8 +10,10 @@ import (
 	"time"
 )
 
-func collectReference(ctx context.Context, factory ScratchFactory, catalog Catalog, names NameMap, tests []FrozenCase) ([]ReferenceResult, Build, error) {
-	req := ScratchRequest{Side: SourceSide, Engine: catalog.Engine, SourceCatalog: catalog, Names: names}
+// collectReference observes each test twice on the source copy. A hybrid
+// run's copy places the admitted source expressions verbatim.
+func collectReference(ctx context.Context, factory ScratchFactory, catalog Catalog, names NameMap, tests []FrozenCase, hybrid bool) ([]ReferenceResult, Build, error) {
+	req := ScratchRequest{Side: SourceSide, Engine: catalog.Engine, SourceCatalog: catalog, Names: names, hybrid: hybrid}
 	results := make([]ReferenceResult, 0, len(tests))
 	var expectedBuild Build
 	for _, test := range tests {
@@ -54,6 +56,11 @@ func referenceIssue(c Case, first, second []StepObservation, firstIssue, secondI
 // the program so the native factory can render and compare it again.
 func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string, program *deterministicProgram) (Attempt, error) {
 	a := Attempt{Script: script, ScriptSHA: sha(script), Stage: StagePolicy}
+	hybrid := program != nil && program.hybrid
+	if hybrid {
+		// The attempt records every fill and where it landed.
+		a.Fills, a.Provenance = maps.Clone(program.fills), slices.Clone(program.provenance)
+	}
 	if len(script) > maxScriptBytes || strings.TrimSpace(script) == "" {
 		a.Issue = "empty_or_oversized_script"
 		return a, nil
@@ -81,7 +88,7 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 			return a, nil
 		}
 	}
-	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names, program: program}
+	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names, program: program, hybrid: hybrid}
 	for i, test := range tests {
 		entry := CaseResult{ID: test.Case.ID, Digest: test.Digest, Control: test.Control}
 		observations, issue, err := observeCase(ctx, factory, req, test, &a.Build)

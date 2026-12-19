@@ -826,6 +826,86 @@ The hermetic tests cover:
   the lease;
 - the hybrid source copy.
 
+#### Design: hybrid workflow as built
+
+The third milestone adds `PlanHybrid` to `experimental/migration`
+(`hybrid_workflow.go`). It is `Plan` with one change: SMT renders the
+program, and the translator writes only the fragments at its gaps.
+
+- **Preconditions.** A hybrid run needs native scratch, because only the
+  native factory renders and checks a program again before running it.
+  It refuses a draft, source DDL input and caller target overrides, since
+  the target names are the renderer's own. The catalog must pass
+  `hybridAdmission`, or the run stops with `catalog_outside_hybrid_scope`.
+- **Disclosure.** The test author's catalog description keeps the
+  expressions at admitted sites as written. They passed the fragment
+  grammar, so they are one line, with no comments or separators. Every
+  other expression is normalized or refused as before.
+- **Request.** The translator receives only the gaps it fills. It gets no
+  schema description, no name map and no whole-script instructions. Each
+  gap carries:
+  - its ID and kind;
+  - the physical target table and column or constraint;
+  - the source expression and both engines;
+  - for a default, its own column with source and target types;
+  - for a check, every column it may use, with both types.
+
+  The reply schema is strict on both transports. It allows exactly the
+  requested gap IDs, one fragment each.
+- **Reply.** A reply that is not exactly one fragment per requested gap
+  stops the run with `fragment_reply_invalid`. SMT doesn't guess which
+  fragment was meant.
+- **Corrections.** Each names the gaps to replace, and every other fill
+  carries forward:
+  - **Refused fragments.** All of them are refused in one pass. The
+    attempt records the refusals, and the correction gives each refused
+    gap its code and its last fragment. Nothing runs.
+  - **Build rejection.** The correction names the gaps whose fills sit in
+    the rejected statement, which native scratch reports by position.
+  - **Behaviour difference.** The correction names the gaps on the
+    failing step's table, with the step's input and both observations.
+  - **No gap to name.** If a difference involves no gap, the run stops
+    with `no_correctable_evidence`. This covers a structural difference,
+    since read-back ignores the expressions at gap sites.
+- **Unchanged from Plan.** Every translator call counts against the
+  attempt budget. Repeated programs stop the run, and selection never
+  accepts a regression. A schema with no gaps runs SMT's program without
+  a translator call.
+- **Evidence.** Bundles move to version 5:
+  - `Bundle.Hybrid` marks the run, and the renderer record is kept as for
+    deterministic candidates;
+  - each attempt records its fills, provenance and refusals;
+  - `Report.Gaps` lists every gap as `unverified` with
+    `gap_gates_not_implemented`;
+  - the Markdown evidence gains a gap section.
+
+  Version 4 bundles still replay, and version 3 bundles still decode.
+- **Outcome cap.** The suite's own verdict selects attempts. The run's
+  outcome is capped at `incomplete` while any gap is unverified, so a
+  matched hybrid run stops with `suite_matched` and records `incomplete`.
+- **Replay.** It needs no model. It renders the selected attempt again
+  from the saved catalog and fills, which re-checks every fill, and
+  requires the same bytes, names and provenance. The scratch factory then
+  renders and checks the program once more. A bundle whose gap list
+  differs from its catalog's skeleton is refused.
+- **CLI.** `smt create --generation hybrid` still refuses. Wiring it to
+  `PlanHybrid` waits for the owner's call.
+
+The hermetic tests run the workflow end to end with a scripted
+translator against the fake native database. They cover:
+- a refused fragment, a rejected fragment and a good one, in one run;
+- a schema with no gaps;
+- an invalid reply;
+- each precondition;
+- model-free replay and tampered bundles;
+- the strict wire schema on both transports.
+
+Stub steps pin no-regression selection and repeated-program detection.
+
+**Phase 3 is done** by its own criterion. The hermetic suite passes, and
+no fragment reaches `ExecContext` without passing its grammar at the
+execution boundary.
+
 ### Phase 4: Gap-focused tests and gates
 
 - Give the test author the gap list and require gap coverage.

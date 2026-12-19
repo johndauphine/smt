@@ -125,6 +125,19 @@ func evidenceMarkdown(b Bundle) []byte {
 		if r.CandidateAuthor != "" {
 			writeMarkdownLiteral(&out, fmt.Sprintf("Candidate written by %s; no translator calls.", r.CandidateAuthor))
 		}
+		// A hybrid run says which sites hold model-written fragments and
+		// that no gap is verified yet, so incomplete cannot be misread.
+		if b.Hybrid {
+			writeMarkdownLiteral(&out, fmt.Sprintf("Hybrid program: SMT wrote every statement; the translator wrote fragments at %d gap sites.", len(r.Gaps)))
+		}
+	}
+	if len(r.Gaps) != 0 {
+		out.WriteString("## Gaps\n\n")
+		var lines []string
+		for _, g := range r.Gaps {
+			lines = append(lines, fmt.Sprintf("%s %s on %q.%q (target %q.%q): %s, %s.", g.ID, g.Kind, g.Table, g.Site, g.TargetTable, g.TargetSite, g.Status, g.Reason))
+		}
+		writeMarkdownLiteral(&out, strings.Join(lines, "\n"))
 	}
 	fmt.Fprintf(&out, "%d matched, %d different, %d unverified, and %d excluded out of %d proposed cases.\n\n",
 		r.Counts.Matched, r.Counts.Different, r.Counts.Unverified, r.Counts.Excluded, r.Counts.Proposed)

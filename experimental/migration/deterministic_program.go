@@ -88,6 +88,9 @@ type deterministicProgram struct {
 	gaps             []ProgramGap
 	fills            map[string]string
 	provenance       []FillProvenance
+	// columnTypes maps source table and column names to the rendered
+	// target type, for the fragment request. Hybrid renders only.
+	columnTypes map[string]map[string]string
 }
 
 // programMode selects how renderProgram treats expressions outside the
@@ -168,8 +171,20 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		return deterministicProgram{}, err
 	}
 	renderer = renderer.WithSource(source).WithStrictExpressions()
+	var columnTypes map[string]map[string]string
 	if mode.sites != nil {
 		renderer = renderer.WithGaps(mode.sites)
+		// A hybrid program tells the model each column's target type.
+		columnTypes = make(map[string]map[string]string, len(tables))
+		for i, t := range tables {
+			types := make(map[string]string, len(t.Columns))
+			for _, col := range t.Columns {
+				if types[col.Name], err = renderer.ColumnType(col); err != nil {
+					return deterministicProgram{}, fmt.Errorf("table %q column %q: %w", c.Tables[i].Name, col.Name, err)
+				}
+			}
+			columnTypes[c.Tables[i].Name] = types
+		}
 	}
 
 	names, err := programNames(c, target, renderer, tables)
@@ -181,7 +196,7 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		return deterministicProgram{}, err
 	}
 
-	p := deterministicProgram{source: source, target: targetEngine, names: names.Names, order: order}
+	p := deterministicProgram{source: source, target: targetEngine, names: names.Names, order: order, columnTypes: columnTypes}
 	add := func(s programStatement) error {
 		if len(p.statements) >= maxProgramStatements {
 			return fmt.Errorf("program exceeds the limit of %d statements", maxProgramStatements)

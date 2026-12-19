@@ -43,6 +43,9 @@ type fakeScratchDB struct {
 	// identity, as if the refused statement had not been atomic.
 	rejectAlter     error
 	replaceOnReject bool
+	// rejectContaining, when set, limits rejectAlter to ALTER TABLE
+	// statements holding this text, such as one hybrid fill.
+	rejectContaining string
 	// rejectFirstCreate refuses the first CREATE TABLE of a lease with this
 	// error; lockLostOnReject makes the lease lock read as released after
 	// any such refusal, as when the error ended the session.
@@ -159,7 +162,8 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 			}
 		case strings.HasPrefix(query, "ALTER TABLE ") || strings.HasPrefix(query, "CREATE INDEX ") || strings.HasPrefix(query, "CREATE UNIQUE INDEX "):
 			// Deterministic programs add side objects after their tables.
-			if d.rejectAlter != nil && strings.HasPrefix(query, "ALTER TABLE ") {
+			if d.rejectAlter != nil && strings.HasPrefix(query, "ALTER TABLE ") &&
+				(d.rejectContaining == "" || strings.Contains(query, d.rejectContaining)) {
 				if d.replaceOnReject {
 					for name := range d.created {
 						d.created[name] = "888"
