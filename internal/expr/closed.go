@@ -2,12 +2,16 @@ package expr
 
 // Closed reports whether n is entirely inside the IR grammar: it contains no
 // Raw node and no call to an unrecognised function (UnknownFn), at any depth.
+// A nil node is closed: it means "no expression".
 //
-// A closed tree renders through Render alone on every target, so callers that
-// must never reach a renderer's legacy string-rewrite fallback (such as the
-// experimental deterministic verification path) refuse any expression that
-// is not closed before rendering. A nil node is closed: it means "no
-// expression".
+// Closed is necessary but not sufficient for rendering: Render still refuses
+// some closed trees for some targets with ErrUnsupported (for example a LIKE
+// whose pattern is not a literal, a regular expression on SQL Server, AT TIME
+// ZONE off PostgreSQL, or a one-argument CONCAT). Callers that must never
+// reach a renderer's legacy string-rewrite fallback, such as the
+// experimental deterministic verification path, refuse any tree that is not
+// closed and also render in strict mode (ddl.Renderer.WithStrictExpressions),
+// which turns those refusals into errors.
 func Closed(n Node) bool {
 	switch v := n.(type) {
 	case nil:

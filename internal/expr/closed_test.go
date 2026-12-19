@@ -16,7 +16,8 @@ func TestClosed(t *testing.T) {
 		{"null test", "note IS NOT NULL", "postgres", true},
 		{"known function", "lower(code) = 'x'", "postgres", true},
 		{"statement injection", "a > 0); DROP TABLE victim; --", "postgres", false},
-		{"unknown function", "my_schema.check_fn(a) = 1", "mssql", false},
+		{"unknown function", "check_fn(a) = 1", "mssql", false},
+		{"schema-qualified function", "my_schema.check_fn(a) = 1", "mssql", false},
 		{"unparsed text", "a @@@ b", "postgres", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

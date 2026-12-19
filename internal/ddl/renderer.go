@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -104,6 +105,7 @@ type Renderer struct {
 	schema            string
 	unknownTypePolicy string
 	source            string // canonical source dialect; empty = unknown (cross-dialect mappings only)
+	strict            bool   // see WithStrictExpressions
 }
 
 func NewRenderer(target, schema, unknownTypePolicy string) (Renderer, error) {
@@ -134,6 +136,41 @@ func (r Renderer) WithSource(source string) Renderer {
 	return r
 }
 
+// WithStrictExpressions returns a copy that refuses, instead of passing to
+// the legacy string-rewrite pipeline, any DEFAULT or CHECK expression the
+// expression IR cannot render. It also refuses computed columns, filtered
+// indexes, expression index keys and the AI fix-suggestion override fields,
+// which have no IR path. Accepted input renders byte-identically to the
+// default renderer, so RendererVersion is unaffected. The experimental
+// deterministic verification path uses it so that catalog text never
+// reaches DDL without being parsed into a closed expression tree.
+func (r Renderer) WithStrictExpressions() Renderer {
+	r.strict = true
+	return r
+}
+
+// pgOptions carries this renderer's settings to the PostgreSQL renderer's
+// strict entry points.
+func (r Renderer) pgOptions() pgddl.Options {
+	return pgddl.Options{UnknownTypePolicy: r.unknownTypePolicy, SourceDialect: r.source, StrictExpressions: r.strict}
+}
+
+// errStrict reports an expression form that strict mode refuses. It wraps
+// exprir.ErrUnsupported so callers can classify it.
+func errStrict(what string) error {
+	return fmt.Errorf("strict expression mode refuses %s: %w", what, exprir.ErrUnsupported)
+}
+
+// PrimaryKeyName is the name CreateTableDDL gives a table's inline primary
+// key on this target. Callers that need the emitted name use this instead
+// of recomputing it.
+func (r Renderer) PrimaryKeyName(t *driver.Table) string {
+	if r.target == "postgres" {
+		return pgddl.PrimaryKeyName(t.Name)
+	}
+	return r.normalize("pk_" + t.Name)
+}
+
 func (r Renderer) CreateSchemaDDL() (string, error) {
 	schema := strings.TrimSpace(r.schema)
 	if schema == "" {
@@ -159,6 +196,9 @@ func (r Renderer) CreateSchemaDDL() (string, error) {
 
 func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderCreateTableWithOptions(t, r.schema, r.pgOptions())
+		}
 		return pgddl.RenderCreateTableDDLWithSource(t, r.schema, false, r.unknownTypePolicy, r.source)
 	}
 	if r.target == "clickhouse" {
@@ -206,7 +246,7 @@ func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, er
 			lines = append(lines, fmt.Sprintf("    PRIMARY KEY (%s)", strings.Join(cols, ", ")))
 		} else {
 			lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
-				r.quote(r.normalize("pk_"+t.Name)), strings.Join(cols, ", ")))
+				r.quote(r.PrimaryKeyName(t)), strings.Join(cols, ", ")))
 		}
 	}
 
@@ -254,7 +294,13 @@ func (r Renderer) sqliteInlineIdentity(t *driver.Table) int {
 
 func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.Column) (string, string, error) {
 	if r.target == "postgres" {
-		def, err := pgddl.RenderColumnDefinitionWithSource(col, firstColumns(tableColumns), r.unknownTypePolicy, r.source)
+		var def string
+		var err error
+		if r.strict {
+			def, err = pgddl.RenderColumnDefinitionWithOptions(col, firstColumns(tableColumns), r.pgOptions())
+		} else {
+			def, err = pgddl.RenderColumnDefinitionWithSource(col, firstColumns(tableColumns), r.unknownTypePolicy, r.source)
+		}
 		if err != nil {
 			return "", "", err
 		}
@@ -269,6 +315,9 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 	}
 
 	if col.IsComputed {
+		if r.strict {
+			return "", "", errStrict("computed column " + col.Name)
+		}
 		contextColumns := firstColumns(tableColumns)
 		expr, err := r.computedExpression(col.ComputedExpression, col, colType, contextColumns)
 		if err != nil {
@@ -371,7 +420,15 @@ func (r Renderer) ColumnType(col driver.Column) (string, error) {
 // an error, never a silent passthrough.
 func (r Renderer) ColumnDefault(col driver.Column) (string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderColumnDefaultWithOptions(col, r.pgOptions())
+		}
 		return pgddl.RenderColumnDefaultDDLWithSource(col, r.unknownTypePolicy, r.source)
+	}
+	// This target ignores the PostgreSQL-only override splice point; strict
+	// mode refuses it instead, so every target holds the same contract.
+	if r.strict && strings.TrimSpace(col.DefaultExpressionOverride) != "" {
+		return "", errStrict("a verbatim default override on " + col.Name)
 	}
 	raw := strings.TrimSpace(col.DefaultExpression)
 	if raw == "" {
@@ -388,6 +445,9 @@ func (r Renderer) ColumnDefault(col driver.Column) (string, error) {
 	if err != nil {
 		if !errors.Is(err, exprir.ErrUnsupported) {
 			return "", err
+		}
+		if r.strict {
+			return "", errStrict("default of " + col.Name + " outside the expression IR")
 		}
 		out, err = r.legacyDefault(raw)
 		if err != nil {
@@ -518,7 +578,13 @@ func (r Renderer) mysqlRequiresExpressionDefault(col driver.Column) bool {
 
 func (r Renderer) CreateIndexDDL(t *driver.Table, idx *driver.Index) (string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderCreateIndexWithOptions(t, idx, r.schema, r.pgOptions())
+		}
 		return pgddl.RenderCreateIndexDDLWithSource(t, idx, r.schema, r.source)
+	}
+	if r.strict && (strings.TrimSpace(idx.Filter) != "" || slices.Contains(idx.ColumnExpressions, true)) {
+		return "", errStrict("filtered or expression index " + idx.Name)
 	}
 	if len(idx.Columns) == 0 {
 		return "", fmt.Errorf("index %s has no columns", idx.Name)
@@ -660,7 +726,13 @@ func (r Renderer) CreateForeignKeyDDL(t *driver.Table, fk *driver.ForeignKey) (s
 
 func (r Renderer) CreateCheckConstraintDDL(t *driver.Table, chk *driver.CheckConstraint) (string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderCreateCheckConstraintWithOptions(t, chk, r.schema, r.pgOptions())
+		}
 		return pgddl.RenderCreateCheckConstraintDDLWithSource(t, chk, r.schema, r.source)
+	}
+	if r.strict && strings.TrimSpace(chk.DefinitionOverride) != "" {
+		return "", errStrict("a verbatim check override on " + chk.Name)
 	}
 	def := strings.TrimSpace(chk.Definition)
 	if def == "" {
@@ -669,7 +741,9 @@ func (r Renderer) CreateCheckConstraintDDL(t *driver.Table, chk *driver.CheckCon
 	// Expression IR first (#175); forms outside its grammar fall back to the
 	// legacy string-rewrite pipeline with the shared cross-dialect gate.
 	expr, err := exprir.Render(exprir.ParseCheck(def, r.source), r.exprOpts("check", driver.Column{}, t.Columns))
-	if err != nil && errors.Is(err, exprir.ErrUnsupported) {
+	if err != nil && errors.Is(err, exprir.ErrUnsupported) && r.strict {
+		err = errStrict("check " + chk.Name + " outside the expression IR")
+	} else if err != nil && errors.Is(err, exprir.ErrUnsupported) {
 		expr, err = r.Expression(def, t.Columns)
 		if err == nil && r.crossDialect() {
 			err = exprir.RejectUnknownFunctions(expr, r.target)
