@@ -200,3 +200,67 @@ func TestUnknownTypeErrorKeepsTextAndUnwraps(t *testing.T) {
 		t.Errorf("error = %v", err)
 	}
 }
+
+func TestScopesCommitOnlyOnSuccess(t *testing.T) {
+	id := SiteID(Default, "t", "c")
+	root := newSites(t, map[string]string{id: "1"})
+	dropped := root.Begin()
+	if _, err := dropped.Resolve(Gap{Kind: Check, Table: "t", Object: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	kept := root.Begin()
+	fill, err := kept.Resolve(Gap{Kind: Default, Table: "t", Column: "c"})
+	if err != nil || fill != "1" {
+		t.Fatalf("scope resolve: %q, %v", fill, err)
+	}
+	if kept.Placeholder(id) != root.Placeholder(id) {
+		t.Error("scope does not share the root's placeholders")
+	}
+	if err := kept.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := root.Gaps(); len(got) != 1 || got[0].Kind != Default {
+		t.Errorf("root gaps = %+v, want only the committed default", got)
+	}
+	if unused := root.Unused(); len(unused) != 0 {
+		t.Errorf("committed fill reported unused: %v", unused)
+	}
+	if err := root.Commit(); err == nil {
+		t.Error("commit of the root accepted")
+	}
+
+	// A scope sees committed gaps, and a conflict fails at resolve or commit.
+	conflict := root.Begin()
+	if _, err := conflict.Resolve(Gap{Kind: Default, Table: "t", Column: "c", SourceExpr: "other"}); err == nil ||
+		!strings.Contains(err.Error(), "t.c") || !strings.Contains(err.Error(), "source expression") {
+		t.Errorf("conflict with a committed gap: %v", err)
+	}
+	a, b := root.Begin(), root.Begin()
+	_, _ = a.Resolve(Gap{Kind: Type, Table: "t", Column: "x", SourceExpr: "p"})
+	_, _ = b.Resolve(Gap{Kind: Type, Table: "t", Column: "x", SourceExpr: "q"})
+	if err := a.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Commit(); err == nil {
+		t.Error("conflicting commit accepted")
+	}
+}
+
+func TestSourceTypeKeepsPrecisionOnly(t *testing.T) {
+	for want, col := range map[string]driver.Column{
+		"decimal(10)": {DataType: "decimal", Precision: 10},
+		"float(53)":   {DataType: "float", Precision: 53},
+		"bigint":      {DataType: "bigint", Precision: 19},
+	} {
+		if got := SourceType(col); got != want {
+			t.Errorf("SourceType(%+v) = %q, want %q", col, got, want)
+		}
+	}
+}
+
+func TestMentionedKeepsUnterminatedIdentifier(t *testing.T) {
+	table := []driver.Column{{Name: "abc", DataType: "int"}}
+	if got := Mentioned("[abc", table); len(got) != 1 {
+		t.Errorf("unterminated bracket identifier not seen: %+v", got)
+	}
+}

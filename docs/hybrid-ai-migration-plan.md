@@ -480,6 +480,7 @@ cover collection and override for each gap kind on each target.
   - expression index keys;
   - a MySQL filtered index (MySQL has no filtered indexes);
   - a MySQL `ON UPDATE` expression outside the IR;
+  - a computed column with no expression;
   - an unknown type on an identity, computed or defaulted column.
 
   The lossy unknown-type policies (`warn`, `text_fallback`) produce no
@@ -489,9 +490,15 @@ cover collection and override for each gap kind on each target.
   random for each `Sites`, so source text cannot forge one. A gap ID is the
   kind plus a hash of the table and site names, so it is stable across
   runs. `Sites.Compose` replaces placeholders with fills, and a render with
-  the same fills must equal it, which proves the fills change nothing
-  outside their sites. `Sites.Unused` reports fills that no site
+  the same fills must equal it. That proves, byte for byte, that the
+  renderer changes nothing outside the sites because of the fills. It
+  does not prove that a fill stays syntactically inside its site; a fill
+  such as `1) --` would not. Keeping fills contained is the phase 3
+  fragment grammar's job. `Sites.Unused` reports fills that no site
   consumed, such as a fill for a site the renderer translated itself.
+- **Scopes.** Each table, index, check or lone column render records its
+  gaps in a scope and commits them only if the render succeeds. A failed
+  render leaves no gap behind that appears in no skeleton.
 - **Fixed wrappers.** SMT writes the bytes around every fill. The fill is
   placed verbatim, with no target post-processing, such as MySQL's
   default form or the boolean rewrites.
@@ -505,7 +512,8 @@ cover collection and override for each gap kind on each target.
   | Type | the fill is the column type |
 - **Computed storage comes from the source,** not from the model. This
   narrows the "plus stored or virtual" in the [gap kinds](#gap-kinds)
-  table. PostgreSQL has only stored generated columns.
+  table. SMT always renders STORED on PostgreSQL, as the default renderer
+  does.
 - **Facts.** Each gap records:
   - its table and column or object;
   - the source expression, or the source type for a type gap;

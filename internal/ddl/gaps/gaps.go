@@ -105,22 +105,28 @@ func (g Gap) Site() string {
 }
 
 // SiteID is a gap's stable ID: the kind, then the first 12 bytes of the
-// SHA-256 of the table and site names. Names come from the source catalog
-// and may hold any text; hashing keeps IDs short, printable and safe to put
-// in prompts, JSON and logs, while staying stable across runs.
+// SHA-256 of the length-prefixed table and site names. Names come from the
+// source catalog and may hold any text; hashing keeps IDs short, printable
+// and safe to put in prompts, JSON and logs, while staying stable across
+// runs, and the length prefixes keep the name boundaries unambiguous.
 func SiteID(kind Kind, table, site string) string {
-	sum := sha256.Sum256([]byte(string(kind) + "\x00" + table + "\x00" + site))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d:%s%d:%s", kind, len(table), table, len(site), site))
 	return string(kind) + "_" + hex.EncodeToString(sum[:12])
 }
 
 // Sites collects gaps during one render and supplies fills for them. It is
 // safe for concurrent use, because SMT renders objects concurrently.
+//
+// The renderers record gaps in a scope (Begin) for each object they render
+// and commit the scope only when that render succeeds, so a failed render
+// leaves no gap behind that appears in no skeleton.
 type Sites struct {
-	mu    sync.Mutex
-	nonce string
-	fills map[string]string
-	used  map[string]bool
-	gaps  map[string]Gap
+	mu     sync.Mutex
+	nonce  string
+	fills  map[string]string // read-only after NewSites; shared with scopes
+	used   map[string]bool
+	gaps   map[string]Gap
+	parent *Sites // nil for the root
 }
 
 // NewSites returns a Sites with the given fills, keyed by gap ID. A nil or
@@ -151,6 +157,51 @@ func (s *Sites) Placeholder(id string) string {
 	return "<<smt-gap:" + s.nonce + ":" + id + ">>"
 }
 
+// Begin opens a scope for one object's render. Gaps resolved in the scope
+// share s's placeholders and fills, and reach s only through Commit. A
+// scope that is never committed is simply dropped.
+func (s *Sites) Begin() *Sites {
+	return &Sites{nonce: s.nonce, fills: s.fills, used: make(map[string]bool), gaps: make(map[string]Gap), parent: s}
+}
+
+// Commit merges a scope's gaps and consumed fills into the Sites it was
+// opened from. It refuses a gap that conflicts with one already there.
+func (s *Sites) Commit() error {
+	if s.parent == nil {
+		return fmt.Errorf("commit of a gap collector that is not a scope")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.parent
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, g := range s.gaps {
+		if prior, ok := p.gaps[id]; ok && !sameGap(prior, g) {
+			return conflictError(prior, g)
+		}
+	}
+	for id, g := range s.gaps {
+		p.gaps[id] = g
+	}
+	for id := range s.used {
+		p.used[id] = true
+	}
+	return nil
+}
+
+// lookup returns the gap recorded under id in s or any enclosing Sites.
+func (s *Sites) lookup(id string) (Gap, bool) {
+	for c := s; c != nil; c = c.parent {
+		c.mu.Lock()
+		g, ok := c.gaps[id]
+		c.mu.Unlock()
+		if ok {
+			return g, true
+		}
+	}
+	return Gap{}, false
+}
+
 // Resolve records g and returns the text to place at its site: the fill
 // when one was supplied, otherwise the placeholder. The ID is derived here
 // from the gap's kind, table and site. Rendering the same site twice is
@@ -161,17 +212,32 @@ func (s *Sites) Resolve(g Gap) (string, error) {
 		return "", fmt.Errorf("incomplete gap: kind %q, table %q, site %q", g.Kind, g.Table, g.Site())
 	}
 	g.ID = SiteID(g.Kind, g.Table, g.Site())
+	if prior, ok := s.lookup(g.ID); ok && !sameGap(prior, g) {
+		return "", conflictError(prior, g)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if prior, ok := s.gaps[g.ID]; ok && !sameGap(prior, g) {
-		return "", fmt.Errorf("gap %s was rendered twice with different facts", g.ID)
-	}
 	s.gaps[g.ID] = g
 	if fill, ok := s.fills[g.ID]; ok {
 		s.used[g.ID] = true
 		return fill, nil
 	}
 	return s.Placeholder(g.ID), nil
+}
+
+// conflictError explains two different gaps under one ID, naming the site
+// and the first field that differs.
+func conflictError(a, b Gap) error {
+	field := "reason"
+	switch {
+	case a.SourceExpr != b.SourceExpr:
+		field = "source expression"
+	case a.Source != b.Source || a.Target != b.Target:
+		field = "dialects"
+	case !slices.Equal(a.Columns, b.Columns):
+		field = "involved columns"
+	}
+	return fmt.Errorf("%s gap %s at %s.%s was rendered twice with a different %s", a.Kind, a.ID, a.Table, a.Site(), field)
 }
 
 func sameGap(a, b Gap) bool {
@@ -233,8 +299,11 @@ func (s *Sites) Unused() []string {
 
 // Compose replaces each placeholder in skeleton with the gap's fill. It is
 // the reference for a filled render: rendering with the same fills must
-// produce exactly this text, which proves the fills changed nothing outside
-// their sites. Every placeholder must occur exactly once and have a fill.
+// produce exactly this text, which proves byte for byte that the renderer
+// changed nothing outside the sites because of the fills. It does not prove
+// that a fill stays syntactically inside its site (a fill such as "1) --"
+// would not); keeping fills contained is the fragment grammar's job (phase
+// 3). Every placeholder must occur exactly once and have a fill.
 func (s *Sites) Compose(skeleton string, fills map[string]string) (string, error) {
 	out := skeleton
 	for _, g := range s.Gaps() {
@@ -304,6 +373,8 @@ func SourceType(col driver.Column) string {
 		dt += "(max)"
 	case col.MaxLength > 0:
 		dt += "(" + strconv.Itoa(col.MaxLength) + ")"
+	case col.Precision > 0 && precisionTypes[strings.ToLower(dt)]:
+		dt += "(" + strconv.Itoa(col.Precision) + ")"
 	case col.DatetimePrecision != nil:
 		dt += "(" + strconv.Itoa(*col.DatetimePrecision) + ")"
 	}
@@ -315,6 +386,10 @@ func SourceType(col driver.Column) string {
 	}
 	return dt
 }
+
+// precisionTypes take a precision alone. Integer types also carry a
+// catalog precision, which is not part of how they are written.
+var precisionTypes = map[string]bool{"decimal": true, "numeric": true, "dec": true, "number": true, "float": true}
 
 // Mentioned returns the columns of table whose names occur in expr as an
 // identifier, quoted or not, outside string literals, in table order. The
@@ -346,7 +421,11 @@ func identifiers(expr string) map[string]bool {
 				closing = ']'
 			}
 			end := skipQuoted(expr, i, closing)
-			inner := expr[i+1 : max(i+1, end-1)]
+			innerEnd := end
+			if end > i+1 && expr[end-1] == closing {
+				innerEnd = end - 1 // drop the closing quote; an unterminated run keeps its last byte
+			}
+			inner := expr[i+1 : max(i+1, innerEnd)]
 			inner = strings.ReplaceAll(inner, string(closing)+string(closing), string(closing))
 			out[strings.ToLower(inner)] = true
 			i = end

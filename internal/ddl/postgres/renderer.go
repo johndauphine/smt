@@ -68,6 +68,23 @@ func (o Options) renderer() deterministicDDL {
 	return r
 }
 
+// scoped opens a gap scope for one render (see gaps.Sites.Begin). The
+// returned finish commits the scope if the render succeeded, so a failed
+// render records no gaps. Without Sites it is a no-op.
+func (o Options) scoped() (Options, func(error) error) {
+	if o.Sites == nil {
+		return o, func(err error) error { return err }
+	}
+	scope := o.Sites.Begin()
+	o.Sites = scope
+	return o, func(err error) error {
+		if err != nil {
+			return err
+		}
+		return scope.Commit()
+	}
+}
+
 // gap resolves an untranslatable site in gap mode: it fills in the gap's
 // dialects, records it, and returns the fill or placeholder to place inside
 // the site's fixed wrapper.
@@ -100,13 +117,18 @@ func PrimaryKeyName(table string) string {
 // RenderCreateTableWithOptions is RenderCreateTableDDLWithSource with
 // Options (not UNLOGGED).
 func RenderCreateTableWithOptions(t *driver.Table, targetSchema string, o Options) (string, map[string]string, error) {
-	return o.renderer().createTable(t, targetSchema, false)
+	o, finish := o.scoped()
+	sql, types, err := o.renderer().createTable(t, targetSchema, false)
+	if err = finish(err); err != nil {
+		return "", nil, err
+	}
+	return sql, types, nil
 }
 
 // RenderColumnDefinitionWithOptions is RenderColumnDefinitionWithSource with
 // Options.
 func RenderColumnDefinitionWithOptions(col driver.Column, tableColumns []driver.Column, o Options) (string, error) {
-	def, _, err := o.renderer().columnDefinition(col, tableColumns)
+	def, _, err := RenderColumnWithOptions(col, tableColumns, o)
 	return def, err
 }
 
@@ -115,7 +137,12 @@ func RenderColumnDefinitionWithOptions(col driver.Column, tableColumns []driver.
 // render, so callers that need both use this instead of rendering the type
 // separately.
 func RenderColumnWithOptions(col driver.Column, tableColumns []driver.Column, o Options) (string, string, error) {
-	return o.renderer().columnDefinition(col, tableColumns)
+	o, finish := o.scoped()
+	def, typ, err := o.renderer().columnDefinition(col, tableColumns)
+	if err = finish(err); err != nil {
+		return "", "", err
+	}
+	return def, typ, nil
 }
 
 // RenderColumnDefaultWithOptions is RenderColumnDefaultDDLWithSource with
@@ -126,13 +153,23 @@ func RenderColumnDefaultWithOptions(col driver.Column, o Options) (string, error
 
 // RenderCreateIndexWithOptions is RenderCreateIndexDDLWithSource with Options.
 func RenderCreateIndexWithOptions(t *driver.Table, idx *driver.Index, targetSchema string, o Options) (string, error) {
-	return o.renderer().createIndex(t, idx, targetSchema)
+	o, finish := o.scoped()
+	sql, err := o.renderer().createIndex(t, idx, targetSchema)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
 }
 
 // RenderCreateCheckConstraintWithOptions is
 // RenderCreateCheckConstraintDDLWithSource with Options.
 func RenderCreateCheckConstraintWithOptions(t *driver.Table, chk *driver.CheckConstraint, targetSchema string, o Options) (string, error) {
-	return o.renderer().createCheckConstraint(t, chk, targetSchema)
+	o, finish := o.scoped()
+	sql, err := o.renderer().createCheckConstraint(t, chk, targetSchema)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
 }
 
 func newDeterministicDDL(policy ...string) deterministicDDL {
@@ -303,8 +340,11 @@ func (r deterministicDDL) columnDefinition(col driver.Column, tableColumns ...[]
 	if col.IsComputed {
 		if r.sites != nil {
 			// A computed column has no IR path, so in gap mode it is always
-			// a gap. Its storage is not the fill's to choose: PostgreSQL
-			// supports only STORED generated columns.
+			// a gap. Its storage is not the fill's to choose: SMT always
+			// renders STORED on PostgreSQL.
+			if strings.TrimSpace(col.ComputedExpression) == "" {
+				return "", "", fmt.Errorf("computed column %s has no expression", col.Name)
+			}
 			fill, err := r.gap(gaps.Gap{Kind: gaps.Computed, Table: r.table, Column: col.Name,
 				SourceExpr: col.ComputedExpression, Columns: gaps.Involving(col, col.ComputedExpression, contextColumns),
 				Reason: "computed columns have no expression-IR translation"})

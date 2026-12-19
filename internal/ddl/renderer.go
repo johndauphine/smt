@@ -206,10 +206,30 @@ func (r Renderer) gap(g gaps.Gap) (string, error) {
 	return text, nil
 }
 
-// gapTarget reports whether gap mode is on for a target that supports it.
-// Other targets ignore sites and behave as in strict mode.
+// gapTarget reports whether this file's renderer resolves gaps itself: gap
+// mode on an mssql or mysql target. The postgres target supports gaps too,
+// but its renderer (internal/ddl/postgres) resolves them through
+// pgOptions. sqlite and clickhouse ignore sites and behave as in strict
+// mode.
 func (r Renderer) gapTarget() bool {
 	return r.sites != nil && (r.target == "mssql" || r.target == "mysql")
+}
+
+// scoped opens a gap scope for one render (see gaps.Sites.Begin). The
+// returned finish commits the scope if the render succeeded, so a failed
+// render records no gaps. Without sites it is a no-op.
+func (r Renderer) scoped() (Renderer, func(error) error) {
+	if r.sites == nil {
+		return r, func(err error) error { return err }
+	}
+	scope := r.sites.Begin()
+	r.sites = scope
+	return r, func(err error) error {
+		if err != nil {
+			return err
+		}
+		return scope.Commit()
+	}
 }
 
 // pgOptions carries this renderer's settings to the PostgreSQL renderer's
@@ -259,6 +279,15 @@ func (r Renderer) CreateSchemaDDL() (string, error) {
 }
 
 func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, error) {
+	r, finish := r.scoped()
+	sql, types, err := r.createTableDDL(t)
+	if err = finish(err); err != nil {
+		return "", nil, err
+	}
+	return sql, types, nil
+}
+
+func (r Renderer) createTableDDL(t *driver.Table) (string, map[string]string, error) {
 	if r.target == "postgres" {
 		if r.strict {
 			return pgddl.RenderCreateTableWithOptions(t, r.schema, r.pgOptions())
@@ -358,6 +387,15 @@ func (r Renderer) sqliteInlineIdentity(t *driver.Table) int {
 }
 
 func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.Column) (string, string, error) {
+	r, finish := r.scoped()
+	def, typ, err := r.columnDefinition(col, tableColumns...)
+	if err = finish(err); err != nil {
+		return "", "", err
+	}
+	return def, typ, nil
+}
+
+func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.Column) (string, string, error) {
 	if r.target == "postgres" {
 		if r.strict {
 			// One render yields both, so a type gap's fill or placeholder
@@ -383,6 +421,9 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 	}
 
 	if col.IsComputed && r.gapTarget() {
+		if strings.TrimSpace(col.ComputedExpression) == "" {
+			return "", "", fmt.Errorf("computed column %s has no expression", col.Name)
+		}
 		return r.computedGap(col, colName, colType, contextColumns)
 	}
 	if col.IsComputed {
@@ -462,6 +503,11 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 		updateCol := col
 		updateCol.DefaultExpression = col.OnUpdateExpression
 		def, err := r.ColumnDefault(updateCol)
+		if err != nil && r.strict {
+			// Strict and gap mode name the clause; ON UPDATE is never a
+			// gap. The default renderer's error text is unchanged.
+			err = fmt.Errorf("ON UPDATE of %s: %w", col.Name, err)
+		}
 		if err != nil {
 			return "", "", err
 		}
@@ -698,6 +744,15 @@ func (r Renderer) mysqlRequiresExpressionDefault(col driver.Column) bool {
 }
 
 func (r Renderer) CreateIndexDDL(t *driver.Table, idx *driver.Index) (string, error) {
+	r, finish := r.scoped()
+	sql, err := r.createIndexDDL(t, idx)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
+}
+
+func (r Renderer) createIndexDDL(t *driver.Table, idx *driver.Index) (string, error) {
 	if r.target == "postgres" {
 		if r.strict {
 			return pgddl.RenderCreateIndexWithOptions(t, idx, r.schema, r.pgOptions())
@@ -705,13 +760,10 @@ func (r Renderer) CreateIndexDDL(t *driver.Table, idx *driver.Index) (string, er
 		return pgddl.RenderCreateIndexDDLWithSource(t, idx, r.schema, r.source)
 	}
 	// In gap mode an mssql index filter is a gap. MySQL has no filtered
-	// indexes, so there it stays the not-supported error below.
-	filterGap := r.gapTarget() && strings.TrimSpace(idx.Filter) != ""
+	// indexes, so there strict mode's refusal stands.
+	filterGap := r.gapTarget() && r.target == "mssql" && strings.TrimSpace(idx.Filter) != ""
 	if r.strict && (slices.Contains(idx.ColumnExpressions, true) || strings.TrimSpace(idx.Filter) != "" && !filterGap) {
 		return "", errStrict("filtered or expression index " + idx.Name)
-	}
-	if filterGap && r.target == "mysql" {
-		return "", fmt.Errorf("filtered indexes are not supported on mysql target: %s", idx.Name)
 	}
 	if len(idx.Columns) == 0 {
 		return "", fmt.Errorf("index %s has no columns", idx.Name)
@@ -861,6 +913,15 @@ func (r Renderer) CreateForeignKeyDDL(t *driver.Table, fk *driver.ForeignKey) (s
 }
 
 func (r Renderer) CreateCheckConstraintDDL(t *driver.Table, chk *driver.CheckConstraint) (string, error) {
+	r, finish := r.scoped()
+	sql, err := r.createCheckConstraintDDL(t, chk)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
+}
+
+func (r Renderer) createCheckConstraintDDL(t *driver.Table, chk *driver.CheckConstraint) (string, error) {
 	if r.target == "postgres" {
 		if r.strict {
 			return pgddl.RenderCreateCheckConstraintWithOptions(t, chk, r.schema, r.pgOptions())

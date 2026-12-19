@@ -12,11 +12,14 @@ package ddl
 
 import (
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/johndauphine/smt/internal/ddl/gaps"
 	"github.com/johndauphine/smt/internal/driver"
+	exprir "github.com/johndauphine/smt/internal/expr"
 	"github.com/johndauphine/smt/schema/canonical"
 )
 
@@ -124,8 +127,17 @@ func expectedGaps(target string) []gaps.Gap {
 }
 
 func TestGapModeCollectsEveryKindOnEveryTarget(t *testing.T) {
-	for _, target := range strictEngines {
-		_, gapped, sites := gapRenderer(t, "mssql", target, nil)
+	for _, source := range strictEngines {
+		for _, target := range strictEngines {
+			collectEveryKind(t, source, target)
+		}
+	}
+}
+
+func collectEveryKind(t *testing.T, source, target string) {
+	t.Helper()
+	{
+		_, gapped, sites := gapRenderer(t, source, target, nil)
 		skeleton := strings.Join(renderGapObjects(t, gapped, target), ";\n")
 
 		got := sites.Gaps()
@@ -138,7 +150,7 @@ func TestGapModeCollectsEveryKindOnEveryTarget(t *testing.T) {
 			if g.Kind != w.Kind || g.Site() != w.Site() || g.SourceExpr != w.SourceExpr {
 				t.Errorf("%s: gap %d is %s %s %q, want %s %s %q", target, i, g.Kind, g.Site(), g.SourceExpr, w.Kind, w.Site(), w.SourceExpr)
 			}
-			if g.Table != "orders" || g.Source != "mssql" || g.Target != target || g.Reason == "" {
+			if g.Table != "orders" || g.Source != source || g.Target != target || g.Reason == "" {
 				t.Errorf("%s: gap %s lacks its facts: %+v", target, g.ID, g)
 			}
 			if g.ID != gaps.SiteID(g.Kind, "orders", g.Site()) {
@@ -268,6 +280,9 @@ func TestGapModeStillRefusesOtherSites(t *testing.T) {
 		expression := driver.Index{Name: "ix_expression", Columns: []string{"lower(description)"}, ColumnExpressions: []bool{true}, Filter: "quantity > 0"}
 		_, err = gapped.CreateIndexDDL(&table, &expression)
 		requireStrictRefusal(t, target+": expression index", err)
+		if !errors.Is(err, exprir.ErrUnsupported) {
+			t.Errorf("%s: expression index error is not classifiable: %v", target, err)
+		}
 
 		// A type gap needs a plain column.
 		for _, col := range []driver.Column{
@@ -295,16 +310,110 @@ func TestGapModeStillRefusesOtherSites(t *testing.T) {
 		}
 	}
 
-	_, gapped, _ := gapRenderer(t, "mssql", "mysql", nil)
+	// MySQL has no filtered indexes, so strict mode's refusal stands.
+	_, gapped, sites := gapRenderer(t, "mssql", "mysql", nil)
 	table := strictTable()
 	filtered := gapFilter
-	if _, err := gapped.CreateIndexDDL(&table, &filtered); err == nil || !strings.Contains(err.Error(), "not supported on mysql target") {
-		t.Errorf("mysql filtered index: error %v, want not supported", err)
-	}
+	_, err := gapped.CreateIndexDDL(&table, &filtered)
+	requireStrictRefusal(t, "mysql filtered index", err)
+
+	// ON UPDATE is never a gap, even after the column's default became one.
 	onUpdate := strictTable()
+	onUpdate.Columns[2].DefaultExpression = "user_name()"
 	onUpdate.Columns[2].OnUpdateExpression = "user_name()"
-	if _, _, err := gapped.CreateTableDDL(&onUpdate); err == nil {
-		t.Error("mysql ON UPDATE outside the IR accepted in gap mode")
+	_, _, err = gapped.CreateTableDDL(&onUpdate)
+	requireStrictRefusal(t, "mysql ON UPDATE", err)
+	if err != nil && !strings.Contains(err.Error(), "ON UPDATE of description") {
+		t.Errorf("mysql ON UPDATE error does not name the clause: %v", err)
+	}
+
+	// A computed column with no expression is an error, not a gap.
+	empty := strictTable()
+	empty.Columns = append(empty.Columns, driver.Column{Name: "blank", DataType: "int", IsComputed: true})
+	for _, target := range strictEngines {
+		_, r, _ := gapRenderer(t, "mssql", target, nil)
+		if _, _, err := r.CreateTableDDL(&empty); err == nil || !strings.Contains(err.Error(), "has no expression") {
+			t.Errorf("%s: empty computed expression: %v", target, err)
+		}
+	}
+	if recorded := sites.Gaps(); len(recorded) != 0 {
+		t.Errorf("failed renders recorded gaps: %+v", recorded)
+	}
+}
+
+// A render that fails after resolving some gaps records none of them, so
+// the gap list matches the skeletons that were actually produced.
+func TestGapModeFailedRenderRecordsNoGaps(t *testing.T) {
+	for _, target := range strictEngines {
+		_, gapped, sites := gapRenderer(t, "mssql", target, nil)
+		table := gapTable()
+		table.Columns = append(table.Columns, driver.Column{Name: "z", DataType: "int", DefaultExpression: "1", DefaultExpressionOverride: "2"})
+		if _, _, err := gapped.CreateTableDDL(&table); err == nil {
+			t.Fatalf("%s: override accepted", target)
+		}
+		if _, _, err := gapped.ColumnDefinition(table.Columns[len(table.Columns)-1], table.Columns); err == nil {
+			t.Fatalf("%s: lone override accepted", target)
+		}
+		if recorded := sites.Gaps(); len(recorded) != 0 {
+			t.Errorf("%s: failed render recorded %d gaps", target, len(recorded))
+		}
+	}
+}
+
+// The lossy unknown-type policies map unknown types themselves, so they
+// produce no type gaps.
+func TestGapModeLossyPoliciesProduceNoTypeGaps(t *testing.T) {
+	for _, policy := range []string{"warn", "text_fallback"} {
+		for _, target := range strictEngines {
+			r, err := NewRenderer(target, "", policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sites, _ := gaps.NewSites(nil)
+			table := strictTable()
+			table.Columns = append(table.Columns, driver.Column{Name: "shape", DataType: "frobnicator", IsNullable: true})
+			if _, _, err := r.WithSource("mssql").WithGaps(sites).CreateTableDDL(&table); err != nil {
+				t.Fatalf("%s %s: %v", policy, target, err)
+			}
+			if recorded := sites.Gaps(); len(recorded) != 0 {
+				t.Errorf("%s %s: recorded %+v", policy, target, recorded)
+			}
+		}
+	}
+}
+
+// SMT renders objects concurrently into one Sites; the result must match a
+// sequential render.
+func TestGapModeConcurrentRendersShareSites(t *testing.T) {
+	for _, target := range strictEngines {
+		_, gapped, sites := gapRenderer(t, "mssql", target, nil)
+		var wg sync.WaitGroup
+		errs := make(chan error, 16)
+		for i := range 16 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				table := gapTable()
+				table.Name = fmt.Sprintf("orders_%d", i%4)
+				if _, _, err := gapped.CreateTableDDL(&table); err != nil {
+					errs <- err
+				}
+				check := gapCheck
+				if _, err := gapped.CreateCheckConstraintDDL(&table, &check); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("%s: %v", target, err)
+		}
+		// Four distinct tables, each with four column gaps (a default, two
+		// computed columns, a type) and one check gap.
+		if n := len(sites.Gaps()); n != 4*5 {
+			t.Errorf("%s: recorded %d gaps, want %d", target, n, 4*5)
+		}
 	}
 }
 

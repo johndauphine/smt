@@ -43,6 +43,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md). Nothing
   calls it yet.
 
+### Changed
+
+- The renderer's `unsupported source type` error keeps its text but now
+  unwraps to `canonical.ErrUnknownType`, so callers can classify it with
+  `errors.Is`.
+- In strict expression mode, a MySQL `ON UPDATE` expression outside the
+  expression IR is reported as `ON UPDATE of <column>`, not as the
+  column's default.
+
 ## [1.6.0] - 2026-12-18
 
 SMT 1.6 can translate and test a set of related tables from a SQL file or
