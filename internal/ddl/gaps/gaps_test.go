@@ -1,0 +1,202 @@
+package gaps
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/johndauphine/smt/internal/driver"
+)
+
+func newSites(t *testing.T, fills map[string]string) *Sites {
+	t.Helper()
+	s, err := NewSites(fills)
+	if err != nil {
+		t.Fatalf("NewSites: %v", err)
+	}
+	return s
+}
+
+func TestSiteIDIsStableAndDistinct(t *testing.T) {
+	id := SiteID(Default, "orders", "status")
+	if id != SiteID(Default, "orders", "status") {
+		t.Fatal("SiteID is not stable")
+	}
+	if !strings.HasPrefix(id, "default_") || len(id) != len("default_")+24 {
+		t.Errorf("SiteID = %q, want default_ and 24 hex digits", id)
+	}
+	// The separator keeps table and site boundaries apart.
+	others := []string{SiteID(Check, "orders", "status"), SiteID(Default, "order", "sstatus"), SiteID(Default, "orders", "Status")}
+	for _, other := range others {
+		if other == id {
+			t.Errorf("SiteID collision: %s", other)
+		}
+	}
+}
+
+func TestResolveReturnsFillOrPlaceholder(t *testing.T) {
+	filled := SiteID(Default, "orders", "status")
+	s := newSites(t, map[string]string{filled: "'open'"})
+	got, err := s.Resolve(Gap{Kind: Default, Table: "orders", Column: "status", SourceExpr: "x"})
+	if err != nil || got != "'open'" {
+		t.Fatalf("filled gap: %q, %v", got, err)
+	}
+	got, err = s.Resolve(Gap{Kind: Check, Table: "orders", Object: "ck_qty", SourceExpr: "y"})
+	if err != nil || got != s.Placeholder(SiteID(Check, "orders", "ck_qty")) {
+		t.Fatalf("unfilled gap: %q, %v", got, err)
+	}
+	if unfilled := s.Unfilled(); len(unfilled) != 1 || unfilled[0].Kind != Check {
+		t.Errorf("Unfilled() = %+v", unfilled)
+	}
+	if unused := s.Unused(); len(unused) != 0 {
+		t.Errorf("Unused() = %v", unused)
+	}
+}
+
+func TestResolveDedupesAndRefusesConflicts(t *testing.T) {
+	s := newSites(t, nil)
+	g := Gap{Kind: Default, Table: "orders", Column: "status", SourceExpr: "x", Reason: "r"}
+	first, err := s.Resolve(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Resolve(g)
+	if err != nil || second != first || len(s.Gaps()) != 1 {
+		t.Fatalf("identical gap twice: %q, %v, %d gaps", second, err, len(s.Gaps()))
+	}
+	g.SourceExpr = "different"
+	if _, err := s.Resolve(g); err == nil {
+		t.Error("conflicting gap under the same ID accepted")
+	}
+}
+
+func TestResolveRefusesIncompleteGaps(t *testing.T) {
+	s := newSites(t, nil)
+	for _, g := range []Gap{
+		{Kind: "bogus", Table: "t", Column: "c"},
+		{Kind: Default, Column: "c"},
+		{Kind: Default, Table: "t"},
+	} {
+		if _, err := s.Resolve(g); err == nil {
+			t.Errorf("incomplete gap %+v accepted", g)
+		}
+	}
+}
+
+func TestPlaceholdersAreUnforgeable(t *testing.T) {
+	a, b := newSites(t, nil), newSites(t, nil)
+	id := SiteID(Type, "t", "c")
+	if a.Placeholder(id) == b.Placeholder(id) {
+		t.Fatal("two Sites share a placeholder nonce")
+	}
+	if _, err := NewSites(map[string]string{id: "  "}); err == nil {
+		t.Error("empty fill accepted")
+	}
+	// A skeleton holding a placeholder for no recorded gap cannot compose:
+	// source text cannot plant one, but Compose checks anyway.
+	if _, err := a.Compose("x "+a.Placeholder(id), nil); err == nil {
+		t.Error("compose accepted a placeholder for an unrecorded gap")
+	}
+}
+
+func TestComposeNeedsEveryFillOnce(t *testing.T) {
+	s := newSites(t, nil)
+	p, _ := s.Resolve(Gap{Kind: Default, Table: "t", Column: "c", SourceExpr: "x"})
+	id := SiteID(Default, "t", "c")
+	if got, err := s.Compose("DEFAULT ("+p+")", map[string]string{id: "1"}); err != nil || got != "DEFAULT (1)" {
+		t.Errorf("compose: %q, %v", got, err)
+	}
+	if _, err := s.Compose("DEFAULT ("+p+")", nil); err == nil {
+		t.Error("compose without a fill accepted")
+	}
+	if _, err := s.Compose(p+p, map[string]string{id: "1"}); err == nil {
+		t.Error("compose with a doubled placeholder accepted")
+	}
+}
+
+func TestGapsAreOrderedByTableKindAndSite(t *testing.T) {
+	s := newSites(t, nil)
+	for _, g := range []Gap{
+		{Kind: Type, Table: "b", Column: "a"},
+		{Kind: Check, Table: "a", Object: "z"},
+		{Kind: Default, Table: "a", Column: "y"},
+		{Kind: Default, Table: "a", Column: "x"},
+	} {
+		if _, err := s.Resolve(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var order []string
+	for _, g := range s.Gaps() {
+		order = append(order, g.Table+"/"+string(g.Kind)+"/"+g.Site())
+	}
+	if got := strings.Join(order, " "); got != "a/default/x a/default/y a/check/z b/type/a" {
+		t.Errorf("order = %s", got)
+	}
+}
+
+func TestResolveIsSafeConcurrently(t *testing.T) {
+	s := newSites(t, nil)
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = s.Resolve(Gap{Kind: Default, Table: "t", Column: fmt.Sprintf("c%d", i%8)})
+		}()
+	}
+	wg.Wait()
+	if n := len(s.Gaps()); n != 8 {
+		t.Errorf("recorded %d gaps, want 8", n)
+	}
+}
+
+func TestMentionedScansIdentifiersOutsideLiterals(t *testing.T) {
+	table := []driver.Column{
+		{Name: "qty", DataType: "int"},
+		{Name: "Unit Price", DataType: "decimal", Precision: 10, Scale: 2},
+		{Name: "note", DataType: "nvarchar", MaxLength: -1},
+		{Name: "code", DataType: "char", MaxLength: 3},
+	}
+	expr := "[Unit Price] * QTY + len('note') + `x`"
+	got := Mentioned(expr, table)
+	want := []ColumnRef{{Name: "qty", SourceType: "int"}, {Name: "Unit Price", SourceType: "decimal(10,2)"}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("Mentioned(%q) = %+v, want %+v", expr, got, want)
+	}
+	if got := Mentioned(`"code" = 'it''s note'`, table); len(got) != 1 || got[0].Name != "code" {
+		t.Errorf("quoted identifier and escaped literal: %+v", got)
+	}
+	involved := Involving(table[2], "upper(note) + qty", table)
+	if len(involved) != 2 || involved[0].Name != "note" || involved[0].SourceType != "nvarchar(max)" || involved[1].Name != "qty" {
+		t.Errorf("Involving = %+v", involved)
+	}
+}
+
+func TestSourceTypeDescribesTheColumn(t *testing.T) {
+	p := 3
+	cases := map[string]driver.Column{
+		"varchar(20)":   {DataType: "varchar", MaxLength: 20},
+		"nvarchar(max)": {DataType: "nvarchar", MaxLength: -1},
+		"decimal(18,4)": {DataType: "decimal", Precision: 18, Scale: 4},
+		"datetime2(3)":  {DataType: "datetime2", DatetimePrecision: &p},
+		"int unsigned":  {DataType: "int", IsUnsigned: true},
+		"enum 'a'|'b'":  {DataType: "enum", EnumValues: []string{"'a'", "'b'"}},
+		"hierarchyid":   {DataType: "hierarchyid"},
+	}
+	for want, col := range cases {
+		if got := SourceType(col); got != want {
+			t.Errorf("SourceType(%+v) = %q, want %q", col, got, want)
+		}
+	}
+}
+
+func TestUnknownTypeErrorKeepsTextAndUnwraps(t *testing.T) {
+	cause := errors.New("unknown type")
+	err := NewUnknownTypeError("frob", cause)
+	if err.Error() != `unsupported source type "frob"` || !errors.Is(err, cause) {
+		t.Errorf("error = %v", err)
+	}
+}

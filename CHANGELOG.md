@@ -32,6 +32,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through the expression IR, and accepted output is byte-identical to the
   default renderer. `Renderer.PrimaryKeyName` returns the primary key name
   the table statement emits.
+- **Gap mode in the DDL renderer** (`Renderer.WithGaps`, package
+  `internal/ddl/gaps`) for PostgreSQL, SQL Server and MySQL targets.
+  Instead of refusing a site that only a legacy rewrite could translate,
+  the renderer records a gap and renders a placeholder or a supplied fill
+  inside SMT's own fixed wrapper. Gaps cover a DEFAULT or CHECK outside the
+  expression IR, computed columns, filtered indexes and plain columns of
+  an unknown type. Output with no gaps is byte-identical to strict mode,
+  and `RendererVersion` is unchanged. This is phase 2 of the
+  [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md). Nothing
+  calls it yet.
 
 ## [1.6.0] - 2026-12-18
 
