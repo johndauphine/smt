@@ -26,9 +26,13 @@ import (
 	"github.com/johndauphine/smt/internal/logging"
 )
 
+// GapVerified is the status of a gap that passed all three gates. Callers
+// outside the package, such as the CLI report, count verified gaps by it.
+const GapVerified = "verified"
+
 // Gap statuses and the reasons an unverified gap gives.
 const (
-	gapVerified = "verified"
+	gapVerified = GapVerified
 	// gapNotJudged marks a gap in a run that stopped before its gates ran.
 	gapNotJudged = "gap_not_judged"
 	// gapNotExercised fails gate 1: the suite never drove the gap.

@@ -165,8 +165,8 @@ smt -c migration.yaml create --generation hybrid \
 - It needs native scratch and a live source catalog, so `--draft-only` and
   `--source-ddl` are refused. Nothing is applied.
 - The report lists every gap with its status and reason, then
-  `Gaps N found, N verified, N unverified. Translator calls N.` A schema
-  with no gaps makes no translator call. Any unverified gap caps the run at
+  `Gaps N found, N verified, N unverified. Translator calls N.`, also for
+  a schema with no gaps, which makes no translator call. Any unverified gap caps the run at
   `incomplete`, so SQL is written with `--out` only when every gap is
   verified.
 - `smt ai replay` renders the selected attempt again from the saved

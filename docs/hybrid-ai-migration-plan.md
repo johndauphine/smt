@@ -947,8 +947,8 @@ program, and the translator writes only the fragments at its gaps.
   requires the same bytes, names and provenance. The scratch factory then
   renders and checks the program once more. A bundle whose gap list
   differs from its catalog's skeleton is refused.
-- **CLI.** `smt create --generation hybrid` still refuses. Wiring it to
-  `PlanHybrid` waits for the owner's call.
+- **CLI.** Phase 3 left `smt create --generation hybrid` refusing. Phase
+  5 wired it to `PlanHybrid` (decision 10).
 
 The hermetic tests run the workflow end to end with a scripted
 translator against the fake native database. They cover:

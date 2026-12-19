@@ -28,6 +28,8 @@ func TestResolveSelectionHybrid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mode, err := ResolveSelection(tt.sel)
 			if tt.wantErr != "" {
+				// The --verify refusal returns the resolved mode with its
+				// error; every other refusal returns no mode.
 				if err == nil || mode == Hybrid && !tt.sel.Verify || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("want error containing %q, got %q, %v", tt.wantErr, mode, err)
 				}

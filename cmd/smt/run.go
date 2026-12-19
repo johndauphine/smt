@@ -36,7 +36,7 @@ func createCommandWith(backend *aiCreateBackend) *cli.Command {
 		Flags: []cli.Flag{
 			fidelityFlag(),
 			labTrustFlag(), evidenceKeyFlag(), dataDirFlag(),
-			&cli.StringFlag{Name: "generation", Usage: "Generation mode: auto, ai, or deterministic"},
+			&cli.StringFlag{Name: "generation", Usage: "Generation mode: auto, ai, deterministic, or hybrid (experimental)"},
 			&cli.StringFlag{Name: "source-ddl", Usage: "Read a source-dialect SQL file for AI rehearsal in isolated scratch databases"},
 			&cli.BoolFlag{Name: "draft-only", Usage: "Prepare an inert AI draft without rehearsal"},
 			&cli.BoolFlag{Name: "allow-cloud", Usage: "Permit this run to disclose selected schema to the configured remote migration roles"},

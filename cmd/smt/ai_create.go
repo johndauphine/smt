@@ -101,8 +101,8 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		}
 		// A templated mode was provisionally treated as deterministic above.
 		// Now that it is expanded, resolve again with the real value, so a
-		// template that names a recognised but unavailable mode (hybrid) is
-		// refused rather than silently run deterministically. Overrides and
+		// template that names an AI mode (ai or hybrid), which templates
+		// cannot enrol, is refused rather than silently run deterministically. Overrides and
 		// the TUI keep winning exactly as they do for a literal mode. This
 		// still runs before any pool, credential use or model call.
 		if templatedMode {
@@ -284,7 +284,7 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	if s.Verify {
 		fmt.Fprintln(c.App.Writer, "Generation mode deterministic selected. Verifying the renderer's output in scratch. Nothing is applied.")
 	} else {
-		fmt.Fprintf(c.App.Writer, "Generation mode %s selected by migration configuration\n", mode)
+		fmt.Fprintf(c.App.Writer, "Generation mode %s selected\n", mode)
 	}
 	if mode == migration.Hybrid {
 		fmt.Fprintln(c.App.Writer, "Hybrid: SMT's renderer writes the DDL and the translator writes only the fragments it refuses. Nothing is applied.")
@@ -345,7 +345,7 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	} else {
 		result, err = migration.Plan(ctx, request, deps)
 	}
-	writeAIReport(c.App.Writer, result.Bundle.Report)
+	writeAIReport(c.App.Writer, result.Bundle.Report, result.Bundle.Hybrid)
 	migration.WriteEvidenceFindings(c.App.Writer, result.Bundle)
 	if result.Digest != "" {
 		fmt.Fprintf(c.App.Writer, "Evidence SHA-256 %s\n", result.Digest)

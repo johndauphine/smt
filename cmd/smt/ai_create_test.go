@@ -353,30 +353,46 @@ func TestHybridCreateRouting(t *testing.T) {
 				Scratch: draftValidator{t}, Artifacts: &migration.MemoryArtifacts{}}, nil
 		},
 	}
-	report, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "hybrid", "--allow-cloud")
-	if err == nil || !strings.Contains(err.Error(), "hybrid_program_requires_native_scratch") {
-		t.Fatalf("hybrid did not reach PlanHybrid: %v\n%s", err, report)
+	// The remote roles need consent before any setup.
+	if _, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "hybrid"); err == nil || !strings.Contains(err.Error(), "requires --allow-cloud") {
+		t.Fatalf("remote hybrid roles ran without consent: %v", err)
 	}
-	if len(described) != 2 || len(calls) != 0 {
-		t.Fatalf("described %d roles, %d model calls", len(described), len(calls))
-	}
-	for _, want := range []string{"Generation mode hybrid selected", "the translator writes only the fragments", "translator uses fixture", "test_author uses fixture"} {
-		if !strings.Contains(report, want) {
-			t.Errorf("report lacks %q:\n%s", want, report)
+	// The flag and a configuration pin both reach PlanHybrid.
+	for _, run := range []struct {
+		name  string
+		raw   string
+		flags []string
+	}{
+		{"flag", createRoutingYAML, []string{"--generation", "hybrid", "--allow-cloud"}},
+		{"config pin", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--allow-cloud"}},
+	} {
+		described, calls = nil, nil
+		report, err := runAICommandTest(t, run.raw, backend, run.flags...)
+		if err == nil || !strings.Contains(err.Error(), "hybrid_program_requires_native_scratch") {
+			t.Fatalf("%s: hybrid did not reach PlanHybrid: %v\n%s", run.name, err, report)
+		}
+		if len(described) != 2 || len(calls) != 0 {
+			t.Fatalf("%s: described %d roles, %d model calls", run.name, len(described), len(calls))
+		}
+		for _, want := range []string{"Generation mode hybrid selected", "the translator writes only the fragments", "translator uses fixture", "test_author uses fixture"} {
+			if !strings.Contains(report, want) {
+				t.Errorf("%s: report lacks %q:\n%s", run.name, want, report)
+			}
 		}
 	}
 }
 
 // TestHybridGapReport pins the gap lines phase 5 records per run: each
 // gap's status and reason, then the totals and translator calls. A run
-// without gaps prints none of them.
+// without gaps prints none of them unless it is hybrid, which records its
+// totals.
 func TestHybridGapReport(t *testing.T) {
 	report := migration.Report{DDLCalls: 3, Gaps: []migration.GapReport{
-		{ID: "default:t:c", Kind: "default", Table: "t", Status: "verified"},
+		{ID: "default:t:c", Kind: "default", Table: "t", Status: migration.GapVerified},
 		{ID: "check:t:ck", Kind: "check", Table: "t", Status: "unverified", Reason: "gap_not_exercised"},
 	}}
 	var b bytes.Buffer
-	writeHybridGaps(&b, report)
+	writeHybridGaps(&b, report, true)
 	want := `Gap "default:t:c" "default" on "t": "verified" "".
 Gap "check:t:ck" "check" on "t": "unverified" "gap_not_exercised".
 Gaps 2 found, 1 verified, 1 unverified. Translator calls 3.
@@ -384,9 +400,16 @@ Gaps 2 found, 1 verified, 1 unverified. Translator calls 3.
 	if b.String() != want {
 		t.Fatalf("gap report:\n%s", b.String())
 	}
+	// A hybrid run with no gaps still records its totals; any other run
+	// without gaps prints nothing.
 	b.Reset()
-	writeHybridGaps(&b, migration.Report{DDLCalls: 1})
+	writeHybridGaps(&b, migration.Report{}, true)
+	if b.String() != "Gaps 0 found, 0 verified, 0 unverified. Translator calls 0.\n" {
+		t.Fatalf("hybrid run without gaps printed %q", b.String())
+	}
+	b.Reset()
+	writeHybridGaps(&b, migration.Report{DDLCalls: 1}, false)
 	if b.Len() != 0 {
-		t.Fatalf("report without gaps printed %q", b.String())
+		t.Fatalf("plain AI report printed %q", b.String())
 	}
 }

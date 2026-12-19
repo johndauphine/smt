@@ -54,7 +54,7 @@ func aiCommandRuntime(replay *migration.ReplayDependencies, edge aiRuntimeIO) *c
 					}
 					return nil
 				}
-				writeAIReport(c.App.Writer, loaded.Bundle.Report)
+				writeAIReport(c.App.Writer, loaded.Bundle.Report, loaded.Bundle.Hybrid)
 				migration.WriteEvidenceFindings(c.App.Writer, loaded.Bundle)
 				if !loaded.Authenticated {
 					fmt.Fprintln(c.App.Writer, "Recorded outcome only. Replay requires independently authenticated evidence.")
@@ -83,7 +83,7 @@ func aiCommandRuntime(replay *migration.ReplayDependencies, edge aiRuntimeIO) *c
 				deps = &fresh
 			}
 			result, err := migration.Replay(ctx, uuid.NewString(), loaded.Bundle, loaded.Digest, *deps)
-			writeAIReport(c.App.Writer, result.Bundle.Report)
+			writeAIReport(c.App.Writer, result.Bundle.Report, result.Bundle.Hybrid)
 			migration.WriteEvidenceFindings(c.App.Writer, result.Bundle)
 			if result.Digest != "" {
 				fmt.Fprintf(c.App.Writer, "Evidence SHA-256 %s\n", result.Digest)
@@ -263,7 +263,9 @@ func aiOperationError(err error) error {
 	return exitcodes.NewExitError(err, code)
 }
 
-func writeAIReport(w io.Writer, report migration.Report) {
+// writeAIReport prints a run's report. hybrid marks a hybrid bundle, whose
+// gap totals are printed even when the schema had no gap.
+func writeAIReport(w io.Writer, report migration.Report, hybrid bool) {
 	fmt.Fprintf(w, "AI migration %q (%q to %q): %q\n", report.RunID, report.SourceEngine, report.TargetEngine, report.Outcome)
 	fmt.Fprintf(w, "Tables %q. Required operations %q. Untested %q.\n", report.Tables, report.Required, report.Untested)
 	if report.CandidateAuthor != "" {
@@ -292,7 +294,7 @@ func writeAIReport(w io.Writer, report migration.Report) {
 	if len(report.CoverageGaps) > 0 {
 		fmt.Fprintf(w, "Coverage gaps %q.\n", report.CoverageGaps)
 	}
-	writeHybridGaps(w, report)
+	writeHybridGaps(w, report, hybrid)
 	for i, attempt := range report.Attempts {
 		counts := attempt.Counts
 		fmt.Fprintf(w, "Attempt %d stage %q %q with %d matched, %d different, %d unverified.\n",
@@ -381,15 +383,16 @@ func (o *aiOutput) publish(script string) error {
 
 // writeHybridGaps reports a hybrid run's gaps: each one's status and
 // reason from the gap gates, then the totals and the translator calls the
-// phase 5 qualification records. Gap IDs and source names only; fills and
-// expressions stay in the evidence bundle.
-func writeHybridGaps(w io.Writer, report migration.Report) {
-	if len(report.Gaps) == 0 {
+// phase 5 qualification records. A hybrid run with no gap still prints its
+// totals, so zero translator calls are on record. Gap IDs and source names
+// only; fills and expressions stay in the evidence bundle.
+func writeHybridGaps(w io.Writer, report migration.Report, hybrid bool) {
+	if !hybrid && len(report.Gaps) == 0 {
 		return
 	}
 	verified := 0
 	for _, g := range report.Gaps {
-		if g.Status == "verified" {
+		if g.Status == migration.GapVerified {
 			verified++
 		}
 		fmt.Fprintf(w, "Gap %q %q on %q: %q %q.\n", g.ID, g.Kind, g.Table, g.Status, g.Reason)
