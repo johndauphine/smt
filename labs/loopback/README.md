@@ -1,0 +1,90 @@
+# Loopback scratch-lab kit (development only)
+
+`smtlab.py` stands up six local database servers that satisfy the
+experimental AI migration's scratch rules, so hybrid and AI generation can
+be measured on a developer machine. It is a qualification aid for phase 5
+of the [hybrid AI migration plan](../../docs/hybrid-ai-migration-plan.md),
+not a product feature.
+
+> **Never point this kit at a real server.** Every port binds to
+> `127.0.0.1`, every connection is a `docker compose exec` into this
+> project's own containers, and the generated passwords, TLS keys and
+> trust files under `$SMTLAB_HOME` (default `~/.smt-lab`, mode 0700) are
+> lab-only. The kit writes its own SMT provider file and never reads your
+> secrets file.
+
+## Requirements
+
+Docker with Compose, Python 3.11+ (standard library only), `openssl` and
+`curl`. SQL Server runs as `linux/amd64`, so Apple silicon uses emulation.
+Build `./smt` first with `make build`.
+
+## Servers
+
+| Service | Port | Image | Role |
+|---|---|---|---|
+| `pg-meta` | 55432 | `postgres:16-alpine` | PostgreSQL source fixtures |
+| `pg-lab` | 55433 | `postgres:16-alpine` | PostgreSQL scratch slots |
+| `mysql-meta` | 53306 | `mysql:8.4` | MySQL source fixtures |
+| `mysql-lab` | 53307 | `mysql:8.4` | MySQL scratch slots |
+| `mssql-meta` | 51433 | `mcr.microsoft.com/mssql/server:2022-latest` | SQL Server source fixtures |
+| `mssql-lab` | 51434 | `mcr.microsoft.com/mssql/server:2022-latest` | SQL Server scratch slots |
+
+Each server requires TLS from a private CA. SMT pins each leaf's SPKI
+SHA-256. Each lab server holds two slots, `srcslot` and `tgtslot`, with
+the builder and writer principals, the `smt_guard` marker and, on MySQL,
+the administrator identity view that
+[live acceptance](../../docs/live-acceptance.md#experimental-ai-scratch-acceptance)
+describes. MySQL checks `PROCESS` against the invoker when a view reads
+`INNODB_TABLES` directly, so each MySQL view reads a fixed definer
+function, as that page prescribes.
+
+## Fixtures
+
+| Fixture | Engine | Source | License |
+|---|---|---|---|
+| CRM | all three | `testdata/crm` in this repository | this repository's license |
+| Pagila | PostgreSQL | `devrimgunduz/pagila` at commit `23f7fe7`, SHA-256 pinned | PostgreSQL License |
+| Sakila | MySQL | `downloads.mysql.com/docs/sakila-db.tar.gz` (`sakila-schema.sql`), SHA-256 pinned | BSD |
+| Northwind | SQL Server | `microsoft/sql-server-samples` at commit `f0c567a` (`instnwnd.sql`), SHA-256 pinned | MIT |
+
+Pagila is pinned before its PostgreSQL 18 changes. The downloads are
+verified against their pinned SHA-256 before loading. Only schema DDL
+reaches SMT; the sample rows stay on the metadata servers.
+
+## Commands
+
+```bash
+labs/loopback/smtlab.py up
+```
+
+```bash
+labs/loopback/smtlab.py provision
+```
+
+```bash
+labs/loopback/smtlab.py trust --translator local-migration --test-author local-migration
+```
+
+```bash
+labs/loopback/smtlab.py sweep --label my-sweep --repeat 3
+```
+
+```bash
+labs/loopback/smtlab.py down
+```
+
+`trust` writes one `lab-trust.json` and `migration.yaml` per run
+(`<fixture>-<source>-<target>`, 18 in all) and the provider file
+`smt-secrets.yaml`. It names two providers: `local-migration` (LM Studio
+on `127.0.0.1:1234`) and `claude-migration` (Anthropic, key taken from
+`ANTHROPIC_API_KEY`).
+
+`sweep` runs `smt create --generation hybrid` once per run and attempt.
+Each attempt keeps its own data directory and transcript under
+`evidence/<label>/<run>/<attempt>`, so failed attempts are preserved. The
+sweep records SMT's own report fields in `summary.json`: verdict, stop
+code, catalog gaps by reason, gaps found, verified and unverified, and
+translator calls. It never retries, edits or selects anything itself. A
+sweep over runs whose roles name `claude-migration` sends source DDL (no
+data) to Anthropic and refuses to start without `--allow-remote`.

@@ -95,6 +95,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Replay recomputes every status from the saved evidence. Hybrid bundles
   saved before the gates existed no longer replay.
 
+- **Loopback scratch-lab kit** (`labs/loopback`, development only).
+  It runs six local servers with pinned TLS, the scratch slots and
+  MySQL identity views SMT requires, CRM plus Pagila, Sakila and
+  Northwind fixtures, and a `sweep` command that records SMT's own
+  report fields per run. The first sweep's hybrid admission baseline
+  is in the feature matrix.
+
 ### Changed
 
 - **Connected test proposals may add rejection cases.** Up to eight
@@ -119,6 +126,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   column's default.
 
 ### Fixed
+
+- The AI migration SQL Server read-only checks accept SQL Server 2022's
+  `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION`, which
+  `VIEW DEFINITION` implies. Every SQL Server 2022 metadata reader
+  previously stopped with `catalog_unavailable`.
 
 - **Connected test scenarios no longer fail on link tables**
   ([#260](https://github.com/johndauphine/smt/issues/260)). A positive

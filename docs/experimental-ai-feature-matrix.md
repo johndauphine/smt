@@ -40,6 +40,39 @@ diagnostics. Collation and identity seed and mode are known renderer gaps
 [#270](https://github.com/johndauphine/smt/issues/270)) and are reported
 as differences.
 
+## Hybrid admission on untuned schemas
+
+On 19 December 2026 UTC, `smt create --generation hybrid` ran once in each
+of 18 directions: SMT's CRM fixture from each engine, Pagila from
+PostgreSQL, Sakila from MySQL and Northwind from SQL Server, each to all
+three targets. The schemas were loaded unchanged. The labs came from the
+[loopback lab kit](../labs/loopback/README.md) and used PostgreSQL 16.13,
+MySQL 8.4.13 and SQL Server 16.0.4250.1.
+
+**Admission rate: 0 of 18.** Every run stopped at preflight with
+`catalog_outside_hybrid_scope`, before any model call. No renderer gaps
+were found, verified or left unverified, and no translator calls were
+made. The verdict does not depend on the target or the model.
+
+| Source schema | Catalog gaps | Outside compiler type or collation scope | Non-numeric defaults | Other |
+|---|---|---|---|---|
+| CRM, PostgreSQL | 156 | 107 | 46 | 3 computed expressions |
+| CRM, MySQL | 162 | 94 | 29 | 20 column features, 13 identity, 6 other |
+| CRM, SQL Server | 143 | 113 | 28 | 2 computed expressions |
+| Pagila | 314 | 99 | 86 | 56 non-plain tables, 56 inheritance, 15 triggers, 2 other |
+| Sakila | 89 | 43 | 16 | 15 column features, 13 identity, 2 index features |
+| Northwind | 84 | 68 | 0 | 16 constraint or index state |
+
+The compiler's typed scope admits numerics, a few binary-collated text
+and LOB types, `date`, local timestamps and `time`. Bounded `varchar`
+with a default collation, `timestamptz`, `uuid` and most defaults fall
+outside it, and those appear in almost every real table. Widening that
+scope is the next step. Re-measure admission after it.
+
+Bringing the labs up surfaced one product fix. SQL Server 2022 reports
+`VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
+by `VIEW DEFINITION`. The metadata read-only check now accepts them.
+
 ## Mixed order and payment schemas
 
 OpenAI `gpt-6.3-astra` generated both the tests and DDL in separate calls.

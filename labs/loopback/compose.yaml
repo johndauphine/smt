@@ -1,0 +1,100 @@
+# SMT loopback scratch lab: development only.
+#
+# Six servers, two per engine. Each "meta" server holds the source schemas
+# SMT reads (CRM plus one public schema); each "lab" server holds the two
+# administrator-provisioned scratch slots (srcslot, tgtslot) SMT rehearses
+# in. Every port binds to 127.0.0.1 only. Never point this kit at a real
+# server, and never expose these ports beyond the loopback interface.
+#
+# Do not run this file directly: `labs/loopback/smtlab.py up` generates the
+# TLS material and admin passwords under $SMTLAB_HOME (default ~/.smt-lab)
+# and passes them in through --env-file.
+
+name: smtlab
+
+x-postgres: &postgres
+  image: postgres:16-alpine
+  environment:
+    POSTGRES_PASSWORD: ${SMTLAB_PG_ADMIN_PASSWORD:?run smtlab.py up}
+  # PostgreSQL refuses a key it does not own, so copy the bind-mounted
+  # material into place with the right owner before starting the server.
+  entrypoint:
+    - sh
+    - -c
+    - >-
+      install -o postgres -g postgres -m 0600 /tls-src/server.key /var/lib/postgresql/server.key &&
+      install -o postgres -g postgres -m 0644 /tls-src/server.crt /var/lib/postgresql/server.crt &&
+      exec docker-entrypoint.sh postgres -c ssl=on
+      -c ssl_cert_file=/var/lib/postgresql/server.crt
+      -c ssl_key_file=/var/lib/postgresql/server.key
+      -c ssl_min_protocol_version=TLSv1.2 -c timezone=UTC
+
+x-mysql: &mysql
+  image: mysql:8.4
+  environment:
+    MYSQL_ROOT_PASSWORD: ${SMTLAB_MYSQL_ADMIN_PASSWORD:?run smtlab.py up}
+  # UTC, strict sql_mode (the 8.4 default) and TLS-only remote clients.
+  # The admin client inside the container uses the local socket.
+  entrypoint:
+    - sh
+    - -c
+    - >-
+      mkdir -p /etc/mysql-tls &&
+      install -o mysql -g mysql -m 0600 /tls-src/server.key /etc/mysql-tls/server.key &&
+      install -m 0644 /tls-src/server.crt /tls-src/ca.crt /etc/mysql-tls/ &&
+      exec docker-entrypoint.sh mysqld
+      --ssl-ca=/etc/mysql-tls/ca.crt --ssl-cert=/etc/mysql-tls/server.crt
+      --ssl-key=/etc/mysql-tls/server.key --require-secure-transport=ON
+      --tls-version=TLSv1.2,TLSv1.3 --default-time-zone=+00:00
+
+x-mssql: &mssql
+  image: mcr.microsoft.com/mssql/server:2022-latest
+  platform: linux/amd64
+  user: root
+  environment:
+    ACCEPT_EULA: "Y"
+    MSSQL_SA_PASSWORD: ${SMTLAB_MSSQL_ADMIN_PASSWORD:?run smtlab.py up}
+  # SQL Server reads its certificate from mssql.conf; force encryption so
+  # every client session is TLS.
+  entrypoint:
+    - bash
+    - -c
+    - >-
+      mkdir -p /var/opt/mssql/tls &&
+      install -m 0600 /tls-src/server.key /var/opt/mssql/tls/server.key &&
+      install -m 0644 /tls-src/server.crt /var/opt/mssql/tls/server.crt &&
+      printf '[network]\ntlscert = /var/opt/mssql/tls/server.crt\ntlskey = /var/opt/mssql/tls/server.key\ntlsprotocols = 1.2\nforceencryption = 1\n'
+      > /var/opt/mssql/mssql.conf &&
+      exec /opt/mssql/bin/sqlservr
+
+services:
+  pg-meta:
+    <<: *postgres
+    hostname: smtlab-pg-meta
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: ["${SMTLAB_HOME:?}/tls/pg-meta:/tls-src:ro"]
+  pg-lab:
+    <<: *postgres
+    hostname: smtlab-pg-lab
+    ports: ["127.0.0.1:55433:5432"]
+    volumes: ["${SMTLAB_HOME:?}/tls/pg-lab:/tls-src:ro"]
+  mysql-meta:
+    <<: *mysql
+    hostname: smtlab-mysql-meta
+    ports: ["127.0.0.1:53306:3306"]
+    volumes: ["${SMTLAB_HOME:?}/tls/mysql-meta:/tls-src:ro"]
+  mysql-lab:
+    <<: *mysql
+    hostname: smtlab-mysql-lab
+    ports: ["127.0.0.1:53307:3306"]
+    volumes: ["${SMTLAB_HOME:?}/tls/mysql-lab:/tls-src:ro"]
+  mssql-meta:
+    <<: *mssql
+    hostname: smtlabmssqlmeta
+    ports: ["127.0.0.1:51433:1433"]
+    volumes: ["${SMTLAB_HOME:?}/tls/mssql-meta:/tls-src:ro"]
+  mssql-lab:
+    <<: *mssql
+    hostname: smtlabmssqllab
+    ports: ["127.0.0.1:51434:1433"]
+    volumes: ["${SMTLAB_HOME:?}/tls/mssql-lab:/tls-src:ro"]

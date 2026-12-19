@@ -102,19 +102,7 @@ func (s *nativeMetadataSource) ReadCatalog(ctx context.Context) (Catalog, error)
 		}
 	} else {
 		var allowed bool
-		err := pinned.QueryRowContext(ctx, `SELECT CONVERT(bit,CASE WHEN IS_SRVROLEMEMBER('sysadmin')=0
-			AND USER_NAME()<>'dbo' AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'SERVER')
-				WHERE permission_name NOT IN ('CONNECT SQL','VIEW ANY DATABASE','VIEW ANY DEFINITION'))
-			AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'DATABASE')
-				WHERE permission_name NOT IN ('CONNECT','VIEW DEFINITION','SELECT','VIEW DATABASE STATE',
-				'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION','VIEW ANY COLUMN MASTER KEY DEFINITION'))
-			AND NOT EXISTS(SELECT 1 FROM sys.objects o JOIN sys.schemas s ON o.schema_id=s.schema_id
-				WHERE s.name=@p1 AND (HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','INSERT')=1
-				OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','UPDATE')=1
-				OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','DELETE')=1
-				OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','ALTER')=1
-				OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','CONTROL')=1))
-			THEN 1 ELSE 0 END)`, t.Namespace).Scan(&allowed)
+		err := pinned.QueryRowContext(ctx, mssqlMetadataPrivileges, t.Namespace).Scan(&allowed)
 		if err != nil || !allowed {
 			return Catalog{}, fmt.Errorf("SQL Server metadata principal is not read-only")
 		}
@@ -156,3 +144,26 @@ func SupportedTargetVersion(engine, version string) bool {
 	}
 	return false
 }
+
+// mssqlMetadataPrivileges reports whether the SQL Server metadata principal
+// is read-only: no sysadmin, not dbo, only view-class server and database
+// permissions, and no write, ALTER or CONTROL on the source schema (@p1).
+// SQL Server 2022 splits VIEW DEFINITION into granular permissions and
+// reports the implied VIEW SECURITY DEFINITION and VIEW PERFORMANCE
+// DEFINITION (and their server-level VIEW ANY forms) as effective grants.
+// They are read-only, so the allowlists accept them.
+const mssqlMetadataPrivileges = `SELECT CONVERT(bit,CASE WHEN IS_SRVROLEMEMBER('sysadmin')=0
+	AND USER_NAME()<>'dbo' AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'SERVER')
+		WHERE permission_name NOT IN ('CONNECT SQL','VIEW ANY DATABASE','VIEW ANY DEFINITION',
+			'VIEW ANY SECURITY DEFINITION','VIEW ANY PERFORMANCE DEFINITION'))
+	AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'DATABASE')
+		WHERE permission_name NOT IN ('CONNECT','VIEW DEFINITION','SELECT','VIEW DATABASE STATE',
+		'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION','VIEW ANY COLUMN MASTER KEY DEFINITION',
+		'VIEW SECURITY DEFINITION','VIEW PERFORMANCE DEFINITION'))
+	AND NOT EXISTS(SELECT 1 FROM sys.objects o JOIN sys.schemas s ON o.schema_id=s.schema_id
+		WHERE s.name=@p1 AND (HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','INSERT')=1
+		OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','UPDATE')=1
+		OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','DELETE')=1
+		OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','ALTER')=1
+		OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','CONTROL')=1))
+	THEN 1 ELSE 0 END)`
