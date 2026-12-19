@@ -112,3 +112,38 @@ func TestResolveSelectionExistingModesUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// --verify rehearses the deterministic renderer's output: it needs that
+// mode, a configured test author and labs, and it never applies. Unlike
+// plain deterministic generation it may disclose to a remote test author.
+func TestResolveSelectionVerify(t *testing.T) {
+	base := Selection{Override: Deterministic, Configured: true, Verify: true}
+	if mode, err := ResolveSelection(base); err != nil || mode != Deterministic {
+		t.Fatalf("verify = %q, %v", mode, err)
+	}
+	cloud := base
+	cloud.AllowCloud = true
+	if _, err := ResolveSelection(cloud); err != nil {
+		t.Fatalf("verify with a remote test author refused: %v", err)
+	}
+	refused := map[string]func(*Selection){
+		"auto resolves to ai": func(s *Selection) { s.Override = "" },
+		"explicit ai":         func(s *Selection) { s.Override = AI },
+		"hybrid":              func(s *Selection) { s.Override = Hybrid },
+		"tui":                 func(s *Selection) { s.InteractiveUI = true },
+		"draft":               func(s *Selection) { s.Draft = true },
+		"apply":               func(s *Selection) { s.Apply = true },
+		"apply suggested":     func(s *Selection) { s.ApplySuggested = true },
+		"no migration roles":  func(s *Selection) { s.Configured = false },
+		"legacy ai review":    func(s *Selection) { s.LegacyAI = true },
+		"opt-in fidelity":     func(s *Selection) { s.NonLegacyFidelity = true },
+		"lossy unknown types": func(s *Selection) { s.LossyFallback = true },
+	}
+	for name, edit := range refused {
+		s := base
+		edit(&s)
+		if mode, err := ResolveSelection(s); err == nil {
+			t.Errorf("%s: resolved to %q", name, mode)
+		}
+	}
+}

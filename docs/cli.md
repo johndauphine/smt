@@ -229,6 +229,15 @@ rehearse an operator-supplied schema SQL file. It requires both scratch
 slots and rejects live connection details, table filters, `--source-schema`,
 drafts and deterministic mode. See [file input and accepted DDL](experimental-ai-migration.md#use-a-source-sql-file).
 
+`smt create --generation deterministic --verify` rehearses SMT's own
+deterministic DDL in the attested scratch labs instead of writing or
+applying it. The configured test author writes and freezes the suite, and
+no translator is described or called. It needs the same `ai_migration`
+block, lab trust and, for a remote test author, `--allow-cloud`. It refuses
+`--apply`, `--apply-suggested`, `--draft-only`, `--source-ddl`, the TUI,
+legacy AI review or fixes, opt-in fidelity and lossy fallback. See
+[verify the deterministic renderer](experimental-ai-migration.md#verify-the-deterministic-renderer).
+
 Ordinary AI create saves exact verified SQL under its private run directory.
 Use `--out FILE` for an explicit export after successful verification.
 Drafts, differences and errors preserve an existing file. Set

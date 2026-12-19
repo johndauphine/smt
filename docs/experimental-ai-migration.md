@@ -111,6 +111,41 @@ have `VIEW DEFINITION` scoped to the selected schema. SMT pins SQL Server
 session options including `ARITHABORT ON` on metadata and lab connections.
 This changes no database or server defaults.
 
+## Verify the deterministic renderer
+
+`--verify` checks the DDL that deterministic `smt create` would generate,
+using the same scratch labs, frozen suite and evidence as AI generation.
+SMT renders the candidate itself from the checked source catalog, so the
+run has no translator and makes no correction attempts.
+
+```sh
+smt -c migration.yaml create --generation deterministic --verify \
+  --lab-trust /absolute/private/admin-trust.json \
+  --data-dir /absolute/private/evidence
+```
+
+- The configuration keeps its `ai_migration` block. Only the test author
+  is described, given credentials and called. Add `--allow-cloud` when that
+  role is remote.
+- The renderer runs with legacy fidelity and refuses unknown types, as
+  ordinary deterministic create does. A configuration that selects opt-in
+  fidelity, lossy fallback or legacy AI review is refused rather than
+  verified under different settings.
+- The candidate is rendered unqualified and runs in the leased namespace.
+  SMT refuses catalogs outside the closed scope before any statement runs:
+  computed columns, filtered or expression indexes, non-numeric defaults,
+  and checks or names the renderer could not reproduce exactly.
+- A verified result can be exported with `--out` and replayed with
+  `smt ai replay`. Replay renders the candidate again from the saved
+  catalog and runs only identical bytes. A newer renderer version refuses
+  the replay.
+- Known renderer gaps are reported as differences, not hidden. Collation
+  ([#271](https://github.com/johndauphine/smt/issues/271)) and identity
+  seed and mode ([#270](https://github.com/johndauphine/smt/issues/270))
+  are not yet carried through.
+
+Nothing is written to or applied on the configured target.
+
 ## Independent administrator prerequisites
 
 Trust binds the exact server, database, namespace, role, version, and TLS

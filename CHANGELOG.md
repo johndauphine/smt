@@ -17,6 +17,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report, its Markdown evidence and the CLI summary say who wrote the
   candidate and that no translator was called. This is step one
   of phase 1 of the [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md).
+- **Experimental `smt create --generation deterministic --verify`.** It
+  rehearses SMT's own deterministic DDL in attested scratch labs against
+  the configured test author's frozen suite. SMT renders the candidate
+  itself from the checked catalog, with no translator and no correction
+  loop. Scratch runs the renderer's exact bytes, and replay renders them
+  again and requires identical bytes. Evidence bundles move to version 4
+  and record the renderer version. Nothing is applied. See
+  [verify the deterministic renderer](docs/experimental-ai-migration.md#verify-the-deterministic-renderer).
+- **Strict expression mode in the DDL renderer**
+  (`Renderer.WithStrictExpressions`). Every DEFAULT and CHECK must render
+  through the expression IR, and accepted output is byte-identical to the
+  default renderer. `Renderer.PrimaryKeyName` returns the primary key name
+  the table statement emits.
 
 ## [1.6.0] - 2026-12-18
 

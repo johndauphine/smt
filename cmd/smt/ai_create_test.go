@@ -227,3 +227,90 @@ func TestOfflineReportWithUnusableMigrationConfig(t *testing.T) {
 		t.Fatalf("offline report tried to load configuration: %s, %v", out.String(), err)
 	}
 }
+
+// TestDeterministicVerifyRouting covers `smt create --generation
+// deterministic --verify`: the renderer writes the candidate, so only the
+// test author is described, given credentials and consent, and the run goes
+// through migration.Verify with the deterministic author and no translator.
+// The program's own rendering and scratch execution are covered in the
+// migration package; here the injected catalog is refused before scratch.
+func TestDeterministicVerifyRouting(t *testing.T) {
+	refusals := []struct {
+		name  string
+		raw   string
+		flags []string
+		want  string
+	}{
+		{"auto resolves to ai", createRoutingYAML, []string{"--verify"}, "requires deterministic generation"},
+		{"explicit ai", createRoutingYAML, []string{"--verify", "--generation", "ai"}, "requires deterministic generation"},
+		{"no migration roles", "source: {type: mssql}\ntarget: {type: postgres}\n", []string{"--verify", "--generation", "deterministic"}, "requires ai_migration"},
+		{"apply", createRoutingYAML, []string{"--verify", "--generation", "deterministic", "--apply"}, "cannot be combined"},
+		{"draft", createRoutingYAML, []string{"--verify", "--generation", "deterministic", "--draft-only"}, "cannot be combined"},
+		{"tui", createRoutingYAML, []string{"--verify", "--deterministic-ui"}, "unavailable in the TUI"},
+		{"opt-in fidelity", createRoutingYAML, []string{"--verify", "--generation", "deterministic", "--fidelity", "checked"}, "conflicts"},
+		{"no lab trust", createRoutingYAML, []string{"--verify", "--generation", "deterministic"}, "requires --lab-trust"},
+	}
+	for _, tt := range refusals {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := runAICommandTest(t, tt.raw, nil, tt.flags...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("want %q, got %v", tt.want, err)
+			}
+		})
+	}
+
+	lab := func(engine, server string) migration.LabIdentity {
+		return migration.LabIdentity{Engine: engine, Server: server, Database: "lab", Namespace: "lab", Principal: "writer-" + server,
+			Lease: "lease-" + server, Version: "1", AdministratorDesignated: true, ProtectedResourcesExcluded: true,
+			PrivilegesVerified: true, NamespaceVerified: true, CleanupReady: true}
+	}
+	var described []config.MigrationRole
+	var setupTranslator *config.MigrationRole
+	var calls []migration.Role
+	backend := &aiCreateBackend{
+		describe: func(_ context.Context, role config.MigrationRole) (migration.ProviderRoute, error) {
+			described = append(described, role)
+			return migration.ProviderRoute{Model: "fixture", Endpoint: "https://provider.invalid/v1"}, nil
+		},
+		attest: func(context.Context, *config.Config) (migration.LabIdentity, migration.LabIdentity, error) {
+			return lab("mssql", "source-lab"), lab("postgres", "target-lab"), nil
+		},
+		setup: func(_ context.Context, _ *config.Config, translator, _ config.MigrationRole, p migration.Preflight) (migration.Dependencies, error) {
+			setupTranslator = &translator
+			if p.Translator != (migration.ProviderRoute{}) {
+				t.Fatalf("a translator route reached setup: %+v", p.Translator)
+			}
+			generate := testModel(func(_ context.Context, request migration.ModelRequest) (migration.ModelResponse, error) {
+				calls = append(calls, request.Role)
+				return migration.ModelResponse{}, errors.New("no model call is expected before the catalog check")
+			})
+			return migration.Dependencies{Source: testCatalog{}, TestAuthor: generate,
+				Scratch: draftValidator{t}, Artifacts: &migration.MemoryArtifacts{}}, nil
+		},
+	}
+	flags := []string{"--verify", "--generation", "deterministic"}
+	if _, err := runAICommandTest(t, createRoutingYAML, backend, flags...); err == nil || setupTranslator != nil {
+		t.Fatalf("a remote test author reached credentials without --allow-cloud: %v", err)
+	}
+	described = nil
+	report, err := runAICommandTest(t, createRoutingYAML, backend, append(flags, "--allow-cloud")...)
+	// The injected catalog is not a current fact catalog, so the program
+	// renderer refuses it at preflight, before any model or scratch call.
+	if err == nil || !strings.Contains(err.Error(), "deterministic_program_refused") {
+		t.Fatalf("an unrenderable catalog was not refused: %v\n%s", err, report)
+	}
+	if len(described) != 1 || described[0].Provider != "tester" {
+		t.Fatalf("described roles = %+v, want only the test author", described)
+	}
+	if setupTranslator == nil || *setupTranslator != (config.MigrationRole{}) || len(calls) != 0 {
+		t.Fatalf("translator role %+v reached setup or models were called: %v", setupTranslator, calls)
+	}
+	for _, want := range []string{"Generation mode deterministic selected", "translator unused", "test_author uses fixture", `Candidate written by "deterministic"; no translator calls.`} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "Generation mode ai selected") {
+		t.Errorf("report claims AI generation:\n%s", report)
+	}
+}

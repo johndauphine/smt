@@ -47,6 +47,12 @@ type Selection struct {
 	LossyFallback        bool
 	InteractiveUI        bool
 	AllowCloud           bool
+	// Verify asks to rehearse SMT's own deterministic renderer output in
+	// attested scratch (decision 6) instead of writing or applying it. It
+	// needs the resolved mode to be deterministic and a configured
+	// ai_migration block for the test author and scratch labs. It never
+	// applies, and it may disclose to a remote test author with AllowCloud.
+	Verify bool
 }
 
 // ResolveSelection is pure. Configured concerns migration generation only.
@@ -86,6 +92,9 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 			mode = AI
 		}
 	}
+	if s.Verify {
+		return mode, checkVerifySelection(s, mode)
+	}
 	if mode == Deterministic {
 		if s.Draft || s.AllowCloud {
 			return "", fmt.Errorf("--draft-only and --allow-cloud require AI generation")
@@ -99,6 +108,27 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 		return "", fmt.Errorf("AI generation conflicts with apply, legacy AI review or fixes, opt-in fidelity, or lossy fallback")
 	}
 	return mode, nil
+}
+
+// checkVerifySelection holds the rules for rehearsing the deterministic
+// renderer's output. The rehearsal runs the renderer with legacy fidelity
+// and the fail unknown-type policy, so a configuration that would make
+// `smt create` render anything else is refused rather than verified under
+// different settings.
+func checkVerifySelection(s Selection, mode GenerationMode) error {
+	switch {
+	case mode != Deterministic:
+		return fmt.Errorf("--verify requires deterministic generation")
+	case s.InteractiveUI:
+		return fmt.Errorf("--verify is unavailable in the TUI")
+	case s.Draft || s.Apply || s.ApplySuggested:
+		return fmt.Errorf("--verify cannot be combined with --draft-only, --apply or --apply-suggested")
+	case !s.Configured:
+		return fmt.Errorf("--verify requires ai_migration configuration for the test author and scratch labs")
+	case s.LegacyAI || s.NonLegacyFidelity || s.LossyFallback:
+		return fmt.Errorf("--verify conflicts with legacy AI review or fixes, opt-in fidelity, or lossy fallback")
+	}
+	return nil
 }
 
 // ProviderRoute identifies the route independently of credential material.

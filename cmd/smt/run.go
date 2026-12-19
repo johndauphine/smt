@@ -40,6 +40,7 @@ func createCommandWith(backend *aiCreateBackend) *cli.Command {
 			&cli.StringFlag{Name: "source-ddl", Usage: "Read a source-dialect SQL file for AI rehearsal in isolated scratch databases"},
 			&cli.BoolFlag{Name: "draft-only", Usage: "Prepare an inert AI draft without rehearsal"},
 			&cli.BoolFlag{Name: "allow-cloud", Usage: "Permit this run to disclose selected schema to the configured remote migration roles"},
+			&cli.BoolFlag{Name: "verify", Usage: "[experimental] Rehearse the deterministic renderer's output in attested scratch labs against an AI-written test suite; never applies"},
 			&cli.BoolFlag{Name: "deterministic-ui", Hidden: true},
 			&cli.BoolFlag{Name: "apply", Usage: "Execute generated DDL against the target (default: emit SQL for review)"},
 			&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Value: "schema.sql", Usage: "Output file for deterministic preview or optional export of verified AI SQL"},
