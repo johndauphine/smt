@@ -125,11 +125,13 @@ func TestNeutralTextPairsAndLiterals(t *testing.T) {
 		"code IN ('a1', NULL)":                               false,
 		"((code)::text = ANY ((ARRAY['a1'::character varying, 'b2'::character varying])::text[]))":         false,
 		"CHECK (((code)::text = ANY ((ARRAY['a1'::character varying, 'b2'::character varying])::text[])))": false,
-		"CHECK ((code)::text ~~ 'a%'::text)": true,
-		"((code)::cid = 'a1'::text)":         true,
-		"((code)::integer = '5'::integer)":   true,
-		"((code)::\"char\" = 'a')":           true,
-		"((code)::public.cid = 'a1'::text)":  true,
+		"CHECK ((code)::text ~~ 'a%'::text)":          true,
+		"((code)::cid = 'a1'::text)":                  true,
+		"((code)::integer = '5'::integer)":            true,
+		"((code)::\"char\" = 'a')":                    true,
+		"((code)::public.cid = 'a1'::text)":           true,
+		"((code)::text IS NULL)":                      false,
+		"((code)::character varying IN ('a1', 'b2'))": false,
 	} {
 		c.Tables[0].Objects = []CatalogObject{{Kind: CheckObject, Name: "ck", Definition: definition, Enabled: true, Trusted: true}}
 		found := false
@@ -278,6 +280,15 @@ func TestNeutralKeysAndReferences(t *testing.T) {
 	if typedPairAllowed(wide, "mysql") || !typedPairAllowed(wide, "mssql") {
 		t.Fatal("MySQL neutral row budget not applied to MySQL targets only")
 	}
+	// MySQL indexes each foreign key: 769 neutral characters exceed its
+	// 3072-byte key at four bytes a character; other targets do not index.
+	fk := key(769, "other:default")
+	fk.Engine = "postgres"
+	fk.Tables[0].ColumnFacts[0].NativeType = "character varying(769)"
+	fk.Tables[0].Objects = []CatalogObject{{Kind: ForeignObject, Name: "fk", Columns: []string{"a"}, Enabled: true, Trusted: true}}
+	if typedPairAllowed(fk, "mysql") || !typedPairAllowed(fk, "postgres") {
+		t.Fatal("MySQL foreign key index budget not applied to MySQL targets only")
+	}
 	c := key(40, "utf8mb4_general_ci")
 	c.Tables[0].Objects[0].Columns = []string{"b"}
 	if typedPairAllowed(c, "postgres") {
@@ -285,6 +296,9 @@ func TestNeutralKeysAndReferences(t *testing.T) {
 	}
 	if _, ok := columnTypedShape("mysql", ColumnFact{NativeType: "varchar(40)", Length: pointer(40), Collation: "utf8mb4_hu_0900_ai_ci"}); ok {
 		t.Fatal("language-tailored collation admitted")
+	}
+	if _, ok := columnTypedShape("mssql", ColumnFact{NativeType: "varchar", Length: pointer(40), Collation: "SQL_Latin1_General_CP1250_CI_AS"}); ok {
+		t.Fatal("non-1252 SQL Server code page admitted")
 	}
 	if _, ok := columnTypedShape("postgres", ColumnFact{NativeType: "text", Collation: "nondeterministic:ci"}); ok {
 		t.Fatal("nondeterministic PostgreSQL collation admitted")
@@ -357,8 +371,12 @@ func TestNeutralCandidateFidelity(t *testing.T) {
 		t.Run(cell.Source+"_to_"+cell.Target, func(t *testing.T) {
 			src, dst := neutralCommerce(cell.Source, "source"), neutralCommerce(cell.Target, "target")
 			narrow := map[string][]string{
-				"mssql": {"VARCHAR(40)", "VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS"},
-				"mysql": {"VARCHAR(40)", "VARCHAR(40) CHARACTER SET latin1", "VARCHAR(40) COLLATE latin1_swedish_ci"},
+				// A UTF-8 VARCHAR(n) counts bytes, utf8mb3 lacks four-byte
+				// characters and TINYTEXT holds 255 bytes.
+				"mssql": {"VARCHAR(40)", "VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS",
+					"VARCHAR(40) COLLATE Latin1_General_100_CI_AS_SC_UTF8"},
+				"mysql": {"VARCHAR(40)", "VARCHAR(40) CHARACTER SET latin1", "VARCHAR(40) COLLATE latin1_swedish_ci",
+					"VARCHAR(40) CHARACTER SET utf8mb3", "VARCHAR(40) COLLATE utf8mb3_general_ci", "TINYTEXT CHARACTER SET utf8mb4"},
 			}[cell.Target]
 			for _, form := range narrow {
 				if err := parse(src, dst, cell, bounded[cell.Target], form); err == nil {

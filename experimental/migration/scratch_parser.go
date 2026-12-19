@@ -143,12 +143,41 @@ type scratchParser struct {
 	decl neutralDecl
 }
 
-// neutralDecl is what a neutral text declaration promises to store: wide
-// marks a repertoire beyond single-byte character sets, and tier ranks the
-// capacity of an unbounded declaration (0 for a bounded one).
+// neutralDecl is what a neutral text declaration promises to store: rep
+// ranks its character repertoire, bytes marks a bounded length counted in
+// bytes rather than characters, and tier ranks the capacity of an unbounded
+// declaration (0 for a bounded one).
 type neutralDecl struct {
-	wide bool
-	tier int
+	rep   int
+	bytes bool
+	tier  int
+}
+
+// Character repertoire ranks, ordered by what a declaration can store.
+// PostgreSQL UTF8, MySQL utf8mb4 and SQL Server NVARCHAR (which stores
+// surrogate pairs under any collation) hold all of Unicode; MySQL utf8mb3
+// holds the Basic Multilingual Plane only.
+const (
+	repUnknown = iota
+	repASCII
+	repSingleByte
+	repBMP
+	repUnicode
+)
+
+// mysqlRepertoire ranks a MySQL character set.
+func mysqlRepertoire(charset string) int {
+	switch charset {
+	case "ascii":
+		return repASCII
+	case "latin1":
+		return repSingleByte
+	case "utf8mb3", "utf8":
+		return repBMP
+	case "utf8mb4":
+		return repUnicode
+	}
+	return repUnknown
 }
 
 // Unbounded text capacity tiers, ordered: MySQL TEXT and MEDIUMTEXT hold
@@ -501,7 +530,10 @@ func (p *scratchParser) columnType() (string, error) {
 	}
 	kind := strings.ToLower(p.tokens[p.i].text)
 	p.i++
-	p.decl = neutralDecl{wide: p.engine == "postgres"}
+	p.decl = neutralDecl{}
+	if p.engine == "postgres" {
+		p.decl.rep = repUnicode
+	}
 	switch kind {
 	case "smallint", "int", "integer", "bigint":
 	case "tinyint", "mediumint":
@@ -560,6 +592,9 @@ func (p *scratchParser) columnType() (string, error) {
 		}
 		if kind == "mediumtext" {
 			p.decl.tier = tierMedium
+		} else {
+			// TINYTEXT holds 255 bytes, not characters.
+			p.decl.bytes = true
 		}
 		return neutralTextKind, p.neutralCollation()
 	case "datetime", "datetime2":
@@ -666,7 +701,10 @@ func (p *scratchParser) mssqlText(kind string) (string, error) {
 	if err := p.expect(")"); err != nil {
 		return "", err
 	}
-	p.decl.wide = kind == "nvarchar"
+	p.decl.rep = repSingleByte
+	if kind == "nvarchar" {
+		p.decl.rep = repUnicode
+	}
 	if unbounded {
 		p.decl.tier = tierMax
 	}
@@ -711,7 +749,7 @@ func (p *scratchParser) neutralCollation() error {
 		if !neutralCharsets[strings.ToLower(charset)] {
 			return p.invalid("character set is outside the neutral text subset")
 		}
-		p.decl.wide = wideMySQLCharset(strings.ToLower(charset))
+		p.decl.rep = mysqlRepertoire(strings.ToLower(charset))
 	}
 	if !p.take("COLLATE") {
 		return nil
@@ -729,20 +767,17 @@ func (p *scratchParser) neutralCollation() error {
 	case "mysql":
 		collation = strings.ToLower(collation)
 		charset, _, _ := strings.Cut(collation, "_")
-		p.decl.wide = wideMySQLCharset(charset)
+		p.decl.rep = mysqlRepertoire(charset)
 	case "mssql":
-		p.decl.wide = p.decl.wide || strings.Contains(strings.ToUpper(collation), "_UTF8")
+		if p.decl.rep == repSingleByte && strings.Contains(strings.ToUpper(collation), "_UTF8") {
+			// A UTF-8 VARCHAR(n) holds all of Unicode in n bytes.
+			p.decl.rep, p.decl.bytes = repUnicode, p.decl.tier == tierBounded
+		}
 	}
 	if !neutralCollationAllowed(p.engine, collation) {
 		return p.invalid("collation is outside the neutral text subset")
 	}
 	return nil
-}
-
-// wideMySQLCharset reports whether a MySQL character set stores more than
-// single-byte characters.
-func wideMySQLCharset(charset string) bool {
-	return charset != "latin1" && charset != "ascii"
 }
 
 // neutralDeclFits reports whether a candidate's neutral declaration keeps
@@ -751,7 +786,13 @@ func wideMySQLCharset(charset string) bool {
 // repertoire, so a candidate that could not store the source's other
 // characters or long values would otherwise pass as verified.
 func neutralDeclFits(engine string, col ColumnFact, shape typedShape, decl neutralDecl) bool {
-	if neutralSourceWide(engine, col) && !decl.wide {
+	rep, bytes := neutralSourceRepertoire(engine, col)
+	if decl.rep < rep {
+		return false
+	}
+	// A length in bytes holds as many characters as the source only when
+	// the source is single-byte or counts its own length in bytes.
+	if decl.bytes && rep > repSingleByte && !bytes {
 		return false
 	}
 	if shape.length >= 0 {

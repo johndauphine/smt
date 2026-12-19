@@ -184,9 +184,11 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 				case "mssql":
 					field += " COLLATE " + sqlServerTextCollation
 				case "mysql":
-					if shape.neutral && shape.length > 0 && !neutralSourceWide(c.Engine, col) {
-						// A single-byte neutral source stays single-byte.
-						field += " CHARACTER SET ascii COLLATE ascii_bin"
+					if shape.neutral && shape.length > 0 {
+						// A bounded neutral source keeps its character set,
+						// so keys and rows keep their byte widths.
+						charset, collation := mysqlBinaryCollation(col)
+						field += " CHARACTER SET " + charset + " COLLATE " + collation
 						break
 					}
 					field += " CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation

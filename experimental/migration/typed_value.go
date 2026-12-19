@@ -93,6 +93,7 @@ const maxNeutralLength = 4000
 // 65,535-byte row for the table's other columns.
 const (
 	maxKeyBytes        = 900
+	maxMySQLKeyBytes   = 3072
 	maxKeyColumnBytes  = 17
 	maxNeutralRowBytes = 60000
 )
@@ -193,19 +194,43 @@ var neutralMySQLCollations = map[string]bool{
 	"latin1_bin": true, "ascii_general_ci": true, "ascii_bin": true,
 }
 
-// neutralSourceWide reports whether a neutral source column can hold more
-// than single-byte characters: always on PostgreSQL (whose encoding SMT
-// checks separately), for NVARCHAR or a _UTF8 collation on SQL Server, and
-// for any MySQL character set other than latin1 and ascii.
-func neutralSourceWide(engine string, col ColumnFact) bool {
+// neutralSourceRepertoire ranks a neutral source column's character
+// repertoire (see repUnicode) and reports whether its bounded length counts
+// bytes: always Unicode on PostgreSQL (whose encoding SMT checks
+// separately); on SQL Server, NVARCHAR is Unicode, VARCHAR under a _UTF8
+// collation is Unicode counted in bytes, and other VARCHAR is code page
+// 1252; on MySQL, the collation's character set, with TINYTEXT counted in
+// bytes.
+func neutralSourceRepertoire(engine string, col ColumnFact) (int, bool) {
+	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
 	switch engine {
 	case "mssql":
-		return strings.EqualFold(col.NativeType, "nvarchar") || strings.Contains(strings.ToUpper(col.Collation), "_UTF8")
+		switch {
+		case typ == "nvarchar":
+			return repUnicode, false
+		case strings.Contains(strings.ToUpper(col.Collation), "_UTF8"):
+			return repUnicode, col.Length != nil && *col.Length > 0
+		}
+		return repSingleByte, false
 	case "mysql":
 		charset, _, _ := strings.Cut(strings.ToLower(col.Collation), "_")
-		return wideMySQLCharset(charset)
+		return mysqlRepertoire(charset), typ == "tinytext"
 	}
-	return true
+	return repUnicode, false
+}
+
+// mysqlBinaryCollation is the binary collation SMT's source rebuild uses
+// for a bounded neutral MySQL column, keeping its character set so that
+// keys and rows keep their byte widths.
+func mysqlBinaryCollation(col ColumnFact) (charset, collation string) {
+	charset, _, _ = strings.Cut(strings.ToLower(col.Collation), "_")
+	switch charset {
+	case "utf8mb4":
+		return charset, mysqlTextCollation
+	case "utf8":
+		return "utf8mb3", "utf8mb3_bin"
+	}
+	return charset, charset + "_bin"
 }
 
 // neutralSourceTier ranks an unbounded neutral source column's capacity.
@@ -233,8 +258,10 @@ func neutralCollationAllowed(engine, collation string) bool {
 		return strings.HasPrefix(collation, "other:")
 	case "mssql":
 		// SQL Server collation names are case-insensitive.
+		// Both families use code page 1252 for VARCHAR; the SQL_ family is
+		// limited to its CP1 (1252) members.
 		upper := strings.ToUpper(collation)
-		return strings.HasPrefix(upper, "LATIN1_GENERAL_") || strings.HasPrefix(upper, "SQL_LATIN1_GENERAL_")
+		return strings.HasPrefix(upper, "LATIN1_GENERAL_") || strings.HasPrefix(upper, "SQL_LATIN1_GENERAL_CP1_")
 	case "mysql":
 		return neutralMySQLCollations[collation]
 	}
@@ -353,7 +380,7 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 			// like a candidate (see neutralDeclFits). Single-byte sources
 			// stay single-byte.
 			n := strconv.FormatInt(shape.length, 10)
-			if engine == "mssql" && neutralSourceWide(engine, col) {
+			if rep, _ := neutralSourceRepertoire(engine, col); engine == "mssql" && rep == repUnicode {
 				return "NVARCHAR(" + n + ")", nil
 			}
 			return "VARCHAR(" + n + ")", nil
@@ -503,7 +530,13 @@ func typedPairAllowed(c Catalog, target string) bool {
 					keyBytes += maxKeyColumnBytes
 				}
 			}
-			if obj.Kind != CheckObject && obj.Kind != ForeignObject && keyBytes > maxKeyBytes {
+			switch {
+			case obj.Kind == CheckObject:
+			case obj.Kind != ForeignObject && keyBytes > maxKeyBytes:
+				return false
+			case obj.Kind == ForeignObject && target == "mysql" && 2*keyBytes > maxMySQLKeyBytes:
+				// MySQL indexes every foreign key: 3072 bytes at four bytes
+				// a neutral character (twice the two-byte count above).
 				return false
 			}
 		}

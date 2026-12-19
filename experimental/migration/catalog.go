@@ -366,16 +366,27 @@ func textCastsOnly(text string) bool {
 			return true
 		}
 		lower = strings.TrimLeft(lower[i+2:], " ")
-		end := strings.IndexFunc(lower, func(r rune) bool { return (r < 'a' || r > 'z') && r != ' ' && r != '_' })
-		if end < 0 {
-			end = len(lower)
+		// Read one word, or "character varying"; a keyword that follows the
+		// type (IS NULL, IN) is not part of it.
+		word := func(s string) (string, string) {
+			end := strings.IndexFunc(s, func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
+			if end < 0 {
+				end = len(s)
+			}
+			return s[:end], s[end:]
 		}
-		switch strings.TrimSpace(lower[:end]) {
+		typ, rest := word(lower)
+		if typ == "character" {
+			if next, after := word(strings.TrimLeft(rest, " ")); next == "varying" {
+				typ, rest = "character varying", after
+			}
+		}
+		switch typ {
 		case "text", "character varying", "varchar":
 		default:
 			return false
 		}
-		lower = lower[end:]
+		lower = rest
 	}
 }
 

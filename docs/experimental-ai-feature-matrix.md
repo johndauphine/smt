@@ -268,7 +268,8 @@ plain character identity:
 - PostgreSQL: any deterministic collation, which compares equal only for
   equal bytes. Nondeterministic collations stay outside the scope. The
   catalog query needs PostgreSQL 12 or later.
-- SQL Server: the `Latin1_General_` and `SQL_Latin1_General_` families.
+- SQL Server: the `Latin1_General_` family and the `SQL_Latin1_General_CP1_`
+  collations, all code page 1252 for `varchar`.
 - MySQL: the `utf8mb4` root, Unicode, general and binary collations, their
   `utf8mb3` counterparts (spelled `utf8_` on MySQL 5.7), and the `latin1`
   and `ascii` general, Swedish and binary collations.
@@ -282,23 +283,27 @@ with collation `neutral`. Under that alphabet, the allowlisted collations
 agree on equality, uniqueness and foreign-key matching. They need not
 agree on order. One character is also one byte, one UTF-16 unit and one
 code point on every engine. The source scratch rebuild keeps the source
-column's character repertoire under a binary collation. A reference into
+column's character set under a binary collation. A reference into
 a neutral column must come from a neutral column no longer than it.
 
 Because test values are neutral, the scratch comparison cannot see a
 narrower character set or a smaller text tier. So a whole-script
-candidate must declare a neutral column at least as wide as its source:
-a multi-byte repertoire (`NVARCHAR` on SQL Server, `utf8mb4` or another
-multi-byte set on MySQL) unless the source is single-byte, and for an
-unbounded column a capacity tier no smaller than the source's (MySQL
-`TEXT` and `MEDIUMTEXT` hold less than `LONGTEXT`, SQL Server `MAX` and
-PostgreSQL `text`).
+candidate must declare a neutral column at least as wide as its source.
+Character sets rank ASCII, then single-byte (`latin1`, code page 1252),
+then MySQL `utf8mb3`, then full Unicode (PostgreSQL UTF8, MySQL `utf8mb4`
+and SQL Server `NVARCHAR`), and the candidate's rank must be at least the
+source's. A bounded length counted in bytes (SQL Server UTF-8 `VARCHAR(n)`
+and MySQL `TINYTEXT`) is accepted only for a single-byte source or one
+that also counts bytes. An unbounded column keeps a capacity tier no
+smaller than the source's: MySQL `TEXT` and `MEDIUMTEXT` hold less than
+`LONGTEXT`, SQL Server `MAX` and PostgreSQL `text`.
 
 Across engines, neutral columns may form keys when every key column is
 bounded and the key fits SQL Server's 900-byte limit, counting two bytes
 a neutral character and 17 bytes for each other key column. On a MySQL
-target, a table's bounded neutral columns must fit 60,000 bytes at four
-bytes a character. Same-engine pairs keep their source limits.
+target, a foreign key must also fit MySQL's 3072-byte index at four bytes
+a character, and a table's bounded neutral columns must fit 60,000 bytes.
+Same-engine pairs keep their source limits.
 
 A CHECK or filtered-index predicate that touches a neutral column stays
 in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
