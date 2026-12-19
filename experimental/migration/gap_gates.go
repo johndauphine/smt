@@ -183,11 +183,11 @@ const (
 
 // keepBetterSuite settles the gap repair. A gap repair answers advisory
 // coverage findings, so it must never cost the run: when the replacement
-// fails to propose, freeze or compile, or its connected scenario fails on
-// the source, or it leaves at
-// least as many gaps uncovered, the suite it replaced comes back with its
-// reference, and the replacement is recorded as the discarded suite. It
-// returns an error only for a cancelled run.
+// fails to propose, freeze or compile, its connected scenario fails on the
+// source, or it leaves at least as many gaps uncovered, the suite it
+// replaced comes back with its reference, and the replacement is recorded
+// as the discarded suite. Scratch failures never reach it: runPlan returns
+// them. It returns an error only for a cancelled run.
 func keepBetterSuite(ctx context.Context, b *Bundle, kept *Bundle, err error) error {
 	r := &b.Report
 	issue := ""
