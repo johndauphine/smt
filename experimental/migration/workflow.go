@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/driver"
 )
 
 const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
@@ -197,6 +200,19 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		return &RunError{StagePreflight, "draft_target_version_unsupported"}
 	}
 	targetProfile.Engine, targetProfile.Namespace = r.TargetEngine, ""
+	if candidate != nil && candidate.author == DeterministicAuthor {
+		// The deterministic candidate is rendered from the checked catalog
+		// before the suite is frozen, because the suite's target names are
+		// the names the renderer emits.
+		program, err := renderVerifyProgram(b.Catalog, targetProfile)
+		if err != nil {
+			return err
+		}
+		candidate.script, candidate.program = program.script(), program
+		req.TargetOverrides = program.names
+		record := currentRendererRecord(program.source, program.target)
+		b.Renderer = &record
+	}
 	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
 	if err != nil {
 		return &RunError{StagePreflight, "source_name_binding_invalid"}
@@ -258,7 +274,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return candidate.Content, nil
 		},
 		evaluate: func(script string) (Attempt, error) {
-			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
+			var program *deterministicProgram
+			if candidate != nil {
+				program = candidate.program
+			}
+			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script, program)
 			a.Counts = countCases(b.Tests, b.Source, a.Cases, len(r.Excluded))
 			return a, err
 		},
@@ -648,7 +668,11 @@ func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) e
 		return &RunError{StageReplay, "source_observations_changed"}
 	}
 	selected := r.Attempts[*r.Selected]
-	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script)
+	program, err := candidateProgram(b, selected.Script)
+	if err != nil {
+		return err
+	}
+	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script, program)
 	a.Counts = countCases(b.Tests, reference, a.Cases, len(r.Excluded))
 	r.Replay = &a
 	if err != nil {
@@ -672,7 +696,11 @@ func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, re
 		return &RunError{StageReplay, "holdout_source_observations_changed"}
 	}
 	selected := b.Report.Attempts[*b.Report.Selected]
-	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script)
+	program, err := candidateProgram(b, selected.Script)
+	if err != nil {
+		return err
+	}
+	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script, program)
 	if err != nil {
 		return err
 	}
@@ -696,6 +724,11 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 	raw, _ := json.Marshal(saved)
 	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || !supportedBundleVersion(saved.Version) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_digest_or_version_invalid"})
+	}
+	if saved.Renderer != nil && saved.Renderer.Version != ddl.RendererVersion {
+		// A deterministic candidate is re-rendered on replay. A different
+		// renderer could produce different bytes, so it is refused by name.
+		return finish(ctx, nil, b, &RunError{StageReplay, "renderer_version_changed"})
 	}
 	if !validReplayBundle(saved) || !matchingPriorReplay(saved) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
@@ -757,6 +790,13 @@ func validReplayBundle(b Bundle) bool {
 		return false
 	}
 	if !validCandidateEvidence(r) {
+		return false
+	}
+	// A renderer record exists exactly for deterministic candidates, only
+	// in current bundles, and only with the constant render options.
+	if (r.CandidateAuthor == DeterministicAuthor) != (b.Renderer != nil) ||
+		b.Renderer != nil && (b.Version != BundleVersion ||
+			*b.Renderer != currentRendererRecord(driver.Canonicalize(r.SourceEngine), driver.Canonicalize(r.TargetEngine))) {
 		return false
 	}
 	selected := r.Attempts[*r.Selected]

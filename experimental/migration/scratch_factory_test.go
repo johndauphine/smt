@@ -31,6 +31,13 @@ type fakeScratchDB struct {
 	metadataLocked, failMetadataLock, replaceWhenLocked    bool
 	denyIdentity, partitioned, wrongStorage                bool
 	cancelOnWrite                                          context.CancelFunc
+	// rebuildOnAlter gives a table a new identity on ALTER TABLE, as MySQL's
+	// copy algorithm does; alterTouchesOther changes another table's too.
+	rebuildOnAlter, alterTouchesOther bool
+	// wrongDefaultSchema reports a session default schema (SCHEMA_NAME() on
+	// SQL Server, current_schema() on PostgreSQL, DATABASE() on MySQL) other
+	// than the leased namespace, while every other identity fact matches.
+	wrongDefaultSchema bool
 }
 
 const fixtureMarkerA = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -136,6 +143,27 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 					return driver.RowsAffected(0), nil
 				}
 			}
+		case strings.HasPrefix(query, "ALTER TABLE ") || strings.HasPrefix(query, "CREATE INDEX ") || strings.HasPrefix(query, "CREATE UNIQUE INDEX "):
+			// Deterministic programs add side objects after their tables.
+			for _, table := range d.catalog.Tables {
+				name := dialectFor(d.trust.Resource.Engine).QuoteIdentifier(table.Name)
+				if !strings.HasPrefix(query, "ALTER TABLE "+name+" ") || d.created[table.Name] == "" {
+					continue
+				}
+				if d.rebuildOnAlter {
+					d.generation++
+					d.created[table.Name] = strconv.Itoa(d.generation + 100)
+				}
+				if d.alterTouchesOther {
+					for other := range d.created {
+						if other != table.Name {
+							d.created[other] = "777"
+						}
+					}
+				}
+				d.ddl = append(d.ddl, query)
+				return driver.RowsAffected(0), nil
+			}
 		case strings.HasPrefix(query, "DROP TABLE "):
 			if d.trust.Resource.Engine == "mysql" && !d.metadataLocked {
 				d.t.Fatal("MySQL table removal ran before metadata lock")
@@ -220,8 +248,11 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 		if d.switchIdentity {
 			server = "different-server"
 		}
-		resolved := slot.Namespace
-		return metadataResult(9, []driver.Value{server, slot.Resource.DatabaseID, slot.Resource.Database, slot.Namespace, role, login, slot.Version, resolved, slot.NamespaceID}), nil
+		namespace, resolved := slot.Namespace, slot.Namespace
+		if d.wrongDefaultSchema {
+			namespace, resolved = "dbo", "dbo"
+		}
+		return metadataResult(9, []driver.Value{server, slot.Resource.DatabaseID, slot.Resource.Database, namespace, role, login, slot.Version, resolved, slot.NamespaceID}), nil
 	case q.marker:
 		marker := fixtureMarkerA
 		if slot.Namespace == "scratchwest" {
@@ -804,5 +835,27 @@ func TestMySQLRedactedUpdateRequiresOneDirectLeafKey(t *testing.T) {
 		if session.mySQLRestrictedForeignKey(update, "1216") != nil {
 			t.Fatalf("attributed ambiguous update with %s", scenario)
 		}
+	}
+}
+
+// A session whose default schema is not the leased namespace would resolve
+// the program's unqualified names somewhere else. Attestation must refuse
+// it on every engine before any statement runs, while the namespace's own
+// id still matches.
+func TestNativeScratchRefusesWrongDefaultSchema(t *testing.T) {
+	for _, target := range []string{"mssql", "mysql", "postgres"} {
+		t.Run(target, func(t *testing.T) {
+			factory, source, last, _ := scratchFixture(t, "postgres", target, false)
+			if _, err := factory.attest(t.Context()); err != nil {
+				t.Fatalf("baseline attestation: %v", err)
+			}
+			last.wrongDefaultSchema = true
+			if _, err := factory.attest(t.Context()); err == nil {
+				t.Fatal("a session whose default schema differs from the namespace was attested")
+			}
+			if len(last.ddl) != 0 || len(source.ddl) != 0 {
+				t.Fatalf("statements ran before attestation: %v %v", source.ddl, last.ddl)
+			}
+		})
 	}
 }

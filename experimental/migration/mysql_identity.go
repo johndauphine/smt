@@ -145,3 +145,55 @@ func allowedMySQLProgram(p parsedDDL) bool {
 	}
 	return true
 }
+
+// mysqlIdentityDelta applies the deterministic-program identity rule to one
+// statement on MySQL. With foreign key checks on, ADD FOREIGN KEY uses the
+// copy algorithm and rebuilds the table under a new InnoDB identity, so a
+// program cannot assume identities stay fixed the way the grammar's
+// CREATE-only programs do.
+//
+// created is the lease's record before the statement and observed is the
+// independently attested projection after it. Every table other than the
+// touched one must be unchanged. The touched table may:
+//   - for a CREATE TABLE that succeeded, appear with a never-seen identity;
+//   - for a CREATE TABLE that the database rejected, stay absent;
+//   - for any other statement on a lease-created table, keep its identity
+//     or move to one never-seen identity.
+//
+// Anything else returns an error, and the caller marks the lease uncertain
+// so cleanup quarantines the slot instead of dropping an unknown table. On
+// success it returns the new record; created is not modified.
+func mysqlIdentityDelta(created, observed map[string]string, table string, creates, rejected bool, seen map[string]bool) (map[string]string, error) {
+	for name, id := range observed {
+		if name != table && created[name] != id {
+			return nil, fmt.Errorf("an untouched table's InnoDB identity changed")
+		}
+	}
+	for name := range created {
+		if _, ok := observed[name]; !ok && name != table {
+			return nil, fmt.Errorf("an untouched table disappeared from the InnoDB projection")
+		}
+	}
+	before, existed := created[table]
+	after, present := observed[table]
+	fresh := present && after != "" && !seen[after]
+	switch {
+	case creates && existed:
+		return nil, fmt.Errorf("CREATE TABLE ran for a table the lease already created")
+	case creates && rejected && present:
+		return nil, fmt.Errorf("a rejected CREATE TABLE left a table behind")
+	case creates && !rejected && !fresh:
+		return nil, fmt.Errorf("a created table has no fresh InnoDB identity")
+	case !creates && !existed:
+		return nil, fmt.Errorf("statement altered a table the lease did not create")
+	case !creates && !present:
+		return nil, fmt.Errorf("an altered table disappeared from the InnoDB projection")
+	case !creates && after != before && !fresh:
+		return nil, fmt.Errorf("an altered table moved to a previously seen InnoDB identity")
+	}
+	next := maps.Clone(created)
+	if present {
+		next[table] = after
+	}
+	return next, nil
+}

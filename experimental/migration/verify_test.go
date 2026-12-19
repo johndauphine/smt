@@ -14,7 +14,7 @@ import (
 func verifyFixture(t *testing.T, candidate string) (m.VerifyRequest, m.VerifyDependencies, *scratch, *scriptedModel, *scriptedModel) {
 	t.Helper()
 	req, deps, factory, translator, tester := routeFixture(t)
-	return m.VerifyRequest{Request: req, Candidate: candidate, CandidateAuthor: "deterministic"},
+	return m.VerifyRequest{Request: req, Candidate: candidate, CandidateAuthor: "reviewed"},
 		m.VerifyDependencies{TestAuthor: deps.TestAuthor, Source: deps.Source, Scratch: deps.Scratch, Artifacts: deps.Artifacts},
 		factory, translator, tester
 }
@@ -32,7 +32,7 @@ func TestVerifyMatchesTrustedCandidateWithoutTranslator(t *testing.T) {
 	if len(translator.calls) != 0 || len(tester.calls) != 1 || report.DDLCalls != 0 || report.TestCalls != 1 {
 		t.Fatalf("role calls: translator %d, tester %d, report %d/%d", len(translator.calls), len(tester.calls), report.DDLCalls, report.TestCalls)
 	}
-	if report.CandidateAuthor != "deterministic" || len(report.Attempts) != 1 || report.Selected == nil || *report.Selected != 0 {
+	if report.CandidateAuthor != "reviewed" || len(report.Attempts) != 1 || report.Selected == nil || *report.Selected != 0 {
 		t.Fatalf("author %q, attempts %d, selected %v", report.CandidateAuthor, len(report.Attempts), report.Selected)
 	}
 	if selected := report.Attempts[0]; selected.Script != correctedScript || !reflect.DeepEqual(report.Replay, &selected) {
@@ -42,7 +42,7 @@ func TestVerifyMatchesTrustedCandidateWithoutTranslator(t *testing.T) {
 
 	raw, ok := deps.Artifacts.(*m.MemoryArtifacts).Get(req.RunID)
 	var saved m.Bundle
-	if !ok || json.Unmarshal([]byte(raw), &saved) != nil || saved.Report.CandidateAuthor != "deterministic" {
+	if !ok || json.Unmarshal([]byte(raw), &saved) != nil || saved.Report.CandidateAuthor != "reviewed" {
 		t.Fatal("artifact cannot be loaded or lost the candidate author")
 	}
 	replayed, err := m.Replay(t.Context(), "verify_replay", saved, result.Digest, m.ReplayDependencies{Scratch: factory, Artifacts: deps.Artifacts})

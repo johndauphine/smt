@@ -47,7 +47,12 @@ func referenceIssue(c Case, first, second []StepObservation, firstIssue, secondI
 	}
 }
 
-func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string) (Attempt, error) {
+// evaluateAttempt rehearses one target script against every frozen case.
+// program is non-nil only for a deterministic candidate: the script must
+// then be the program's own bytes, the whole-script grammar (which refuses
+// the renderer's real output) is skipped, and the scratch request carries
+// the program so the native factory can render and compare it again.
+func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string, program *deterministicProgram) (Attempt, error) {
 	a := Attempt{Script: script, ScriptSHA: sha(script), Stage: StagePolicy}
 	if len(script) > maxScriptBytes || strings.TrimSpace(script) == "" {
 		a.Issue = "empty_or_oversized_script"
@@ -56,15 +61,22 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 	if err := ctx.Err(); err != nil {
 		return a, err
 	}
-	valid, err := factory.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(catalog), Names: cloneNames(names), Script: script})
-	if err != nil {
-		return a, dependencyError(ctx, StagePolicy, "validation_unavailable")
+	if program != nil {
+		if program.script() != script {
+			a.Issue = "script_refused"
+			return a, nil
+		}
+	} else {
+		valid, err := factory.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(catalog), Names: cloneNames(names), Script: script})
+		if err != nil {
+			return a, dependencyError(ctx, StagePolicy, "validation_unavailable")
+		}
+		if !valid {
+			a.Issue = "script_refused"
+			return a, nil
+		}
 	}
-	if !valid {
-		a.Issue = "script_refused"
-		return a, nil
-	}
-	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names}
+	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names, program: program}
 	for i, test := range tests {
 		entry := CaseResult{ID: test.Case.ID, Digest: test.Digest, Control: test.Control}
 		observations, issue, err := observeCase(ctx, factory, req, test, &a.Build)

@@ -318,26 +318,48 @@ the same day, which found the check-predicate injection described below.
   foreign keys and checks. `renderDDLPlan` only wraps those methods with
   source loading, state writes, artifacts, review, diagnosis and
   `--apply-suggested`, so it needs no refactor, and none of those hooks
-  can reach a program. Render options are constants: unknown types are
-  refused, the fidelity profile is `legacy` and the source dialect is the
-  catalog's engine. The program records the object names it emitted,
-  including the inline primary key, so names are never recomputed
-  separately.
+  can reach a program. Render options are constants: the names are
+  unqualified, unknown types are refused, the fidelity profile is `legacy`,
+  the source dialect is the catalog's engine, and strict expression mode
+  is on (`WithStrictExpressions`, below). Strict mode changes no accepted
+  output: wherever it accepts an input, its bytes equal the default
+  renderer's, and a test pins that for all nine pairs. The program records
+  the object names it emitted. The primary key name comes from
+  `Renderer.PrimaryKeyName`, the same function the table statement uses,
+  so names are never recomputed separately.
 - **Hostile source text.** The catalog is not trusted input. `Verify`'s
   reader is caller-implemented, and a replay catalog comes from the
   caller's bundle. The second review showed that a check predicate such as
   `a > 0); DROP TABLE victim; --` passes `assessFacts` and renders, through
-  the string-rewrite fallback, into two statements in every direction. In
-  program mode, every DEFAULT, CHECK, computed and filter expression, in
-  every direction, must parse into an `expr` tree with no `Raw` node. The
-  string-rewrite fallback is refused outright, as are schema-qualified
-  function calls and sequence references. After rendering, each statement
-  must start with the exact unqualified prefix its kind produces for its
-  own table and object, and contain no `;`, comment or backslash outside
-  literals and quoted identifiers. Backslashes are refused everywhere,
-  because their meaning inside literals differs between engines and
-  settings. The render path is fuzzed with hostile catalogs. Identifiers
-  are quoted with escaping by the renderer.
+  the string-rewrite fallback, into two statements in every direction.
+  Program mode closes this in three layers.
+  - *Before rendering*, every check must parse into a closed `expr` tree
+    (`expr.Closed`: no `Raw` node and no unknown function), and defaults
+    are limited to numeric literals and `NULL`. Computed columns, filtered
+    indexes and expression indexes are refused.
+  - *While rendering*, strict expression mode refuses every DEFAULT and
+    CHECK that the IR cannot render for the target, instead of falling
+    back to the string rewrites. A closed tree is necessary but not
+    sufficient: the IR still declines some closed shapes on some targets
+    (a `LIKE` whose pattern is not a literal, a regex match on SQL Server,
+    `AT TIME ZONE` off PostgreSQL, one-argument `CONCAT`). Strict mode also
+    refuses computed columns, filtered and expression indexes, and the
+    verbatim override splice points, on every target.
+  - *After rendering*, each statement must start with the exact
+    unqualified prefix its kind produces for its own table and object. The
+    parenthesis that prefix opens must close at a fixed tail: nothing for
+    tables, indexes and checks, the MySQL table options, or a foreign
+    key's `REFERENCES` clause and closed action list. A table with a
+    primary key must name the bound key. No `;`, comment, backslash or `$`
+    may appear outside literals and quoted identifiers. Backslashes are
+    refused everywhere, because their meaning inside literals differs
+    between engines and settings, and `$` is refused so PostgreSQL dollar
+    quoting cannot open a literal the check does not see.
+
+  The render path is fuzzed with hostile check, default and name text.
+  The fuzz oracle is independent of the lexical check: every accepted
+  check predicate must parse back, in the target's dialect, into a closed
+  tree. Identifiers are quoted with escaping by the renderer.
 - **Closed type shapes.** The catalog-to-table conversion maps each column
   from a closed set of type shapes per engine (name, length, precision,
   scale, fractional seconds). It never copies `NativeType` text into the
@@ -345,9 +367,10 @@ the same day, which found the check-predicate injection described below.
 - **Confinement.** Statements are rendered unqualified, so the bytes do
   not embed a namespace. The leased session already pins `search_path`,
   `DATABASE()` and the SQL Server default schema to the attested
-  namespace. Attestation must compare `SCHEMA_NAME()` with the namespace
-  on SQL Server, and a test pins it, because unqualified rendering now
-  depends on it. Every foreign key's referenced table must be a catalog table.
+  namespace. Attestation compares the session's default schema
+  (`SCHEMA_NAME()`, `current_schema()`, `DATABASE()`) with the namespace,
+  and a hermetic test pins the refusal on all three engines, because
+  unqualified rendering depends on it. Every foreign key's referenced table must be a catalog table.
   Statement kinds are limited to table, index, primary or unique key,
   foreign key and check. Statement count and size keep the parser's
   limits (1024 statements, `maxScriptBytes`).
@@ -372,14 +395,27 @@ the same day, which found the check-predicate injection described below.
 - **Names.** The CLI does not derive names. Verify passes the renderer's
   emitted names as `TargetOverrides` internally, refusing any name the
   target would truncate or fold, and mapping the MySQL primary key to
-  `PRIMARY`.
+  `PRIMARY`. SMT's own normalization is accepted: on PostgreSQL it
+  lowercases, slugs and hash-truncates long names, exactly as
+  `smt create` does, so the program tests what create would run. A name
+  the server itself would truncate or fold is refused. Before rendering,
+  the program also applies each engine's namespace rules. Unique
+  constraints render as unique indexes, so they share the index
+  namespace. PostgreSQL keeps tables, indexes and primary key indexes in
+  one relation namespace per schema. SQL Server keeps tables and
+  constraints in `sys.objects`. MySQL reserves the index name `PRIMARY`
+  and keeps foreign key and check names schema-wide. SQL Server and MySQL
+  names are compared case-insensitively.
 - **Replay re-renders.** A replay bundle is caller-supplied, so replay
   cannot trust its script. For a deterministic candidate, replay re-renders
   from the bundle's frozen catalog and names. It runs only if the result is
   byte-for-byte equal to the saved script, so the run stays model-free and
   executes the same bytes. The bundle records the `RendererVersion` and
-  render options, and `BundleVersion` is bumped so older binaries refuse
-  these bundles. A renderer version mismatch refuses replay. Render
+  render options in a `Renderer` record, and `BundleVersion` is 4, so
+  older binaries refuse these bundles. Earlier bundle versions still
+  replay, but never as deterministic candidates: a `Renderer` record is
+  present exactly when the author is deterministic, and only on version
+  4. A renderer version mismatch refuses replay. Render
   options are constants, never read from the bundle: unknown types are
   refused, the fidelity profile and source dialect are fixed, and a
   bundle that records anything else is refused.
@@ -387,8 +423,11 @@ the same day, which found the check-predicate injection described below.
   preserves the collation and identity facts the renderer drops. Using the
   renderer's same-dialect output for it waits on issues 270 and 271.
 - **Authorship is a label.** `CandidateAuthor` records who wrote the
-  script. Nothing treats it as a trust signal. Trust comes only from the
-  in-package render path and the byte comparison on replay.
+  script. The value `deterministic` (`DeterministicAuthor`) is reserved.
+  It selects the in-package render path, and `Verify` refuses it with a
+  caller-supplied script or caller-supplied names. Nothing treats the
+  label as a trust signal. Trust comes only from the in-package render
+  path and the byte comparison on replay.
 - **CLI.** `smt create --generation deterministic --verify` runs `Verify`
   with the deterministic author for the configured pair. It needs the
   test-author role, the scratch configuration, lab trust and, for a remote

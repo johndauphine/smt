@@ -10,15 +10,27 @@ package migration
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/fidelity"
 	"github.com/johndauphine/smt/internal/logging"
 )
 
 // candidateAuthorPattern bounds the author label recorded in the report. It
-// is a short identifier such as "deterministic", never free text.
+// is a short identifier, never free text.
 var candidateAuthorPattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+
+// DeterministicAuthor is the reserved author that asks Verify to rehearse
+// SMT's own deterministic renderer output, a zero-gap hybrid candidate
+// (decision 6 of docs/hybrid-ai-migration-plan.md). The caller passes no
+// Candidate: Verify renders the program inside this package from the
+// checked catalog, with constant render options, and records them in the
+// bundle. The label selects that path and grants nothing: a saved bundle
+// that carries it is re-rendered and compared byte for byte on replay.
+const DeterministicAuthor = "deterministic"
 
 // VerifyRequest asks Verify to rehearse one complete target candidate.
 //
@@ -28,10 +40,12 @@ var candidateAuthorPattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 type VerifyRequest struct {
 	Request
 	// Candidate is the complete target script. It still passes the scratch
-	// factory's whole-script validation before any byte executes.
+	// factory's whole-script validation before any byte executes. It must
+	// be empty when CandidateAuthor is DeterministicAuthor.
 	Candidate string
-	// CandidateAuthor names who wrote Candidate, such as "deterministic".
-	// It is recorded in the report and must match [a-z][a-z0-9_.-]{0,63}.
+	// CandidateAuthor names who wrote Candidate. It is recorded in the
+	// report and must match [a-z][a-z0-9_.-]{0,63}. DeterministicAuthor is
+	// reserved for SMT's own renderer.
 	CandidateAuthor string
 }
 
@@ -46,9 +60,13 @@ type VerifyDependencies struct {
 
 // trustedCandidate is a candidate supplied to Verify instead of the
 // translator. "Trusted" describes its author only: the bytes are validated
-// exactly like a translator's.
+// exactly like a translator's, or, for DeterministicAuthor, rendered here
+// and checked by the deterministic program rules.
 type trustedCandidate struct {
 	script, author string
+	// program is set by runPlan for DeterministicAuthor once the catalog
+	// has been read and checked; script is then the program's bytes.
+	program *deterministicProgram
 }
 
 // Verify rehearses a candidate written by a trusted author against the
@@ -74,8 +92,58 @@ func Verify(ctx context.Context, req VerifyRequest, deps VerifyDependencies) (Re
 // validCandidate checks the parts of a Verify request that Plan's own
 // preflight does not cover.
 func validCandidate(c trustedCandidate, req Request) bool {
-	return strings.TrimSpace(c.script) != "" && candidateAuthorPattern.MatchString(c.author) &&
+	// A deterministic candidate is rendered by Verify, so the caller supplies
+	// none and chooses no names. Every other author supplies a script.
+	deterministic := c.author == DeterministicAuthor
+	if deterministic != (c.script == "") || deterministic && len(req.TargetOverrides) != 0 {
+		return false
+	}
+	return (deterministic || strings.TrimSpace(c.script) != "") && candidateAuthorPattern.MatchString(c.author) &&
 		!req.Draft && (req.MaxAttempts == 0 || req.MaxAttempts == 1)
+}
+
+// RendererRecord pins how SMT rendered a deterministic candidate. Only
+// these constant options are ever used; replay refuses a bundle whose
+// record differs, including a different renderer version, and otherwise
+// re-renders the program and requires the saved script byte for byte.
+type RendererRecord struct {
+	Version      string // ddl.RendererVersion of the binary that rendered it
+	UnknownTypes string // always "fail"
+	Fidelity     string // always "legacy"
+	Source       string // source dialect: the catalog engine
+	Target       string
+}
+
+func currentRendererRecord(source, target string) RendererRecord {
+	return RendererRecord{Version: ddl.RendererVersion, UnknownTypes: "fail", Fidelity: string(fidelity.Legacy), Source: source, Target: target}
+}
+
+// renderVerifyProgram renders the deterministic candidate for runPlan. It
+// returns the program and the name bindings the frozen suite must use.
+func renderVerifyProgram(c Catalog, target EngineProfile) (*deterministicProgram, error) {
+	program, err := renderDeterministicProgram(c, target)
+	if err != nil {
+		logging.Debug("verify: deterministic program refused: %v", err)
+		return nil, &RunError{StagePreflight, "deterministic_program_refused"}
+	}
+	logging.Debug("verify: deterministic program rendered, %d statements, sha=%s", len(program.statements), sha(program.script()))
+	return &program, nil
+}
+
+// candidateProgram returns the deterministic program that a bundle's
+// selected script must equal, or nil when the candidate was authored
+// outside SMT. It re-renders from the bundle's own catalog and target
+// profile, so a saved script is never trusted on its label alone.
+func candidateProgram(b *Bundle, script string) (*deterministicProgram, error) {
+	if b.Report.CandidateAuthor != DeterministicAuthor {
+		return nil, nil
+	}
+	program, err := renderDeterministicProgram(b.Catalog, b.TargetNames.Profile)
+	if err != nil || program.script() != script || !slices.Equal(program.names, b.TargetNames.Names) {
+		logging.Debug("deterministic program no longer matches the saved script (render error: %v)", err != nil)
+		return nil, &RunError{StageReplay, "deterministic_program_changed"}
+	}
+	return &program, nil
 }
 
 // checkVerify is Preflight.Check for a run without a translator: the test

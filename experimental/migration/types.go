@@ -11,9 +11,12 @@ import (
 )
 
 const (
-	BundleVersion        = 3
-	legacyBundleVersion  = 2
-	modelProtocolVersion = 3
+	// BundleVersion 4 adds Bundle.Renderer for deterministic candidates.
+	// Version 3 bundles have the same shape without it.
+	BundleVersion         = 4
+	previousBundleVersion = 3
+	legacyBundleVersion   = 2
+	modelProtocolVersion  = 3
 )
 
 type Operation string
@@ -208,6 +211,12 @@ type ScratchRequest struct {
 	Engine        string
 	SourceCatalog Catalog
 	Script        string // empty on the source side
+	// program is set only by this package, for a deterministic candidate
+	// (deterministic_program.go). The native factory then skips the
+	// whole-script grammar, renders the program again from SourceCatalog
+	// and Names, and runs it only if both renders and Script agree byte
+	// for byte. Other factories see only Script.
+	program *deterministicProgram
 }
 
 type Build struct {
@@ -412,6 +421,10 @@ type Bundle struct {
 	HoldoutSource         []ReferenceResult `json:",omitempty"`
 	Source                []ReferenceResult
 	Report                Report
+	// Renderer is set only for a deterministic candidate (Verify with
+	// DeterministicAuthor). Replay re-renders from Catalog with exactly
+	// these options and requires the saved script byte for byte.
+	Renderer *RendererRecord `json:",omitempty"`
 }
 
 type Result struct {
