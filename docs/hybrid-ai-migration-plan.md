@@ -292,43 +292,77 @@ The whole-script grammar refuses the renderer's real output (qualified
 names, the renderer's constraint names, MySQL table options,
 `AUTO_INCREMENT` and `ALTER TABLE`). Decision 6 lets SMT run its own
 renderer's bytes in scratch without that grammar. A zero-gap hybrid
-candidate is exactly that.
+candidate is exactly that. An independent design review on 19 December
+2026 rejected the first draft, which trusted a plan handed in by the CLI.
+This version takes its findings in full.
 
-- **Provenance.** A deterministic program is built only in-process, from a
-  `schemadiff.Plan` that SMT's create pipeline rendered. Its type has
-  unexported fields. Its constructor takes the internal plan type, so code
-  outside the SMT module cannot build one. This is a deliberate exception
-  to "no internal types in public signatures". It is the only way the
-  type system can carry the provenance.
-- **Confinement.** The plan is rendered with the target schema set to the
-  attested scratch namespace. The constructor refuses `CREATE SCHEMA`, any
-  statement whose table is not a catalog table, and any statement kind
-  other than table, index, primary or unique key, foreign key and check.
-  The program records its engine and namespace, and `Open` refuses it
-  unless both equal the attested slot's.
+- **Provenance comes from the code path, not from Go types.** A generic
+  helper can forge any argument type, so no constructor may accept a plan
+  or SQL from outside. The program is rendered inside
+  `experimental/migration` by unexported code, from the same
+  `req.SourceCatalog` that passed `assessFacts`. Callers, including the
+  CLI, only choose the deterministic author. They never pass a plan, SQL
+  or names.
+- **One pure renderer, no side effects, no AI.** Rendering goes through a
+  new pure function in `internal/ddl`. It turns tables into ordered,
+  classified statements with no I/O, state writes, artifacts, review,
+  diagnosis or `--apply-suggested` expressions. `renderDDLPlan` is
+  refactored to call the same function, so `smt create` and scratch share
+  one pipeline. Golden tests must show `smt create` output unchanged. The
+  function returns the object names it emitted, including the inline
+  primary key, so names are never recomputed separately.
+- **Hostile source text.** `assessFacts` already refuses defaults,
+  computed columns, filters and checks outside the supported subset. For
+  same-dialect runs the program also requires every expression to pass
+  `expr` parsing and the fail-closed function gate. A schema-qualified
+  function call or sequence reference is refused. Identifiers are quoted
+  with escaping by the renderer.
+- **Confinement.** Statements are rendered unqualified, so the bytes do
+  not embed a namespace. The leased session already pins `search_path`,
+  `DATABASE()` and the SQL Server default schema to the attested
+  namespace. Every foreign key's referenced table must be a catalog table.
+  Statement kinds are limited to table, index, primary or unique key,
+  foreign key and check. Statement count and size keep the parser's
+  limits (1024 statements, `maxScriptBytes`).
 - **Execution.** `ScratchRequest` gains an unexported program field that
-  only this package can set. When it is present, the native factory skips
-  the grammar and runs the program's statements in order, through the
-  same leased builder session, lock check, timeouts and rejection
-  classification. The program supplies the table each statement creates
-  or alters, so the parser's `createAt` and `order` come from the plan.
-- **Cleanup.** As today, each created table's identity is captured right
-  after `CREATE TABLE`, and only identities this lease captured are
-  dropped. On MySQL an `ALTER TABLE` or `CREATE INDEX` can rebuild the
-  table and change its identity. The identity is therefore re-captured
-  under the advisory lock immediately after every statement that touches
-  a created table.
-- **Names.** The CLI derives `TargetOverrides` from the plan's object
-  names, so frozen target names equal the renderer's names, and the
-  structural gate compares like with like.
+  only this package sets. When it is present, the native factory skips
+  the grammar and runs the program's statements through the same leased
+  builder session, lock check, timeouts and rejection classification. A
+  rejection cites the statement index and kind. The program is built from
+  each statement's SQL, never from `Plan.SQL()`, whose comments carry
+  raw names.
+- **Cleanup order.** The drop order comes from `dependencyOrder` over the
+  catalog's foreign keys, not from creation order. Cycles are refused, as
+  the grammar refuses them today.
+- **MySQL identity.** With foreign key checks on, `ADD FOREIGN KEY` uses
+  the copy algorithm and rebuilds the table. Before each statement the
+  full identity projection must equal the lease's recorded identities.
+  After it, the only accepted change is that the touched table's old
+  identity disappears and one never-seen identity replaces it. Anything
+  else marks the lease uncertain and quarantines the slot. Names outside
+  the MySQL identity pattern (lowercase, at most 48 characters) are
+  refused up front.
+- **Names.** The CLI does not derive names. Verify passes the renderer's
+  emitted names as `TargetOverrides` internally, refusing any name the
+  target would truncate or fold, and mapping the MySQL primary key to
+  `PRIMARY`.
+- **Replay re-renders.** A replay bundle is caller-supplied, so replay
+  cannot trust its script. For a deterministic candidate, replay re-renders
+  from the bundle's frozen catalog and names. It runs only if the result is
+  byte-for-byte equal to the saved script, so the run stays model-free and
+  executes the same bytes. The bundle records the `RendererVersion` and
+  render options, and `BundleVersion` is bumped so older binaries refuse
+  these bundles. A renderer version mismatch refuses replay.
 - **Source copy.** The source copy keeps `renderSourceCopy`, because it
   preserves the collation and identity facts the renderer drops. Using the
   renderer's same-dialect output for it waits on issues 270 and 271.
-- **CLI.** `smt create --generation deterministic --verify` renders the
-  plan for the configured pair and runs `Verify` with
-  `CandidateAuthor: "deterministic"`. It needs the test-author role, the
-  scratch configuration, lab trust and, for a remote author, `--allow-cloud`.
-  It has no apply path.
+- **Authorship is a label.** `CandidateAuthor` records who wrote the
+  script. Nothing treats it as a trust signal. Trust comes only from the
+  in-package render path and the byte comparison on replay.
+- **CLI.** `smt create --generation deterministic --verify` runs `Verify`
+  with the deterministic author for the configured pair. It needs the
+  test-author role, the scratch configuration, lab trust and, for a remote
+  author, `--allow-cloud`. It has no apply path.
 
 ### Phase 2: Gaps in the renderer
 
