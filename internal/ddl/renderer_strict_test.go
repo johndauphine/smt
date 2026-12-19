@@ -18,6 +18,7 @@ import (
 
 	"github.com/johndauphine/smt/internal/driver"
 	exprir "github.com/johndauphine/smt/internal/expr"
+	"github.com/johndauphine/smt/internal/fidelity"
 )
 
 var strictEngines = []string{"mssql", "mysql", "postgres"}
@@ -179,4 +180,16 @@ func TestPrimaryKeyNameMatchesEmittedConstraint(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Opt-in fidelity profiles splice override defaults through a separate
+// path, so strict mode accepts only the legacy profile.
+func TestStrictModeAcceptsOnlyLegacyFidelity(t *testing.T) {
+	_, strict := strictPair(t, "mssql", "postgres")
+	table := strictTable()
+	if _, _, err := strict.CreateTableWithFidelity(&table, fidelity.Legacy); err != nil {
+		t.Fatalf("legacy profile refused: %v", err)
+	}
+	_, _, err := strict.CreateTableWithFidelity(&table, fidelity.Checked)
+	requireStrictRefusal(t, "checked fidelity", err)
 }

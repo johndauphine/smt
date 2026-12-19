@@ -38,6 +38,11 @@ type fakeScratchDB struct {
 	// SQL Server, current_schema() on PostgreSQL, DATABASE() on MySQL) other
 	// than the leased namespace, while every other identity fact matches.
 	wrongDefaultSchema bool
+	// rejectAlter refuses every ALTER TABLE with this error and leaves the
+	// tables alone; replaceOnReject also gives an existing table a new
+	// identity, as if the refused statement had not been atomic.
+	rejectAlter     error
+	replaceOnReject bool
 }
 
 const fixtureMarkerA = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -145,6 +150,14 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 			}
 		case strings.HasPrefix(query, "ALTER TABLE ") || strings.HasPrefix(query, "CREATE INDEX ") || strings.HasPrefix(query, "CREATE UNIQUE INDEX "):
 			// Deterministic programs add side objects after their tables.
+			if d.rejectAlter != nil && strings.HasPrefix(query, "ALTER TABLE ") {
+				if d.replaceOnReject {
+					for name := range d.created {
+						d.created[name] = "888"
+					}
+				}
+				return nil, d.rejectAlter
+			}
 			for _, table := range d.catalog.Tables {
 				name := dialectFor(d.trust.Resource.Engine).QuoteIdentifier(table.Name)
 				if !strings.HasPrefix(query, "ALTER TABLE "+name+" ") || d.created[table.Name] == "" {

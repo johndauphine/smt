@@ -377,8 +377,16 @@ the same day, which found the check-predicate injection described below.
 - **Execution.** `ScratchRequest` gains an unexported program field that
   only this package sets. When it is present, the native factory skips
   the grammar and runs the program's statements through the same leased
-  builder session, lock check, timeouts and rejection classification. A
-  rejection cites the statement index and kind. The program is built from
+  builder session, lock check and timeouts. A rejection cites the
+  statement index and kind. The renderer's real output can meet any
+  statement-level refusal, so for programs every server error is a
+  rejection except those that can mean the session was lost, cancelled or
+  shut down. A rejection is reported only after the lease's tables are
+  confirmed unchanged (MySQL: the full identity projection), which also
+  proves the session and its lock survived. Anything else is uncertain and
+  quarantines the slot. Programs skip `Validate`, so the workflow sends
+  them only to this package's native factory, which re-renders and checks
+  them itself. A caller-implemented `ScratchFactory` never receives one. The program is built from
   each statement's SQL, never from `Plan.SQL()`, whose comments carry
   raw names.
 - **Cleanup order.** The drop order comes from `dependencyOrder` over the
@@ -405,7 +413,12 @@ the same day, which found the check-predicate injection described below.
   one relation namespace per schema. SQL Server keeps tables and
   constraints in `sys.objects`. MySQL reserves the index name `PRIMARY`
   and keeps foreign key and check names schema-wide. SQL Server and MySQL
-  names are compared case-insensitively.
+  names are compared case-insensitively. A MySQL foreign key name is also
+  kept free among its table's indexes, because MySQL creates an index under
+  that name when no existing index supports the key. On PostgreSQL a table
+  name may not start with `pg_`: PostgreSQL searches `pg_catalog` before
+  the leased schema unless `search_path` lists it, so an unqualified
+  reference to such a name could resolve to a catalog relation.
 - **Replay re-renders.** A replay bundle is caller-supplied, so replay
   cannot trust its script. For a deterministic candidate, replay re-renders
   from the bundle's frozen catalog and names. It runs only if the result is

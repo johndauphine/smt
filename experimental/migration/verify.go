@@ -102,6 +102,20 @@ func validCandidate(c trustedCandidate, req Request) bool {
 		!req.Draft && (req.MaxAttempts == 0 || req.MaxAttempts == 1)
 }
 
+// programScratch is satisfied only by this package's native scratch
+// factory: the method is unexported, so no caller-implemented
+// ScratchFactory can claim it. A deterministic program skips Validate, so
+// it may only reach a factory that re-renders and checks the program
+// itself before taking a lease.
+type programScratch interface {
+	openProgram(ctx context.Context, slot *scratchSlot, req ScratchRequest) (ScratchSession, Build, error)
+}
+
+func runsPrograms(factory ScratchFactory) bool {
+	_, ok := factory.(programScratch)
+	return ok
+}
+
 // RendererRecord pins how SMT rendered a deterministic candidate. Only
 // these constant options are ever used; replay refuses a bundle whose
 // record differs, including a different renderer version, and otherwise

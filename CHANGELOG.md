@@ -23,7 +23,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   itself from the checked catalog, with no translator and no correction
   loop. Scratch runs the renderer's exact bytes, and replay renders them
   again and requires identical bytes. Evidence bundles move to version 4
-  and record the renderer version. Nothing is applied. See
+  and record the renderer version. The author label `deterministic` is now
+  reserved, so an older bundle that used it as a free label no longer
+  replays. Nothing is applied. See
   [verify the deterministic renderer](docs/experimental-ai-migration.md#verify-the-deterministic-renderer).
 - **Strict expression mode in the DDL renderer**
   (`Renderer.WithStrictExpressions`). Every DEFAULT and CHECK must render

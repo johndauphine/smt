@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/johndauphine/smt/internal/driver"
 	"github.com/johndauphine/smt/internal/expr"
 )
 
@@ -338,6 +339,10 @@ func TestDeterministicProgramNamespaces(t *testing.T) {
 		"table named like a primary key":     {renamePayments("pk_orders"), []string{"mssql", "postgres"}},
 		"check named like a foreign key":     {renameCheck("fk_payment_order"), []string{"mssql", "mysql"}},
 		"check named like a table":           {renameCheck("orders"), []string{"mssql"}},
+		"index named like its primary key":   {addIndex("customers", "pk_customers"), []string{"mssql", "postgres"}},
+		"index named like its foreign key":   {addIndex("orders", "fk_order_customer"), []string{"mysql"}},
+		"table with the catalog prefix":      {renamePayments("pg_type"), []string{"postgres"}},
+		"table with the catalog prefix case": {renamePayments("PG_Proc"), []string{"mysql", "postgres"}}, // uppercase is outside the MySQL identity pattern
 	}
 	for name, c := range refused {
 		for _, target := range programEngines {
@@ -406,14 +411,31 @@ func TestCheckProgramStatement(t *testing.T) {
 	}
 }
 
+// independentCheckRender renders a commerce order_items check straight
+// through the expression IR, without the DDL renderer: the source text is
+// parsed in the source dialect and rendered for the target, with the
+// fixture's column classes. A program check must carry exactly this
+// predicate, so no text from any other path (the legacy rewrites, an
+// override, the raw catalog) can be mistaken for IR output.
+func independentCheckRender(check, source, target string) (string, error) {
+	columns := map[string]expr.ColInfo{"description": {Textual: true}}
+	for _, name := range []string{"customer_id", "order_id", "line_no", "product_id", "quantity", "unit_price"} {
+		columns[name] = expr.ColInfo{}
+	}
+	return expr.Render(expr.ParseCheck(check, source), expr.Opts{
+		Target: target, Source: source, Kind: "check", Columns: columns,
+		QuoteIdent: func(name string) string { return programQuote(target, driver.NormalizeIdentifier(target, name)) },
+	})
+}
+
 // FuzzDeterministicProgram renders the commerce catalog with fuzzed check
 // text, default text and names. Properties, the last independent of the
 // program's own lexical check:
 //   - rendering either refuses or yields exactly the fixture's nine
 //     statements, each passing checkProgramStatement;
-//   - every accepted check predicate parses back, in the target's own
-//     dialect, into a closed expression tree, so no raw catalog text
-//     reached the statement through a fallback.
+//   - every accepted check predicate equals the predicate the expression
+//     IR renders on its own (independentCheckRender), so no text reached
+//     the statement through any other path.
 func FuzzDeterministicProgram(f *testing.F) {
 	seeds := []string{
 		"quantity > 0",
@@ -459,8 +481,9 @@ func FuzzDeterministicProgram(f *testing.F) {
 			if s.kind == programCheck {
 				prefix := "ALTER TABLE " + programQuote(target, s.table) + " ADD CONSTRAINT " + programQuote(target, s.object) + " CHECK "
 				predicate := strings.TrimPrefix(s.sql, prefix)
-				if !expr.Closed(expr.ParseCheck(predicate, target)) {
-					t.Fatalf("%s to %s: check %q rendered a predicate outside the IR: %q", source, target, check, predicate)
+				want, err := independentCheckRender(check, source, target)
+				if err != nil || (predicate != want && predicate != "("+want+")") {
+					t.Fatalf("%s to %s: check %q rendered %q, not the IR's own %q (%v)", source, target, check, predicate, want, err)
 				}
 			}
 		}

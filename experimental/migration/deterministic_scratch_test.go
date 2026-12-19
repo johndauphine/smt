@@ -14,6 +14,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	gomysql "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+	gomssql "github.com/microsoft/go-mssqldb"
 )
 
 // deterministicVerify runs Verify with the deterministic author for one
@@ -94,6 +98,53 @@ func TestDeterministicProgramQuarantinesUnexpectedMySQLIdentityChange(t *testing
 	}
 	if !factory.target.quarantined || len(targetDB.created) == 0 {
 		t.Fatalf("slot not quarantined or unknown tables dropped: quarantined %t, created %v", factory.target.quarantined, targetDB.created)
+	}
+}
+
+// A database refusal of one program statement is a rejection, reported
+// with the statement, whatever its code, once the lease's tables are
+// confirmed unchanged: the tables created so far are dropped and the slot
+// stays usable. A refusal that can mean the session was lost, or one after
+// which a table changed, is uncertain and quarantines the slot.
+func TestDeterministicProgramRejectionPath(t *testing.T) {
+	cases := []struct {
+		name, source, target string
+		err                  error
+		replace, rejected    bool
+	}{
+		{"postgres operator missing", "mssql", "postgres", &pgconn.PgError{Code: "42883"}, false, true},
+		{"sql server index exists", "postgres", "mssql", gomssql.Error{Number: 1913, Class: 16}, false, true},
+		{"mysql foreign key refused", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, false, true},
+		{"postgres admin shutdown", "mssql", "postgres", &pgconn.PgError{Code: "57P01"}, false, false},
+		{"sql server fatal severity", "postgres", "mssql", gomssql.Error{Number: 596, Class: 21}, false, false},
+		{"mysql query interrupted", "mssql", "mysql", &gomysql.MySQLError{Number: 1317}, false, false},
+		{"table replaced despite refusal", "mssql", "postgres", &pgconn.PgError{Code: "42883"}, true, false},
+		{"mysql table replaced despite refusal", "mssql", "mysql", &gomysql.MySQLError{Number: 3780}, true, false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			result, _, factory, targetDB, _ := deterministicVerify(t, tt.source, tt.target, false, func(d *fakeScratchDB) {
+				d.rejectAlter, d.replaceOnReject = tt.err, tt.replace
+			})
+			r := result.Bundle.Report
+			if !tt.rejected {
+				// Cleanup may still drop tables whose identity it confirms,
+				// but the outcome is never reported as a rejection and the
+				// slot is quarantined for the administrator.
+				reported := slices.ContainsFunc(r.Attempts, func(a Attempt) bool { return a.Build.Fidelity == BuildRejected })
+				if !factory.target.quarantined || reported {
+					t.Fatalf("uncertain outcome: quarantined %t, reported as rejection %t, stop %s", factory.target.quarantined, reported, r.Stop)
+				}
+				return
+			}
+			if len(r.Attempts) != 1 || r.Attempts[0].Build.Fidelity != BuildRejected ||
+				!strings.HasPrefix(r.Attempts[0].Build.Detail, "statement ") {
+				t.Fatalf("rejection not reported: stop %s, attempts %+v", r.Stop, r.Attempts)
+			}
+			if len(targetDB.created) != 0 || targetDB.lock || factory.target.quarantined {
+				t.Fatalf("rejected program not retired: created %v, lock %t, quarantined %t", targetDB.created, targetDB.lock, factory.target.quarantined)
+			}
+		})
 	}
 }
 

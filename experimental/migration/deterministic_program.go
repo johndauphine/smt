@@ -483,6 +483,14 @@ func programNames(c Catalog, target EngineProfile, renderer ddl.Renderer, tables
 		if target.Engine == "mysql" && !mysqlTableName.MatchString(physical) {
 			return NameMap{}, fmt.Errorf("table %q is outside the MySQL identity name pattern", table.Name)
 		}
+		// PostgreSQL searches pg_catalog before the first search_path entry
+		// whenever pg_catalog is not listed, so an unqualified reference to a
+		// table named like a catalog relation (ALTER TABLE "pg_type" ...)
+		// would resolve outside the leased namespace. Catalog relations all
+		// use the reserved pg_ prefix, so that prefix is refused.
+		if target.Engine == "postgres" && strings.HasPrefix(strings.ToLower(physical), "pg_") {
+			return NameMap{}, fmt.Errorf("table %q uses the PostgreSQL catalog prefix pg_", table.Name)
+		}
 		bindings = append(bindings, NameBinding{"table", table.Name, table.Name, physical})
 		for _, column := range table.Columns {
 			bindings = append(bindings, NameBinding{"column", table.Name, column, normalize(column)})
@@ -529,11 +537,13 @@ func programNames(c Catalog, target EngineProfile, renderer ddl.Renderer, tables
 //     share one relation namespace per schema (pg_class); constraint names
 //     are unique per table. Names are quoted, so comparison is exact.
 //   - SQL Server: tables and the primary key, foreign key and check
-//     constraints share sys.objects, one namespace per schema; index names
-//     are unique per table.
+//     constraints share sys.objects, one namespace per schema; index names,
+//     including the primary key's backing index, are unique per table.
 //   - MySQL: index names are unique per table and PRIMARY is reserved for
 //     the primary key; foreign key and check names are unique per schema,
-//     and they are treated here as one namespace.
+//     and they are treated here as one namespace. A foreign key may create
+//     an index under its own name, so that name is also kept free among
+//     the table's indexes.
 //
 // SQL Server and MySQL compare case-insensitively under the collations the
 // labs use, so names are folded there. A refusal here is conservative: the
@@ -607,6 +617,11 @@ func programNamespaces(c Catalog, engine string, names NameMap) error {
 					if err := claim(schema, physical, "constraint", table.Name); err != nil {
 						return err
 					}
+					// The key's backing index takes the same name in the
+					// table's index namespace.
+					if err := claim(indexes, physical, "primary key index", table.Name); err != nil {
+						return err
+					}
 				}
 			case ForeignObject, CheckObject:
 				physical := programName(names, "constraint", table.Name, object.Name)
@@ -616,6 +631,14 @@ func programNamespaces(c Catalog, engine string, names NameMap) error {
 				}
 				if err := claim(set, physical, "constraint", table.Name); err != nil {
 					return err
+				}
+				// MySQL creates an index named after a foreign key when no
+				// existing index can support it, so the name is also kept
+				// free in the table's index namespace.
+				if engine == "mysql" && object.Kind == ForeignObject {
+					if err := claim(indexes, physical, "foreign key index", table.Name); err != nil {
+						return err
+					}
 				}
 			}
 		}

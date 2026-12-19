@@ -194,6 +194,11 @@ const (
 // screens the complete candidate before any target session receives its bytes.
 // Open for a target must apply the exact script and report the build and
 // catalog read-back. Each Open is a new case or prefix, including on replay.
+//
+// A deterministic candidate (DeterministicAuthor) is never sent to a
+// caller-implemented factory: it skips Validate, so the workflow refuses it
+// unless the factory is this package's native scratch, which re-renders and
+// checks the program itself. Every other script passes Validate first.
 type ScratchFactory interface {
 	Validate(context.Context, ValidationRequest) (bool, error)
 	Open(context.Context, ScratchRequest) (ScratchSession, Build, error)

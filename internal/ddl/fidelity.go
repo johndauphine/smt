@@ -58,6 +58,12 @@ func (r Renderer) CreateTableWithFidelity(table *driver.Table, profile fidelity.
 		sql, _, err := r.CreateTableDDL(table)
 		return sql, fidelity.Assessment{}, err
 	}
+	// The opt-in profiles render through a separate PostgreSQL path that
+	// splices binary-literal default overrides, which strict mode refuses
+	// by contract, so strict mode supports the legacy profile only.
+	if r.strict {
+		return "", fidelity.Assessment{}, errStrict("the " + string(profile) + " fidelity profile")
+	}
 	checks, assessment, err := r.FidelityChecks(table, profile)
 	if err != nil {
 		return "", assessment, err

@@ -208,6 +208,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		if err != nil {
 			return err
 		}
+		if !runsPrograms(deps.Scratch) {
+			return &RunError{StagePreflight, "deterministic_program_requires_native_scratch"}
+		}
 		candidate.script, candidate.program = program.script(), program
 		req.TargetOverrides = program.names
 		record := currentRendererRecord(program.source, program.target)

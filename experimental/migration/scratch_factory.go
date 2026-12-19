@@ -340,7 +340,7 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 		}
 		var rejection string
 		if err := s.executeDDL(ctx, statement.sql); err != nil {
-			rejection = schemaRejectionCode(engine, err)
+			rejection = programRejectionCode(engine, err)
 			if ctx.Err() != nil || rejection == "" {
 				s.uncertain = true
 				return Build{}, fmt.Errorf("candidate DDL outcome could not be confirmed")
@@ -348,11 +348,20 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 		}
 		switch {
 		case engine == "mysql":
+			// With a rejection, mysqlIdentityDelta admits no change at all.
 			if err := s.acceptMySQLStatement(ctx, statement, rejection != ""); err != nil {
 				s.uncertain = true
 				return Build{}, err
 			}
-		case statement.kind == programTable && rejection == "":
+		case rejection != "":
+			// A rejection is reported only once every lease-created table is
+			// confirmed to keep its identity, which also proves the session
+			// (and with it the lease lock) survived the error.
+			if err := s.confirmTablesUnchanged(ctx); err != nil {
+				s.uncertain = true
+				return Build{}, err
+			}
+		case statement.kind == programTable:
 			identity, err := s.tableIdentity(ctx, statement.table)
 			if err != nil {
 				s.uncertain = true
@@ -366,6 +375,18 @@ func (s *nativeScratchSession) installStatements(ctx context.Context, statements
 		}
 	}
 	return Build{}, nil
+}
+
+// confirmTablesUnchanged re-reads the identity of every table this lease
+// created and requires it to match the record.
+func (s *nativeScratchSession) confirmTablesUnchanged(ctx context.Context) error {
+	for _, table := range slices.Sorted(maps.Keys(s.created)) {
+		identity, err := s.tableIdentity(ctx, table)
+		if err != nil || identity != s.created[table] {
+			return fmt.Errorf("lease-created tables could not be confirmed after a rejected statement")
+		}
+	}
+	return nil
 }
 
 // checkMySQLProjection requires the attested identity projection to equal

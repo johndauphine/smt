@@ -62,6 +62,11 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 		return a, err
 	}
 	if program != nil {
+		// Programs skip Validate, so only the native factory, which checks
+		// the program itself, may open them.
+		if !runsPrograms(factory) {
+			return a, &RunError{StagePolicy, "deterministic_program_requires_native_scratch"}
+		}
 		if program.script() != script {
 			a.Issue = "script_refused"
 			return a, nil

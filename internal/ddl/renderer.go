@@ -144,6 +144,7 @@ func (r Renderer) WithSource(source string) Renderer {
 // default renderer, so RendererVersion is unaffected. The experimental
 // deterministic verification path uses it so that catalog text never
 // reaches DDL without being parsed into a closed expression tree.
+// CreateTableWithFidelity accepts only the legacy profile in strict mode.
 func (r Renderer) WithStrictExpressions() Renderer {
 	r.strict = true
 	return r
