@@ -74,6 +74,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   consent and no apply. It refuses `--draft-only` and `--source-ddl`, and
   `auto` never selects it. The report lists each gap's status and reason
   and the translator calls.
+- **Anthropic Messages transport for AI migration** (phase 5). A named
+  provider entry with `provider: anthropic` can serve either migration
+  role. It keeps the remote-route rules: consent per invocation, a pinned
+  origin and endpoint, no redirects and a strict JSON reply schema. A
+  role's `reasoning` sets the effort; `off` is refused.
 - **Gap gates for hybrid runs** (phase 4). Each gap is `verified` only
   when the frozen suite exercised it on the source, could tell it from
   its absence, and matched the source on every case that drove it.

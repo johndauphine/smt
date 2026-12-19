@@ -20,6 +20,12 @@ func describeMigrationRole(directory *secrets.Config, role config.MigrationRole)
 	kind := provider.EffectiveType(selected)
 	switch kind {
 	case "openai":
+	case "anthropic":
+		// Current Claude models cannot turn thinking off; reasoning maps to
+		// output_config.effort, so "off" has nothing to select.
+		if role.Reasoning == "off" {
+			return migration.ProviderRoute{}, fmt.Errorf("this Anthropic route supports reasoning low, medium or high, not off")
+		}
 	case "lmstudio":
 		if provider.BaseURL == "" || (role.Reasoning != "" && role.Reasoning != "off") {
 			return migration.ProviderRoute{}, fmt.Errorf("this LM Studio route requires an explicit endpoint and supported reasoning setting")

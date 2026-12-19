@@ -210,6 +210,17 @@ func TestNamedRoleDescriptorsAreCredentialIndependent(t *testing.T) {
 	if err != nil || routeErr != nil || local || got.Model != "remote-fixture" {
 		t.Fatalf("remote role not resolved as metadata: %+v, %v", got, err)
 	}
+	// An Anthropic entry resolves to the Messages transport on the
+	// provider's default origin; reasoning off has no Claude equivalent.
+	dir.AI.Providers["claude"] = &secrets.Provider{Type: "anthropic", Model: "claude-fixture"}
+	got, err = describeMigrationRole(dir, config.MigrationRole{Provider: "claude", Reasoning: "medium"})
+	endpoint, local, routeErr := migration.ModelEndpoint(got.Kind, got)
+	if err != nil || routeErr != nil || local || got.Kind != migration.AnthropicMessages || endpoint != "https://api.anthropic.com/v1/messages" {
+		t.Fatalf("Anthropic role not resolved: %+v, %q, %v, %v", got, endpoint, err, routeErr)
+	}
+	if _, err := describeMigrationRole(dir, config.MigrationRole{Provider: "claude", Reasoning: "off"}); err == nil {
+		t.Fatal("Anthropic route accepted reasoning off")
+	}
 	dir.AI.Providers["Tester"] = dir.AI.Providers["tester"]
 	if _, err := describeMigrationRole(dir, config.MigrationRole{Provider: "tester"}); err == nil {
 		t.Fatal("ambiguous provider case alias accepted")

@@ -183,7 +183,11 @@ chose the following:
   under the AI rules. `auto` still never selects hybrid, and phase 6
   decides that.
 - The live runs use two models: Claude as the cloud model and a local
-  model.
+  model served by LM Studio on loopback. Claude is reached through a new
+  Anthropic Messages transport with the same remote-route rules as
+  OpenAI Responses.
+- Scratch labs come from a loopback-only lab kit for development. It is
+  never for real servers.
 - The untuned public schemas are Sakila (MySQL), Pagila (PostgreSQL) and
   Northwind (SQL Server), each loaded in its native engine.
 - Live runs send source DDL, and never data, to the cloud model. The
