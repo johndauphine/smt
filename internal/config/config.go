@@ -925,8 +925,9 @@ func (c *Config) validate() error {
 		// Hybrid generation is recognised but not implemented yet
 		// (docs/hybrid-ai-migration-plan.md, phases 0-3). It is accepted here
 		// like "ai", so commands that do not select a generation mode
-		// (sync, drift, snapshot) are unaffected and the selection rules stay uniform: an
-		// explicit CLI override or the TUI picks another mode. Otherwise
+		// (sync, drift, snapshot) are unaffected and the selection rules
+		// stay uniform: an explicit CLI override or the TUI picks another
+		// mode. Otherwise
 		// migration.ResolveSelection refuses it with ErrHybridUnavailable
 		// before any credential, pool or model is touched.
 	default:
