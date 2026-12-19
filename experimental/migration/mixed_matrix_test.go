@@ -309,9 +309,16 @@ func TestMixedColumnBoundaries(t *testing.T) {
 			if err != nil || !strings.Contains(description, dst.Tables[0].ColumnFacts[2].Collation) {
 				t.Fatal("safe collation missing from disclosure")
 			}
+			// A non-binary collation is admitted only as neutral text, whose
+			// values are confined to the neutral alphabet. PostgreSQL reports
+			// such collations as other:<name>; anything else stays a gap.
 			dst.Tables[0].ColumnFacts[2].Collation = "unverified"
-			if len(assessFacts(dst)) == 0 {
-				t.Fatal("unverified text collation admitted")
+			shape, typed := columnTypedShape(dst.Engine, dst.Tables[0].ColumnFacts[2])
+			switch {
+			case engine == "postgres" && len(assessFacts(dst)) == 0:
+				t.Fatal("unrecognized PostgreSQL text collation admitted")
+			case engine != "postgres" && (!typed || !shape.neutral):
+				t.Fatal("non-binary text collation not confined to neutral values")
 			}
 		})
 	}
@@ -347,10 +354,12 @@ func TestMixedPairPreflight(t *testing.T) {
 	for _, col := range []ColumnFact{
 		{NativeType: "datetime(6)", TimeScale: pointer(3)},
 		{NativeType: "timestamp(6)", TimeScale: pointer(6)},
-		{NativeType: "longtext", Collation: "utf8mb4_general_ci"},
 	} {
 		if _, ok := columnTypedShape("mysql", col); ok {
 			t.Fatalf("unsupported MySQL type admitted: %v", col)
 		}
+	}
+	if shape, ok := columnTypedShape("mysql", ColumnFact{NativeType: "longtext", Collation: "utf8mb4_general_ci"}); !ok || !shape.neutral {
+		t.Fatal("non-binary MySQL longtext is not neutral text")
 	}
 }

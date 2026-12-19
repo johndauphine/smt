@@ -413,6 +413,22 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 // produce for that column.
 func programTypedColumn(source string, shape typedShape, column driver.Column) (driver.Column, error) {
 	scale := int(shape.timeScale)
+	if shape.kind == Text && shape.neutral {
+		// Neutral text keeps its own type and length, as smt create's readers
+		// report them: characters for bounded types, -1 for SQL Server MAX and
+		// CHARACTER_MAXIMUM_LENGTH for the MySQL text tiers.
+		column.DataType = shape.native
+		switch {
+		case shape.length > 0:
+			column.MaxLength = int(shape.length)
+		case source == "mssql":
+			column.MaxLength = -1
+		case source == "mysql":
+			column.MaxLength = map[string]int{"tinytext": 255, "text": 65535,
+				"mediumtext": 16777215, "longtext": 4294967295}[shape.native]
+		}
+		return column, nil
+	}
 	switch shape.kind {
 	case Text:
 		switch {

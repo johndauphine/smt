@@ -31,7 +31,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
 // Plan runs whole-script AI migration: the test author freezes a suite, the
 // translator writes complete candidates, and each one is rehearsed in scratch
@@ -600,6 +600,7 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. Use only CREATE TABLE statements in parent-first order. Put every foreign key constraint and every secondary INDEX name (columns) inside its CREATE TABLE. No ALTER TABLE, standalone indexes, AUTO_INCREMENT, ENGINE or table options."
 		}
 		if hasTypedColumns(b.Catalog) {
+			r.Instructions += " Declare text with collation neutral as VARCHAR(n), NVARCHAR(n) or unbounded text with the source length and the target's default collation."
 			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text, binary and local timestamps use exactly these target declarations respectively: "
 			switch r.TargetEngine {
 			case "postgres":

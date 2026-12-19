@@ -69,6 +69,26 @@ with a default collation, `timestamptz`, `uuid` and most defaults fall
 outside it, and those appear in almost every real table. Widening that
 scope is the next step. Re-measure admission after it.
 
+**After increment A (collation-neutral text).** Character columns under
+non-binary collations are now typed as neutral text (see
+[collation-neutral text](#collation-neutral-text)). Admission is still 0
+of 18: the defaults that increment B addresses stop every source.
+
+| Source schema | Type or collation gaps before | After increment A |
+|---|---|---|
+| CRM, PostgreSQL | 107 | 56 |
+| CRM, MySQL | 94 | 45 |
+| CRM, SQL Server | 113 | 60 |
+| Pagila | 99 | 78 |
+| Sakila | 43 | 21 |
+| Northwind | 68 | 23 |
+
+The remaining type gaps are mostly `timestamptz` (increment C), booleans,
+fixed-width `char`, JSON, arrays and legacy SQL Server types such as
+`ntext`, `money` and `datetime`. Two CRM PostgreSQL checks and one CRM
+MySQL check compare neutral text with a literal outside the alphabet, and
+report `text_literal_outside_neutral_alphabet`.
+
 Bringing the labs up surfaced one product fix. SQL Server 2022 reports
 `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
 by database-level `VIEW DEFINITION`. The metadata read-only check now
@@ -230,6 +250,26 @@ limits still require individual review.
 - Arrays, JSON, UUIDs, enumerations and sets are compared using the values
   actually stored. The cases do not exhaustively test native syntax, field
   capacities, default clock execution or rejection of invalid domain members.
+
+## Collation-neutral text
+
+A character column under a collation other than the binary collations
+above is typed as neutral text: PostgreSQL `varchar(n)` and `text`, SQL
+Server `varchar(n)`, `nvarchar(n)` and their `max` forms, and MySQL
+`varchar(n)` and the `text` tiers. Bounded lengths run from 1 through
+4000 characters. Fixed-width `char` and `nchar`, `ntext` and enumerated
+types stay outside the scope.
+
+Test values for neutral columns use only lowercase ASCII letters and
+digits, at most the declared length. The test author sees such columns
+with collation `neutral`. Under that alphabet, binary, case-insensitive,
+accent-insensitive, `PAD SPACE` and `NO PAD` collations agree on equality,
+uniqueness and foreign-key matching. One character is also one byte, one
+UTF-16 unit and one code point on every engine. So the source scratch
+rebuild keeps a binary collation, and neutral columns and keys are
+allowed across engines. A CHECK or filtered index that mentions a neutral
+column and contains a string literal outside the alphabet keeps the table
+outside the scope.
 
 ## Additional PostgreSQL coverage
 

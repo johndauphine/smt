@@ -72,6 +72,96 @@ func temporalValue(kind ValueKind, value string) bool {
 type typedShape struct {
 	kind              ValueKind
 	length, timeScale int64
+	// neutral marks a character column under a non-binary collation. Its
+	// test values are confined to neutralAlphabet, so every collation SMT
+	// reads compares them as binary does and every engine measures their
+	// length in the same unit. native is the source base type and length
+	// counts characters (-1 for an unbounded type).
+	neutral bool
+	native  string
+}
+
+// maxNeutralLength bounds a neutral column's declared length. SQL Server's
+// largest bounded NVARCHAR is 4000, so a longer source bound would render as
+// an unbounded target type and no longer share its length.
+const maxNeutralLength = 4000
+
+// neutralText reports whether text is a valid test value for a neutral
+// column of the given length: lowercase ASCII letters and digits only, at
+// most length characters when the column is bounded. Under that alphabet
+// binary, case-insensitive, accent-insensitive, PAD SPACE and NO PAD
+// collations agree on equality, and one character is one byte, one UTF-16
+// unit and one code point.
+func neutralText(text string, length int64) bool {
+	if len(text) > maxTypedValueBytes || length >= 0 && int64(len(text)) > length {
+		return false
+	}
+	for i := range len(text) {
+		if c := text[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// typedValueFits reports whether a concrete value belongs to a typed
+// column's domain, including the neutral alphabet for neutral text.
+func typedValueFits(shape typedShape, value Value) bool {
+	return value.Kind == shape.kind && typedLexical(value.Kind, value.Text) &&
+		(!shape.neutral || neutralText(value.Text, shape.length))
+}
+
+// neutralTextShape recognizes a character column under a collation that is
+// not one of the binary collations above, and that SMT therefore admits only
+// with neutral test values. Fixed-width char types stay out: their padding
+// differs by engine. The binary shapes take precedence (see columnTypedShape).
+func neutralTextShape(engine string, col ColumnFact) (typedShape, bool) {
+	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
+	bounded := func(native string, chars int64) (typedShape, bool) {
+		if chars < 1 || chars > maxNeutralLength {
+			return typedShape{}, false
+		}
+		return typedShape{kind: Text, length: chars, neutral: true, native: native}, true
+	}
+	unbounded := func(native string) (typedShape, bool) {
+		return typedShape{kind: Text, length: -1, neutral: true, native: native}, true
+	}
+	switch engine {
+	case "postgres":
+		if !strings.HasPrefix(col.Collation, "other:") {
+			return typedShape{}, false
+		}
+		if typ == "text" && col.Length == nil {
+			return unbounded("text")
+		}
+		if col.Length != nil && typ == fmt.Sprintf("character varying(%d)", *col.Length) {
+			return bounded("character varying", *col.Length)
+		}
+	case "mssql":
+		if col.Collation == "" || col.Collation == sqlServerTextCollation || col.Length == nil {
+			return typedShape{}, false
+		}
+		// sys.columns.max_length counts bytes: two per NVARCHAR character.
+		switch {
+		case (typ == "nvarchar" || typ == "varchar") && *col.Length == -1:
+			return unbounded(typ)
+		case typ == "nvarchar" && *col.Length > 0 && *col.Length%2 == 0:
+			return bounded(typ, *col.Length/2)
+		case typ == "varchar" && *col.Length > 0:
+			return bounded(typ, *col.Length)
+		}
+	case "mysql":
+		if col.Collation == "" || col.Collation == mysqlTextCollation {
+			return typedShape{}, false
+		}
+		switch {
+		case typ == "tinytext" || typ == "text" || typ == "mediumtext" || typ == "longtext":
+			return unbounded(typ)
+		case col.Length != nil && typ == fmt.Sprintf("varchar(%d)", *col.Length):
+			return bounded("varchar", *col.Length)
+		}
+	}
+	return typedShape{}, false
 }
 
 const (
@@ -80,6 +170,15 @@ const (
 )
 
 func columnTypedShape(engine string, col ColumnFact) (typedShape, bool) {
+	if shape, ok := binaryTypedShape(engine, col); ok {
+		return shape, true
+	}
+	return neutralTextShape(engine, col)
+}
+
+// binaryTypedShape recognizes the original allowlisted shapes: binary
+// collated text, binary, date and local temporal types.
+func binaryTypedShape(engine string, col ColumnFact) (typedShape, bool) {
 	typ := strings.ToLower(strings.TrimSpace(col.NativeType))
 	if engine != "postgres" {
 		// SQL Server exposes the base type and byte width separately. MySQL
@@ -172,11 +271,21 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 	}
 	switch shape.kind {
 	case Text:
+		if shape.neutral && shape.length > 0 {
+			n := strconv.FormatInt(shape.length, 10)
+			if engine == "mssql" {
+				return "NVARCHAR(" + n + ")", nil
+			}
+			return "VARCHAR(" + n + ")", nil
+		}
 		switch engine {
 		case "mssql":
 			return "NVARCHAR(MAX)", nil
 		case "mysql":
 			return "LONGTEXT", nil
+		}
+		if shape.neutral {
+			return "TEXT", nil
 		}
 		if shape.length == -1 {
 			if strings.EqualFold(col.NativeType, "text") {
@@ -225,7 +334,10 @@ func actionValueAllowed(engine string, table Table, column string, value Value) 
 		return true
 	}
 	if shape, ok := columnTypedShape(engine, fact); ok {
-		return value.Kind == shape.kind || value.Kind == Reference
+		if value.Kind == Reference {
+			return true
+		}
+		return value.Kind == shape.kind && (!shape.neutral || neutralText(value.Text, shape.length))
 	}
 	return (!present || numericType(fact.NativeType)) && (value.Kind == Int64 || value.Kind == Number || value.Kind == Reference)
 }
@@ -283,7 +395,9 @@ func typedPairAllowed(c Catalog, target string) bool {
 	for _, t := range c.Tables {
 		for _, col := range t.ColumnFacts {
 			shape, ok := columnTypedShape(c.Engine, col)
-			if !ok {
+			if !ok || shape.neutral {
+				// Neutral text shares its length unit and comparison
+				// semantics on every engine, keys included.
 				continue
 			}
 			// Only the large-value text domain is portable. In particular,

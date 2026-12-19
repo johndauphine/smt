@@ -324,7 +324,7 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				case !typed && value.Kind == Number && validNumber(value.Text):
 					value.Text = canonicalNumber(value.Text)
 				case value.Kind == Null && value.Text == "":
-				case typed && value.Kind == shape.kind && typedLexical(value.Kind, value.Text):
+				case typed && typedValueFits(shape, value):
 					value = canonicalTyped(value)
 				default:
 					return nil, false

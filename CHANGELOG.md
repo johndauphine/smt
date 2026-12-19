@@ -102,6 +102,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report fields per run. The first sweep's hybrid admission baseline
   is in the feature matrix.
 
+- **Collation-neutral text in the AI migration typed scope** (phase 5).
+  Character columns under non-binary collations are admitted as neutral
+  text, with test values confined to lowercase ASCII letters and digits so
+  every collation compares them alike. This roughly halves the type and
+  collation catalog gaps on the lab schemas.
+
 ### Changed
 
 - **Connected test proposals may add rejection cases.** Up to eight

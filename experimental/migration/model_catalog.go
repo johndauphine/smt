@@ -35,6 +35,10 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 			col := &table.ColumnFacts[j]
 			if shape, ok := columnTypedShape(c.Engine, *col); !ok || shape.kind != Text {
 				col.Collation = ""
+			} else if shape.neutral {
+				// The models see one marker, explained in their instructions,
+				// in place of the many non-binary collation names.
+				col.Collation = "neutral"
 			}
 			var err error
 			col.NativeType, err = scratchTypeSQL(c.Engine, *col)

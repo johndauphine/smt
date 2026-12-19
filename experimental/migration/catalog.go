@@ -250,7 +250,14 @@ func assessFacts(c Catalog) []CatalogGap {
 				add(col.Name, "identity_definition_incomplete")
 			}
 		}
+		neutral := neutralColumns(c.Engine, table)
 		for _, object := range table.Objects {
+			for _, predicate := range []string{object.Definition, object.Predicate} {
+				if predicate != "" && mentionsAny(predicate, neutral) && !neutralLiterals(predicate) {
+					add(object.Name, "text_literal_outside_neutral_alphabet")
+					break
+				}
+			}
 			if !object.Enabled || !object.Trusted || object.Deferrable {
 				add(object.Name, "constraint_or_index_state_requires_adapter")
 			}
@@ -282,6 +289,50 @@ func assessFacts(c Catalog) []CatalogGap {
 		}
 	}
 	return gaps
+}
+
+// neutralColumns lists a table's neutral text columns.
+func neutralColumns(engine string, table Table) []string {
+	var names []string
+	for _, col := range table.ColumnFacts {
+		if shape, ok := columnTypedShape(engine, col); ok && shape.neutral {
+			names = append(names, col.Name)
+		}
+	}
+	return names
+}
+
+// mentionsAny reports whether text mentions any of the names, ignoring
+// case. It over-approximates a column reference, which only keeps more
+// predicates outside the scope.
+func mentionsAny(text string, names []string) bool {
+	lower := strings.ToLower(text)
+	return slices.ContainsFunc(names, func(name string) bool {
+		return strings.Contains(lower, strings.ToLower(name))
+	})
+}
+
+// neutralLiterals reports whether every single-quoted string literal in a
+// predicate lies in the neutral alphabet, so that comparing it with a
+// neutral column gives the same answer under every collation. A doubled
+// quote inside a literal is itself outside the alphabet; an unterminated
+// literal fails.
+func neutralLiterals(text string) bool {
+	for {
+		start := strings.IndexByte(text, '\'')
+		if start < 0 {
+			return true
+		}
+		end := strings.IndexByte(text[start+1:], '\'')
+		if end < 0 {
+			return false
+		}
+		literal := text[start+1 : start+1+end]
+		text = text[start+1+end+1:]
+		if strings.HasPrefix(text, "'") || !neutralText(literal, -1) {
+			return false
+		}
+	}
 }
 
 func referentialAction(s string) bool {
