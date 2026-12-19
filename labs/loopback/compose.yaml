@@ -18,13 +18,18 @@ x-postgres: &postgres
     POSTGRES_PASSWORD: ${SMTLAB_PG_ADMIN_PASSWORD:?run smtlab.py up}
   # PostgreSQL refuses a key it does not own, so copy the bind-mounted
   # material into place with the right owner before starting the server.
+  # The hba file admits only the in-container socket (admin) and TLS over
+  # TCP, so a plaintext network login is refused.
   entrypoint:
     - sh
     - -c
     - >-
       install -o postgres -g postgres -m 0600 /tls-src/server.key /var/lib/postgresql/server.key &&
       install -o postgres -g postgres -m 0644 /tls-src/server.crt /var/lib/postgresql/server.crt &&
+      printf 'local all all trust\nhostssl all all all scram-sha-256\n' > /var/lib/postgresql/pg_hba_tls.conf &&
+      chown postgres:postgres /var/lib/postgresql/pg_hba_tls.conf &&
       exec docker-entrypoint.sh postgres -c ssl=on
+      -c hba_file=/var/lib/postgresql/pg_hba_tls.conf
       -c ssl_cert_file=/var/lib/postgresql/server.crt
       -c ssl_key_file=/var/lib/postgresql/server.key
       -c ssl_min_protocol_version=TLSv1.2 -c timezone=UTC

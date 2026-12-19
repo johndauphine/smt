@@ -310,7 +310,7 @@ def admin_sql(server: Server, sql: str, database: str | None = None) -> list[lis
     elif server.engine == "mysql":
         argv = ["sh", "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -N -B ' + (database or "")]
     else:
-        argv = ["bash", "-c", '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" '
+        argv = ["bash", "-c", 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa '
                 f'-C -b -h -1 -W -s "$(printf "\\t")" -d "{database or "master"}" -i /dev/stdin']
         sql = "SET NOCOUNT ON;\n" + sql
     result = compose("exec", "-T", server.name, *argv, stdin=sql, check=False)
@@ -420,7 +420,8 @@ def provision_reader(engine: str) -> None:
         admin_sql(server, f"CREATE LOGIN [{READER}] WITH PASSWORD = '{secret}', CHECK_POLICY = OFF;")
         for f in fixtures:
             admin_sql(server, f"CREATE USER [{READER}] FOR LOGIN [{READER}];\n"
-                              f"GRANT SELECT, VIEW DEFINITION TO [{READER}];", f.database)
+                              f"GRANT SELECT, VIEW DEFINITION ON SCHEMA::[{f.namespace}] TO [{READER}];",
+                      f.database)
 
 
 def metadata_identity(fixture: Fixture) -> dict:
@@ -570,6 +571,7 @@ def provision_mysql_lab(server: Server, markers: dict[str, str]) -> dict[str, di
             "RETURN (SELECT JSON_ARRAYAGG(JSON_OBJECT('n', r.n, 'i', r.i, 's', r.s)) FROM ("
             f"SELECT SUBSTRING(t.NAME, {len(slot) + 2}) AS n, CAST(t.TABLE_ID AS CHAR) AS i, 0 AS s "
             f"FROM information_schema.INNODB_TABLES t WHERE t.NAME LIKE '{slot}/%' AND t.NAME NOT LIKE '%#%' "
+            f"AND t.NAME NOT LIKE '{slot}/fts\\_%' "
             "UNION ALL SELECT '', CAST(t.TABLE_ID AS CHAR), 1 FROM information_schema.INNODB_TABLES t "
             "WHERE t.NAME = 'smtguard/sentinel') r);\n"
             f"GRANT EXECUTE ON FUNCTION smtguard.`{view}_rows` TO 'smtidentity'@'localhost';\n"
@@ -591,6 +593,43 @@ def provision_mysql_lab(server: Server, markers: dict[str, str]) -> dict[str, di
         identities[slot] = {"Definer": definer, "DefinitionSHA256": hashlib.sha256(definition.encode()).hexdigest(),
                             "SentinelID": sentinel}
     return identities
+
+
+def mysql_identity_audit(server: Server) -> dict[str, dict]:
+    """Read each slot's identity view and function definitions as they stand.
+
+    SMT pins only the view. docs/live-acceptance.md also asks the
+    administrator to verify the function the view reads, so the manifest
+    records both and `status` and `sweep` compare them.
+    """
+    audit: dict[str, dict] = {}
+    for slot in SLOTS:
+        view = f"identity{slot}"
+        rows = admin_sql(server, (
+            "SELECT v.DEFINER, v.SECURITY_TYPE, HEX(v.VIEW_DEFINITION), r.DEFINER, r.SECURITY_TYPE, "
+            "r.SQL_DATA_ACCESS, HEX(r.ROUTINE_DEFINITION) FROM information_schema.VIEWS v "
+            "JOIN information_schema.ROUTINES r ON r.ROUTINE_SCHEMA='smtguard' "
+            f"AND r.ROUTINE_NAME='{view}_rows' AND r.ROUTINE_TYPE='FUNCTION' "
+            f"WHERE v.TABLE_SCHEMA='smtguard' AND v.TABLE_NAME='{view}';"))
+        if len(rows) != 1:
+            raise RuntimeError(f"{server.name}: identity view or function for {slot} is missing")
+        v_def, v_sec, v_hex, r_def, r_sec, r_access, r_hex = rows[0]
+        audit[slot] = {"ViewDefiner": v_def, "ViewSecurity": v_sec,
+                       "ViewSHA256": hashlib.sha256(bytes.fromhex(v_hex)).hexdigest(),
+                       "FunctionDefiner": r_def, "FunctionSecurity": r_sec, "FunctionDataAccess": r_access,
+                       "FunctionSHA256": hashlib.sha256(bytes.fromhex(r_hex)).hexdigest()}
+    return audit
+
+
+def check_mysql_identity_audit() -> None:
+    """Refuse to go on if a MySQL identity view or function changed."""
+    recorded = json.loads((HOME / "manifest.json").read_text()).get("MySQLIdentityAudit")
+    if not recorded:
+        raise RuntimeError("the manifest has no MySQL identity audit; reprovision the lab")
+    current = mysql_identity_audit(server_for("mysql", "lab"))
+    if current != recorded:
+        raise RuntimeError("a MySQL identity view or function changed since provisioning; reprovision the lab")
+    LOG.info("MySQL identity views and functions match the manifest")
 
 
 def slot_identity(server: Server, slot: str, marker: str, mysql_identity: dict | None) -> dict:
@@ -650,7 +689,7 @@ def cmd_up(_: argparse.Namespace) -> None:
 def cmd_provision(args: argparse.Namespace) -> None:
     """Load fixtures, create readers and slots, and write the manifest."""
     manifest_path = HOME / "manifest.json"
-    if manifest_path.exists() and not args.force:
+    if manifest_path.exists():
         raise RuntimeError("the lab is already provisioned; run `down` then `up` for a fresh lab")
     wait_ready()
     for fixture in FIXTURES:
@@ -671,6 +710,7 @@ def cmd_provision(args: argparse.Namespace) -> None:
             provision_mssql_lab(server, markers)
         else:
             identities = provision_mysql_lab(server, markers)
+            manifest["MySQLIdentityAudit"] = mysql_identity_audit(server)
         for slot in SLOTS:
             manifest["Slots"][f"{engine}/{slot}"] = slot_identity(server, slot, markers[slot], identities.get(slot))
     write_private(manifest_path, json.dumps(manifest, indent=2) + "\n")
@@ -781,7 +821,6 @@ REPORT_PATTERNS = {
     "verdict": re.compile(r'^AI migration "[^"]+" \("[^"]+" to "[^"]+"\): "([a-z_]+)"$'),
     "gaps": re.compile(r"^Gaps (\d+) found, (\d+) verified, (\d+) unverified\. Translator calls (\d+)\.$"),
     "stopped": re.compile(r'^Stopped with "([a-z_]+)"\.$'),
-    "exit": re.compile(r"^Exit code (\d+)"),
     "catalog_gap": re.compile(r'^Catalog gap .*: "([a-z_]+)"$'),
 }
 
@@ -793,7 +832,7 @@ def parse_report(text: str) -> dict:
     the hybrid renderer-gap counters SMT reports; they stay zero when the
     run stops at admission.
     """
-    result: dict = {"verdict": None, "stopped": None, "exit": 0, "catalog_gaps": {},
+    result: dict = {"verdict": None, "stopped": None, "catalog_gaps": {},
                     "gaps_found": 0, "gaps_verified": 0, "gaps_unverified": 0, "translator_calls": 0}
     for line in text.splitlines():
         if m := REPORT_PATTERNS["catalog_gap"].match(line):
@@ -805,8 +844,6 @@ def parse_report(text: str) -> dict:
                           gaps_unverified=int(m[3]), translator_calls=int(m[4]))
         elif m := REPORT_PATTERNS["stopped"].match(line):
             result["stopped"] = m[1]
-        elif m := REPORT_PATTERNS["exit"].match(line):
-            result["exit"] = int(m[1])
     return result
 
 
@@ -834,6 +871,7 @@ def cmd_sweep(args: argparse.Namespace) -> None:
         raise RuntimeError(f"{len(remote)} runs send source DDL to the cloud model; "
                            "pass --allow-remote once the operator has consented")
     label = args.label or time.strftime("sweep-%Y%m%dT%H%M%S", time.gmtime())
+    check_mysql_identity_audit()
     root = HOME / "evidence" / label
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = dict(os.environ, SMT_SECRETS_FILE=str(HOME / "smt-secrets.yaml"))
@@ -844,6 +882,8 @@ def cmd_sweep(args: argparse.Namespace) -> None:
             out.mkdir(mode=0o700, parents=True)
             cmd = [str(smt), "-c", str(run / "migration.yaml"), "create", "--generation", "hybrid",
                    "--lab-trust", str(run / "lab-trust.json"), "--data-dir", str(out)]
+            if run.name in remote:
+                cmd.append("--allow-cloud")  # SMT's own per-invocation consent
             LOG.info("%s attempt %d", run.name, attempt)
             started = time.monotonic()
             proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
@@ -865,6 +905,8 @@ def cmd_status(_: argparse.Namespace) -> None:
     for line in result.stdout.splitlines():
         LOG.info("%s", line)
     LOG.info("provisioned: %s", (HOME / "manifest.json").exists())
+    if (HOME / "manifest.json").exists():
+        check_mysql_identity_audit()
 
 
 def cmd_down(_: argparse.Namespace) -> None:
@@ -883,11 +925,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("up", help="generate TLS and passwords, start containers").set_defaults(func=cmd_up)
     p = sub.add_parser("provision", help="load fixtures, create readers and slots")
-    p.add_argument("--force", action="store_true", help="re-run on a provisioned lab")
     p.set_defaults(func=cmd_provision)
     t = sub.add_parser("trust", help="write lab-trust and migration config per run")
-    t.add_argument("--translator", default="claude-migration", help="provider alias for the translator")
-    t.add_argument("--test-author", default="claude-migration", help="provider alias for the test author")
+    t.add_argument("--translator", default="local-migration", help="provider alias for the translator")
+    t.add_argument("--test-author", default="local-migration", help="provider alias for the test author")
     t.add_argument("--local-model", default="qwen4-35b-a3b", help="LM Studio model id")
     t.add_argument("--claude-model", default="claude-opus-5-5", help="Anthropic model id")
     t.add_argument("--max-attempts", type=int, default=3)

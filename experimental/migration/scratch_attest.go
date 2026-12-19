@@ -157,7 +157,7 @@ const pgScratchPrivileges = `SELECT
 // constraint as well. The exception applies only to SELECT on those objects.
 const mssqlScratchPrivileges = `SELECT CONVERT(bit,CASE WHEN
   IS_SRVROLEMEMBER('sysadmin')=0 AND USER_NAME()<>'dbo'
-  AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'SERVER') WHERE permission_name NOT IN ('CONNECT SQL','VIEW ANY DATABASE','VIEW ANY DEFINITION','VIEW ANY SECURITY DEFINITION','VIEW ANY PERFORMANCE DEFINITION'))
+  AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'SERVER') WHERE permission_name NOT IN ('CONNECT SQL','VIEW ANY DATABASE','VIEW ANY DEFINITION'))
   AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'DATABASE')
     WHERE permission_name NOT IN ('CONNECT','VIEW DEFINITION','CREATE TABLE'))
   AND NOT EXISTS(SELECT 1 FROM sys.databases WHERE database_id>4 AND name<>DB_NAME() AND HAS_DBACCESS(name)=1)
