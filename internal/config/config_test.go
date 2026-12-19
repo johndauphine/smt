@@ -810,6 +810,35 @@ schema_generation:
 	}
 }
 
+// TestSchemaGenerationHybridRefused pins the phase 0 behaviour of the hybrid
+// plan: the mode is recognised, so every command that loads the config refuses
+// it with a hybrid-specific message rather than the generic unknown-mode error.
+func TestSchemaGenerationHybridRefused(t *testing.T) {
+	yaml := `
+source:
+  type: mssql
+  host: mssql-server
+  database: sourcedb
+  user: sa
+  password: source-password
+target:
+  type: postgres
+  host: pg-server
+  database: targetdb
+  user: postgres
+  password: target-password
+schema_generation:
+  mode: hybrid
+`
+	_, err := LoadBytes([]byte(yaml))
+	if err == nil {
+		t.Fatal("expected schema_generation.mode: hybrid to be refused")
+	}
+	if !strings.Contains(err.Error(), "hybrid generation is planned but not available yet") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestAIReviewExplicitConfig(t *testing.T) {
 	yaml := `
 source:

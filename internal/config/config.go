@@ -921,6 +921,12 @@ func (c *Config) validate() error {
 		if c.AIMigration == nil {
 			return fmt.Errorf("schema_generation.mode ai requires ai_migration")
 		}
+	case "hybrid":
+		// Hybrid generation is recognised so its refusal is explicit, but it is
+		// not implemented yet (docs/hybrid-ai-migration-plan.md, phases 0-3).
+		// The wording matches migration.ErrHybridUnavailable; config cannot
+		// import that package without a cycle.
+		return fmt.Errorf("schema_generation.mode: hybrid generation is planned but not available yet; use auto, ai or deterministic")
 	default:
 		return fmt.Errorf("schema_generation.mode must be auto, ai or deterministic")
 	}

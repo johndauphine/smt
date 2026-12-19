@@ -210,7 +210,9 @@ errors through the shared exit-code classifier above.
 When omitted, a well-formed `ai_migration` block selects AI. An explicit
 deterministic pin wins unless the CLI overrides it. The TUI always uses
 deterministic generation. Provider credentials and legacy review settings
-alone do not opt in.
+alone do not opt in. `hybrid` is a recognised mode but is refused until it is
+implemented. The [hybrid AI migration plan](hybrid-ai-migration-plan.md)
+describes it.
 
 Set the independent trust path using `--lab-trust FILE` or
 `SMT_AI_LAB_TRUST`, then use ordinary `smt create`. The explicit flag wins.

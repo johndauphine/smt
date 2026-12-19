@@ -13,6 +13,7 @@ import (
 	"github.com/johndauphine/smt/internal/config"
 	"github.com/johndauphine/smt/internal/driver"
 	"github.com/johndauphine/smt/internal/exitcodes"
+	"github.com/johndauphine/smt/internal/logging"
 	"github.com/johndauphine/smt/internal/secrets"
 	"github.com/urfave/cli/v2"
 )
@@ -73,6 +74,10 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		selection.ConfigMode = migration.Deterministic
 	}
 	mode, err := migration.ResolveSelection(selection)
+	// Record how the mode was chosen. Mode names and booleans only: the
+	// configuration itself may hold credentials and is never logged.
+	logging.Debug("create generation mode: config=%q override=%q configured=%t tui=%t resolved=%q err=%v",
+		selection.ConfigMode, selection.Override, selection.Configured, selection.InteractiveUI, mode, err)
 	if err != nil {
 		return configError(err.Error())
 	}

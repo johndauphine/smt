@@ -226,7 +226,9 @@ the unattended rule in the agent guide.
 - Amend the scratch policy text in `CLAUDE.md` and `AGENTS.md`. *Done on
   19 December 2026, with the wording the owner approved.*
 - Add `hybrid` to `GenerationMode` and to `ResolveSelection`, refused
-  until phase 3 lands.
+  until phase 3 lands. *Implemented on branch `claude/stoic-cray-q6kf9o`;
+  `smt create` and config loading both refuse it with a hybrid-specific
+  error.*
 
 **Done when** the policy change is merged, and existing selection tests
 pass unchanged.

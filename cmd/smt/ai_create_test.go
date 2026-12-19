@@ -83,6 +83,8 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 		{"legacy suggestions", createRoutingYAML + "\nai_review: {suggest_fixes: true}\n", nil, "conflicts"},
 		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
 		{"draft deterministic", createRoutingYAML, []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
+		{"hybrid flag", createRoutingYAML, []string{"--generation", "hybrid"}, "hybrid generation is planned but not available yet"},
+		{"hybrid config", createRoutingYAML + "schema_generation: {mode: hybrid}\n", nil, "hybrid generation is planned but not available yet"},
 		{"UI draft", createRoutingYAML, []string{"--draft-only", "--deterministic-ui"}, "unavailable in the TUI"},
 		{"configured production boundary", createRoutingYAML, nil, "requires --lab-trust"},
 		{"protected endpoint", strings.Replace(createRoutingYAML, "host: scratch-source.invalid, database: lab", "host: SOURCE.invalid., database: development", 1), nil, "overlaps"},
