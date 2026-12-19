@@ -213,8 +213,11 @@ func neutralSourceRepertoire(engine string, col ColumnFact) (int, bool) {
 		}
 		return repSingleByte, false
 	case "mysql":
+		// TINYTEXT counts 255 bytes, which differ from characters only in
+		// a multi-byte character set.
 		charset, _, _ := strings.Cut(strings.ToLower(col.Collation), "_")
-		return mysqlRepertoire(charset), typ == "tinytext"
+		rep := mysqlRepertoire(charset)
+		return rep, typ == "tinytext" && rep >= repBMP
 	}
 	return repUnicode, false
 }

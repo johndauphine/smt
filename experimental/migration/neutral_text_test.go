@@ -439,6 +439,19 @@ func TestNeutralCandidateFidelity(t *testing.T) {
 		}
 	}
 
+	// A latin1 TINYTEXT counts characters, so it refuses a UTF-8 byte
+	// length; a utf8mb4 TINYTEXT counts the same bytes and accepts it.
+	for collation, want := range map[string]bool{"latin1_swedish_ci": false, "utf8mb4_0900_ai_ci": true} {
+		col := ColumnFact{NativeType: "tinytext", Collation: collation}
+		shape, ok := columnTypedShape("mysql", col)
+		if !ok {
+			t.Fatalf("tinytext under %s not typed", collation)
+		}
+		if got := neutralDeclFits("mysql", col, shape, neutralDecl{rep: repUnicode, bytes: true}); got != want {
+			t.Errorf("tinytext under %s against a UTF-8 byte length: got %v, want %v", collation, got, want)
+		}
+	}
+
 	// A target read back under a collation outside the allowlist, or a
 	// nondeterministic PostgreSQL one, fails the comparison.
 	for engine, collation := range map[string]string{
