@@ -37,7 +37,10 @@ the administrator identity view that
 [live acceptance](../../docs/live-acceptance.md#experimental-ai-scratch-acceptance)
 describes. MySQL checks `PROCESS` against the invoker when a view reads
 `INNODB_TABLES` directly, so each MySQL view reads a fixed definer
-function, as that page prescribes.
+function, as that page prescribes. `provision` records both definitions
+and the function's grants in `manifest.json`; `status` and `sweep` refuse
+to go on if either object changed or the function can be executed by
+anyone but the view definer.
 
 ## Fixtures
 

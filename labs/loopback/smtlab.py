@@ -571,7 +571,8 @@ def provision_mysql_lab(server: Server, markers: dict[str, str]) -> dict[str, di
             "RETURN (SELECT JSON_ARRAYAGG(JSON_OBJECT('n', r.n, 'i', r.i, 's', r.s)) FROM ("
             f"SELECT SUBSTRING(t.NAME, {len(slot) + 2}) AS n, CAST(t.TABLE_ID AS CHAR) AS i, 0 AS s "
             f"FROM information_schema.INNODB_TABLES t WHERE t.NAME LIKE '{slot}/%' AND t.NAME NOT LIKE '%#%' "
-            f"AND t.NAME NOT LIKE '{slot}/fts\\_%' "
+            # InnoDB full-text auxiliary tables: fts_<16 hex digits>_...
+            f"AND t.NAME NOT REGEXP '^{slot}/fts_[0-9a-f]{{16}}_' "
             "UNION ALL SELECT '', CAST(t.TABLE_ID AS CHAR), 1 FROM information_schema.INNODB_TABLES t "
             "WHERE t.NAME = 'smtguard/sentinel') r);\n"
             f"GRANT EXECUTE ON FUNCTION smtguard.`{view}_rows` TO 'smtidentity'@'localhost';\n"
@@ -614,7 +615,12 @@ def mysql_identity_audit(server: Server) -> dict[str, dict]:
         if len(rows) != 1:
             raise RuntimeError(f"{server.name}: identity view or function for {slot} is missing")
         v_def, v_sec, v_hex, r_def, r_sec, r_access, r_hex = rows[0]
+        # Only the view definer may execute the function.
+        grantees = admin_sql(server, (
+            "SELECT CONCAT(User, '@', Host, ':', Proc_priv) FROM mysql.procs_priv "
+            f"WHERE Db='smtguard' AND Routine_name='{view}_rows' ORDER BY 1;"))
         audit[slot] = {"ViewDefiner": v_def, "ViewSecurity": v_sec,
+                       "FunctionGrants": [g[0] for g in grantees],
                        "ViewSHA256": hashlib.sha256(bytes.fromhex(v_hex)).hexdigest(),
                        "FunctionDefiner": r_def, "FunctionSecurity": r_sec, "FunctionDataAccess": r_access,
                        "FunctionSHA256": hashlib.sha256(bytes.fromhex(r_hex)).hexdigest()}
@@ -627,6 +633,9 @@ def check_mysql_identity_audit() -> None:
     if not recorded:
         raise RuntimeError("the manifest has no MySQL identity audit; reprovision the lab")
     current = mysql_identity_audit(server_for("mysql", "lab"))
+    for slot, entry in current.items():
+        if entry["FunctionGrants"] != ["smtidentity@localhost:Execute"]:
+            raise RuntimeError(f"identity function for {slot} is executable beyond its view definer")
     if current != recorded:
         raise RuntimeError("a MySQL identity view or function changed since provisioning; reprovision the lab")
     LOG.info("MySQL identity views and functions match the manifest")

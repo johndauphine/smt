@@ -72,7 +72,8 @@ scope is the next step. Re-measure admission after it.
 Bringing the labs up surfaced one product fix. SQL Server 2022 reports
 `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
 by database-level `VIEW DEFINITION`. The metadata read-only check now
-accepts them.
+accepts them. The kit now grants schema-scoped `VIEW DEFINITION`, as the
+operator guide documents, so a unit test pins the fix.
 
 ## Mixed order and payment schemas
 
