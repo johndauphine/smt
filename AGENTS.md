@@ -125,9 +125,16 @@ labs before making any support claim.
   `main` or `master`. Reuse the appropriate current task branch, or create a
   descriptive `codex/` branch before editing. Do not switch away from unrelated
   work or overwrite it.
-- Commit documentation-only changes directly on local `main`. Keep code and
-  tests, along with documentation that accompanies them, on the implementation
-  topic branch. Review and verify both kinds of changes before committing.
+- Commit documentation-only changes directly on `main` and push them to
+  `origin/main`. This is the owner's standing authorization for
+  documentation-only pushes. `main` accepts a commit only after its required
+  checks have passed on that commit, and CI runs only on pull requests, pushes
+  to `main` and manual dispatch. Push the commit to a branch first, run CI on
+  it with a manual workflow dispatch or a pull request, then fast-forward
+  `main` once every required check passes. Never bypass branch protection.
+- Keep code and tests, along with documentation that accompanies them, on the
+  implementation topic branch. Review and verify both kinds of changes before
+  committing.
 - Commit completed, reviewed work on the appropriate branch after verification.
   This is the user's standing authorization for local commits unless the user
   explicitly asks to leave work uncommitted. Keep commits scoped and report the
@@ -151,5 +158,6 @@ labs before making any support claim.
 - Never commit credentials, local configuration, state databases, runtime
   `schema.sql`/`migration.sql` artifacts, or acceptance outputs. Follow
   `.gitignore` and update tracked examples when configuration contracts change.
-- Keep changes scoped and preserve unrelated user work. Pushing, publishing,
-  merging, and releasing still require the user's explicit request.
+- Keep changes scoped and preserve unrelated user work. Apart from the
+  documentation-only push described above, pushing, publishing, merging, and
+  releasing still require the user's explicit request.
