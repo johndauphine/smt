@@ -522,6 +522,12 @@ func TestHTTPModelSendsHybridRequests(t *testing.T) {
 					r.TargetNames = []NameBinding{{Kind: "table", Table: "t", Logical: "t", Physical: "t"}}
 				},
 				"no gaps": func(r *ModelRequest) { r.Gaps = []FragmentGap{} },
+				// Gaps belong only to a translator request. Everything else here
+				// is a valid test-author request, so only that guard refuses it.
+				"test author with gaps": func(r *ModelRequest) {
+					r.Role, r.SourceDescription = TestAuthor, "schema"
+					r.TargetProfile, r.Correction = EngineProfile{}, nil
+				},
 			} {
 				bad := req
 				edit(&bad)

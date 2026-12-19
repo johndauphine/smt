@@ -871,8 +871,11 @@ program, and the translator writes only the fragments at its gaps.
     since read-back ignores the expressions at gap sites.
 - **Known limit.** A behaviour difference names only the gaps on the
   failing step's table. An effect that crosses tables, such as a child
-  default applied by `ON DELETE SET DEFAULT`, names none and stops the
-  run safely with `no_correctable_evidence`.
+  default applied by `ON DELETE SET DEFAULT`, is not traced to its gap.
+  If the failing table has no gaps the run stops with
+  `no_correctable_evidence`; if it has some, the correction asks for
+  those instead, which spends budget. Both are safe, because every fill
+  still passes the grammar.
 - **Unchanged from Plan.** Every translator call counts against the
   attempt budget. Repeated programs stop the run, and selection never
   accepts a regression. A schema with no gaps runs SMT's program without
