@@ -78,6 +78,19 @@ func TestConnectedLayoutLeavesLinksUnchanged(t *testing.T) {
 	if recorded.Steps[11].Table != "node3" || !validCase(recorded, c, scope) {
 		t.Fatal("a recorded link-table scenario no longer replays")
 	}
+
+	// The author of a new run gets the independent-case instructions.
+	b := Bundle{Catalog: c, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mssql"}}
+	var request ModelRequest
+	if _, err := proposeTests(t.Context(), &b, scratchFixtureModel(func(r ModelRequest) (string, error) {
+		request = r
+		return raw, nil
+	}), 0); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(request.Instructions, "ONE connected") || strings.Contains(modelRequest(b, TestAuthor, nil).Instructions, "ONE connected") {
+		t.Fatal("link-table schema still gets the connected prompt")
+	}
 }
 
 func TestConnectedLayoutLeavesReferencedColumnsUnchanged(t *testing.T) {
@@ -352,6 +365,20 @@ func TestPlanRepairsAConnectedScenarioOnce(t *testing.T) {
 		}
 		if len(requests) != 2 || len(result.Bundle.Report.TestRepairs) != 1 {
 			t.Fatalf("author requests %d, repairs %+v", len(requests), result.Bundle.Report.TestRepairs)
+		}
+	})
+
+	t.Run("failed replacement keeps no stale suite", func(t *testing.T) {
+		static := strings.Replace(raw, `"id":{"from":"node7"`, `"id":{"from":"node1"`, 1)
+		result, err, _ := run(t, 0, poison, poisoned, static)
+		var failure *RunError
+		if !errors.As(err, &failure) || failure.Stage != StageProposal {
+			t.Fatalf("replacement did not stop at the proposal: %v", err)
+		}
+		b := result.Bundle
+		if b.Tests != nil || b.Source != nil || b.Holdouts != nil || b.Report.SuiteSHA != "" || len(b.Report.DiscardedSuites) != 1 {
+			t.Fatalf("stale suite saved: %d tests, %d references, suite %q, discarded %+v",
+				len(b.Tests), len(b.Source), b.Report.SuiteSHA, b.Report.DiscardedSuites)
 		}
 	})
 
