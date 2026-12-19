@@ -30,7 +30,7 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			return nil, providerRunError(ctx, TestAuthor, err)
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
-		if layout := connectedLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
+		if layout := proposalLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
 			scenario, finding := connectCases(cases, layout)
 			if finding.Issue == "" {
 				cases = []Case{scenario}

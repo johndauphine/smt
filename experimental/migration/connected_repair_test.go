@@ -61,13 +61,22 @@ func TestConnectedLayoutLeavesLinksUnchanged(t *testing.T) {
 		t.Fatal("a recorded foreign key update no longer replays")
 	}
 
-	// A link table, here a required foreign key and nothing else, has no
-	// changeable column, so the run falls back to independent cases.
+	// A link table, here a foreign key and nothing else, has no changeable
+	// column, so a new run falls back to independent cases.
 	link := chainTable(t, &c, "node3")
 	link.ColumnFacts = slices.DeleteFunc(link.ColumnFacts, func(col ColumnFact) bool { return col.Name == "qty" })
-	link.ColumnFacts[1].Nullable = false
-	if connectedLayout(c, scope) != nil {
-		t.Fatal("link table promoted to the connected layout")
+	if proposalLayout(c, scope) != nil || connectedLayout(c, scope) == nil {
+		t.Fatal("link table promoted, or its recorded scenarios no longer compile")
+	}
+	// A v1.6 author could clear the nullable link, and the source accepted
+	// that. The recorded scenario still validates for replay. Steps: node3
+	// inserts at 3, updates at 11 and had its null probe at 18.
+	recorded := cloneCase(scenario)
+	delete(recorded.Steps[3].Values, "qty")
+	recorded.Steps[11].Values = map[string]Value{"parent": {Kind: Null}}
+	recorded.Steps = slices.Delete(recorded.Steps, 18, 19)
+	if recorded.Steps[11].Table != "node3" || !validCase(recorded, c, scope) {
+		t.Fatal("a recorded link-table scenario no longer replays")
 	}
 }
 
@@ -100,6 +109,25 @@ func TestConnectedLayoutLeavesReferencedColumnsUnchanged(t *testing.T) {
 	}
 	if got := changeable(); !slices.Equal(got, []string{"qty", "parent"}) {
 		t.Fatalf("cascading reference still refused: %q", got)
+	}
+	// A cascade into the child's primary key would move the row its later
+	// steps select, and one into a column a grandchild references would
+	// orphan the grandchild: neither is safe.
+	pk := slices.IndexFunc(child.Objects, func(o CatalogObject) bool { return o.Kind == PrimaryObject })
+	keyed := child.Objects[pk].Columns
+	child.Objects[pk].Columns = []string{"parent"}
+	if got := changeable(); !slices.Equal(got, []string{"parent"}) {
+		t.Fatalf("cascade into a child key left changeable: %q", got)
+	}
+	child.Objects[pk].Columns = keyed
+	grandchild := chainTable(t, &c, "node2")
+	for i, obj := range grandchild.Objects {
+		if obj.Kind == ForeignObject {
+			grandchild.Objects[i].RefColumns = []string{"parent"}
+		}
+	}
+	if got := changeable(); !slices.Equal(got, []string{"parent"}) {
+		t.Fatalf("cascade into a referenced column left changeable: %q", got)
 	}
 }
 
@@ -262,29 +290,31 @@ func TestPlanRepairsAConnectedScenarioOnce(t *testing.T) {
 	if poisoned == raw {
 		t.Fatal("fixture did not change")
 	}
-	poison := func(_ int, a Action) *Reason {
+	poison := func(_ *chainScratch, _ int, a Action) *Reason {
 		if a.Op == Update && a.Values["qty"].Text == "999" {
 			return &Reason{RejectCheck, a.Table, "ck_unknown"}
 		}
 		return nil
 	}
-	run := func(t *testing.T, replies ...string) (Result, error, []ModelRequest) {
+	run := func(t *testing.T, maxRepairs int, poison func(*chainScratch, int, Action) *Reason, replies ...string) (Result, error, []ModelRequest) {
 		var requests []ModelRequest
 		author := scratchFixtureModel(func(r ModelRequest) (string, error) {
 			requests = append(requests, r)
 			return replies[min(len(requests), len(replies))-1], nil
 		})
 		translator := scratchFixtureModel(func(ModelRequest) (string, error) { return "", errors.New("stop here") })
-		req := Request{RunID: "connected_repair", SourceEngine: c.Engine, TargetEngine: "mssql",
+		req := Request{RunID: "connected_repair", SourceEngine: c.Engine, TargetEngine: "mssql", MaxTestRepairs: maxRepairs,
 			TargetProfile: EngineProfile{Engine: "mssql", Version: fixtureVersion("mssql")}, Scope: Scope{Required: scope}}
-		deps := Dependencies{Source: scratchFixtureCatalog{c}, Scratch: &chainScratch{c: c, poison: poison},
+		factory := &chainScratch{c: c}
+		factory.poison = func(i int, a Action) *Reason { return poison(factory, i, a) }
+		deps := Dependencies{Source: scratchFixtureCatalog{c}, Scratch: factory,
 			TestAuthor: author, Translator: translator, Artifacts: &MemoryArtifacts{}}
 		result, err := Plan(t.Context(), req, deps)
 		return result, err, requests
 	}
 
 	t.Run("repaired", func(t *testing.T) {
-		result, err, requests := run(t, poisoned, raw)
+		result, err, requests := run(t, 0, poison, poisoned, raw)
 		var failure *RunError
 		if errors.As(err, &failure) && failure.Stage == StageReference {
 			t.Fatalf("repair not offered: %v", err)
@@ -297,9 +327,14 @@ func TestPlanRepairsAConnectedScenarioOnce(t *testing.T) {
 		if r.TestCalls != 2 || len(r.TestRepairs) != 1 || r.TestRepairs[0] != want {
 			t.Fatalf("report %d calls, repairs %+v", r.TestCalls, r.TestRepairs)
 		}
-		// The suite that reached translation is the repaired one.
+		// The suite that reached translation is the repaired one, and the
+		// failed suite is preserved by digest with its source issue.
 		if len(result.Bundle.Source) != 1 || result.Bundle.Source[0].Issue != "" {
 			t.Fatalf("reference %+v", result.Bundle.Source)
+		}
+		discarded := r.DiscardedSuites
+		if len(discarded) != 1 || discarded[0].Issue != "source_observation_incomplete" || discarded[0].SuiteSHA == "" || discarded[0].SuiteSHA == r.SuiteSHA {
+			t.Fatalf("discarded suites %+v (current %s)", discarded, r.SuiteSHA)
 		}
 		// The feedback carries no source observation.
 		for _, leak := range []string{"ck_unknown", "999", "check"} {
@@ -310,13 +345,49 @@ func TestPlanRepairsAConnectedScenarioOnce(t *testing.T) {
 	})
 
 	t.Run("one repair only", func(t *testing.T) {
-		result, err, requests := run(t, poisoned, poisoned)
+		result, err, requests := run(t, 0, poison, poisoned, poisoned)
 		var failure *RunError
 		if !errors.As(err, &failure) || failure.Stage != StageReference || failure.Code != "source_observation_incomplete" {
 			t.Fatalf("second failure did not stop the run: %v", err)
 		}
 		if len(requests) != 2 || len(result.Bundle.Report.TestRepairs) != 1 {
 			t.Fatalf("author requests %d, repairs %+v", len(requests), result.Bundle.Report.TestRepairs)
+		}
+	})
+
+	t.Run("static budget survives the repair", func(t *testing.T) {
+		// With one static repair allowed, the replacement may still use it.
+		static := strings.Replace(raw, `"id":{"from":"node7"`, `"id":{"from":"node1"`, 1)
+		result, err, requests := run(t, 1, poison, poisoned, static, raw)
+		var failure *RunError
+		if errors.As(err, &failure) && (failure.Stage == StageReference || failure.Stage == StageProposal) {
+			t.Fatalf("run stopped: %v", err)
+		}
+		r := result.Bundle.Report
+		if len(requests) != 3 || len(r.TestRepairs) != 2 || r.TestRepairs[0].Issue != connectedRepairIssue ||
+			r.TestRepairs[1].Issue != "reference_own_inserted_primary_key" {
+			t.Fatalf("author requests %d, repairs %+v", len(requests), r.TestRepairs)
+		}
+	})
+
+	t.Run("disagreeing source runs", func(t *testing.T) {
+		// The two observations stop at different steps, so no single step
+		// is to blame: no repair. An observation that fails opens one
+		// session, because SMT skips its prefix rehearsal.
+		moving := func(f *chainScratch, _ int, a Action) *Reason {
+			table := "node3"
+			if f.opened > 1 {
+				table = "node4"
+			}
+			if a.Op == Update && a.Table == table && a.Values["qty"].Kind != Null {
+				return &Reason{RejectCheck, a.Table, "ck_unknown"}
+			}
+			return nil
+		}
+		result, err, requests := run(t, 0, moving, raw, raw)
+		var failure *RunError
+		if !errors.As(err, &failure) || failure.Stage != StageReference || len(requests) != 1 || len(result.Bundle.Report.TestRepairs) != 0 {
+			t.Fatalf("disagreement repaired: %v, %d requests", err, len(requests))
 		}
 	})
 }

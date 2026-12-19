@@ -90,13 +90,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#260](https://github.com/johndauphine/smt/issues/260)). A positive
   update in a new proposal may change only the columns SMT lists for its
   table. That excludes foreign key columns, and columns another table
-  references without `ON UPDATE CASCADE`. A table with no such column
-  makes the run use independent cases. Frozen cases from earlier runs
-  replay as before.
+  references, unless it cascades into a plain child column. A table with
+  no such column makes a new run use independent cases. Frozen cases from
+  earlier runs replay as before.
 - **One source failure no longer ends a connected run unrepaired**
   ([#261](https://github.com/johndauphine/smt/issues/261)). The test
   author gets one replacement proposal. Its feedback names only the failing
   step's table, operation and position, never the source's observation.
+  The report keeps the replaced suite's digest and source issue in
+  `DiscardedSuites`.
 
 ## [1.6.0] - 2026-12-18
 

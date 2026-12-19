@@ -532,8 +532,15 @@ func repairConnectedReference(b *Bundle, spent bool) (bool, error) {
 			return false, &RunError{StageReference, b.Source[i].Issue}
 		}
 		logging.Info("run %s: connected scenario failed on the source; asking the test author for one repair", r.RunID)
-		logging.Debug("connected repair: table step %d, operation %s", feedback.Step, feedback.Operation)
+		// The reference issue stays in the evidence and this log, never in
+		// the feedback, so an adapter defect routed around is still visible.
+		logging.Debug("connected repair: reference issue %s, table step %d, operation %s", b.Source[i].Issue, feedback.Step, feedback.Operation)
 		r.TestRepairs = append(r.TestRepairs, feedback)
+		// Preserve the failed suite's identity, then clear its state so a
+		// replacement that fails early never saves a mix of two suites.
+		r.DiscardedSuites = append(r.DiscardedSuites, DiscardedSuite{SuiteSHA: r.SuiteSHA, Issue: b.Source[i].Issue})
+		b.Tests, b.Holdouts, b.Source, b.SourceBuild = nil, nil, nil, Build{}
+		r.SuiteSHA, r.Counts, r.Excluded, r.ProposalIssues = "", CaseCounts{}, nil, nil
 		return true, nil
 	}
 	return false, nil
@@ -548,7 +555,7 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 	r := ModelRequest{ProtocolVersion: modelProtocolVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
-		if layout := connectedLayout(b.Catalog, b.Report.Required); len(layout) > 0 {
+		if layout := proposalLayout(b.Catalog, b.Report.Required); len(layout) > 0 {
 			r.Instructions = connectedPrompt(layout)
 		} else {
 			r.Instructions = fmt.Sprintf(testAuthorInstructions, maxCases, maxSteps, maxProposalBytes>>10)

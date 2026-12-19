@@ -23,7 +23,7 @@ const connectedInstructions = `Each case contains the following steps in order:
 3. If a required writable non-primary-key column exists, include a second "update" assigning exactly one such column null to probe rejection. Otherwise omit this step.
 4. "delete" without values.
 Every update and delete must have "where" containing exactly all primary key columns of this table. Each key value must be {"from":"exact_table","column":"exact_key"} referencing this table's own inserted row. Use the same reference format to bind each foreign key to the corresponding parent row on insert. Never guess generated keys. Use ordinary decimal JSON numbers without exponent for numeric fields, or {"bind":"int64","value":"9007199254740993"} for large integers.
-The cases share ONE database. SMT schedules all inserts in dependency order, then valid updates, required-field probes and deletes in reverse dependency order. Do not duplicate parent setup. Keep the full reply under 64 KiB. Table order and eligible null probes follow.
+The cases share ONE database. SMT schedules all inserts in dependency order, then valid updates, required-field probes and deletes in reverse dependency order. Do not duplicate parent setup. Keep the full reply under 64 KiB. If proposal_feedback reports connected_source_step_failed, the source refused that step of that table's case: choose different valid values for it. Table order, update columns and eligible null probes follow.
 `
 
 // connectedTable is one table's place in the connected scenario.
@@ -49,12 +49,41 @@ func connectedLayout(c Catalog, scope []Operation) []connectedTable {
 	}
 	deps := map[string][]string{}
 	byName := map[string]connectedTable{}
-	// referenced[table][column] marks a column that some foreign key reads
-	// without cascading an update, so changing it would orphan the child.
+	// referenced[table][column] marks a column a positive update must not
+	// change because a foreign key reads it. Without ON UPDATE CASCADE the
+	// change would orphan the child row. A cascade is safe only when it
+	// lands on a plain child column: a cascade into the child's primary key
+	// would move the row its later steps select, and one into a column
+	// that is itself referenced would orphan the grandchild.
+	keys, refBy := map[string][]string{}, map[string]map[string]bool{}
+	for _, t := range c.Tables {
+		for _, obj := range t.Objects {
+			switch obj.Kind {
+			case PrimaryObject:
+				keys[t.Name] = obj.Columns
+			case ForeignObject:
+				if refBy[obj.RefTable] == nil {
+					refBy[obj.RefTable] = map[string]bool{}
+				}
+				for _, col := range obj.RefColumns {
+					refBy[obj.RefTable][col] = true
+				}
+			}
+		}
+	}
 	referenced := map[string]map[string]bool{}
 	for _, t := range c.Tables {
 		for _, obj := range t.Objects {
-			if obj.Kind != ForeignObject || obj.OnUpdate == "CASCADE" {
+			if obj.Kind != ForeignObject {
+				continue
+			}
+			safe := obj.OnUpdate == "CASCADE"
+			for _, col := range obj.Columns {
+				if slices.Contains(keys[t.Name], col) || refBy[t.Name][col] {
+					safe = false
+				}
+			}
+			if safe {
 				continue
 			}
 			if referenced[obj.RefTable] == nil {
@@ -94,10 +123,7 @@ func connectedLayout(c Catalog, scope []Operation) []connectedTable {
 				plan.probes = append(plan.probes, col.Name)
 			}
 		}
-		if !insertsOnly && len(plan.changeable) == 0 {
-			// A link table, for example, has nothing a positive update can
-			// change, so the run falls back to independent cases.
-			logging.Debug("connected layout: table %d has no changeable column", len(byName)+1)
+		if !insertsOnly && len(plan.writable) == 0 {
 			return nil
 		}
 		byName[t.Name] = plan
@@ -109,6 +135,22 @@ func connectedLayout(c Catalog, scope []Operation) []connectedTable {
 	layout := make([]connectedTable, 0, len(order))
 	for _, name := range order {
 		layout = append(layout, byName[name])
+	}
+	return layout
+}
+
+// proposalLayout is connectedLayout for a new proposal. It also requires a
+// changeable column in every table: a link table, for example, has nothing a
+// positive update can change, so a new run uses independent cases instead.
+// Compilation and replay keep connectedLayout, which still accepts a frozen
+// case from an earlier run that updated a now-unlisted column.
+func proposalLayout(c Catalog, scope []Operation) []connectedTable {
+	layout := connectedLayout(c, scope)
+	for i, t := range layout {
+		if !t.insertsOnly && len(t.changeable) == 0 {
+			logging.Debug("connected layout: table %d has no changeable column", i+1)
+			return nil
+		}
 	}
 	return layout
 }

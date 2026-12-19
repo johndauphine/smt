@@ -274,21 +274,23 @@ The connected sequence counts as one frozen case. Each update and delete
 selects the actual inserted primary key, including every composite part.
 A positive update must change the observed row. Before freezing, SMT can
 request a replacement suite when an update repeats the inserted values.
-If a parent update could have changed the column through a cascade, SMT
-checks the resulting row on the source. Every planned null probe
+Every planned null probe
 must produce a verified source rejection on the intended column with no
 change to any observed table. Later writes still count. A positive update
 may change only the columns listed for its table. Foreign key columns are
 never listed, because each parent has only one row. Neither is a column
-that another table references without `ON UPDATE CASCADE`. A schema with
-a table that has no such column, such as a link table, uses independent
-cases instead.
+that another table references, unless the reference has
+`ON UPDATE CASCADE` into a column that is neither part of the child's
+primary key nor referenced itself. A new run on a schema with a table
+that has no listed column, such as a link table, uses independent cases
+instead. A connected scenario frozen by an earlier run still replays.
 
 If the connected sequence fails on the source, SMT asks the test author
 for one replacement suite. The request names only the failing step's
 table, operation and position (`connected_source_step_failed`), and
 never what the source observed. This repair does not count against
-`MaxTestRepairs`. A second failure stops translation. Read the action and rejection counts
+`MaxTestRepairs`. The report records the replaced suite's digest and
+source issue under `DiscardedSuites`. A second failure stops translation. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
@@ -306,7 +308,9 @@ By default SMT requests one suite. Set `ai_migration.max_test_repairs` or
 author calls. Before freezing, SMT can request a replacement for malformed
 input, invalid actions, impossible setup writes or missing direct operations.
 Each repair uses only format and source catalog checks. The author receives
-no candidate SQL, control cases, holdouts or database observations. The final
+no candidate SQL, control cases, holdouts or database observations. The one
+connected repair described above adds one more author call, and names only
+the failing step's position. The final
 proposal must pass validation. Only observed source writes establish coverage.
 The separate `max_attempts` setting bounds complete DDL proposals.
 

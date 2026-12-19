@@ -113,8 +113,17 @@ type ModelRequest struct {
 	Gaps []FragmentGap
 }
 
-// TestFeedback contains only static format and catalog findings. No scratch
-// observations, control cases, target names or candidate text enter this role.
+// DiscardedSuite is a frozen suite that failed its source reference and
+// was replaced by the test author's one connected repair (decision 7).
+type DiscardedSuite struct {
+	SuiteSHA string
+	Issue    string
+}
+
+// TestFeedback contains only static format and catalog findings, plus the
+// one connected_source_step_failed repair, which names a step the author
+// chose and nothing the source observed. No scratch observations, control
+// cases, target names or candidate text enter this role.
 type TestFeedback struct {
 	Issue        string
 	CasePosition int       `json:",omitempty"`
@@ -413,8 +422,11 @@ type Attempt struct {
 }
 
 type Report struct {
-	ModelCalls      []ModelCall    `json:",omitempty"`
-	TestRepairs     []TestFeedback `json:",omitempty"`
+	ModelCalls  []ModelCall    `json:",omitempty"`
+	TestRepairs []TestFeedback `json:",omitempty"`
+	// DiscardedSuites records each connected suite a repair replaced: its
+	// digest and the source reference issue that failed it.
+	DiscardedSuites []DiscardedSuite `json:",omitempty"`
 	Counts          CaseCounts
 	CatalogGaps     []CatalogGap
 	RunID           string
