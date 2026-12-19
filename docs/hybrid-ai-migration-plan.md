@@ -675,6 +675,65 @@ and requires the saved bytes exactly.
 as *unverified, gates not implemented*. A run with gaps can reach
 `incomplete` at best, never `verified_for_suite`.
 
+#### Design: fragment grammar as built
+
+The first milestone is `internal/ddl/fragment`. `fragment.Check(text,
+Context{Target, Kind, Columns})` returns nil or a `*Refusal` with a fixed
+code and a byte offset. The `Codes` registry gives each code's meaning
+and a remedy, so a refusal can go back to a model as is.
+
+The build refines the design in five places:
+
+- **One line.** Line breaks are refused, along with every other control
+  character outside a literal. A fragment can never start a line of a
+  saved script, so client commands such as sqlcmd's `GO`, MySQL's
+  `DELIMITER` and psql's backslash commands cannot appear.
+- **Operator runs.** PostgreSQL lexes a run of operator characters as
+  one operator. A run is accepted only when it is one known operator
+  followed by unary signs, as in `>=-1` and `*-2`. A run such as `%-2`
+  or `!=-1` is refused, because PostgreSQL would read it as one unknown
+  operator.
+- **Reserved words.** Each target's reserved list is the engine's own:
+  - PostgreSQL's `pg_get_keywords()` entries that are not fully
+    unreserved;
+  - MySQL's `information_schema.KEYWORDS` entries marked reserved;
+  - SQL Server's documented list.
+
+  A bare reserved word is never a column, so a column with that name is
+  written quoted. Bare names match the gap table's columns exactly, after
+  lower-casing on PostgreSQL.
+- **Call syntax.**
+  - A function name must be followed directly by `(`, since MySQL parses
+    `NOW ()` differently.
+  - Quoted and qualified function names are refused.
+  - MySQL's `NOT` must take a parenthesised operand, because
+    `HIGH_NOT_PRECEDENCE` changes what an unparenthesised `NOT` applies
+    to.
+- **Shapes.** The grammar tells predicates from values. A check or
+  filter must be a predicate, and a default or computed column must be a
+  value. A predicate is never a function argument, a `CASE` result or a
+  comparison operand. On SQL Server, a column or `NULL` is a value only.
+
+The tests have three layers:
+
+- **Hermetic tests.** They pin each accepted form and each refusal code.
+- **Fuzzing.** `FuzzCheck` holds the invariants: Check is deterministic,
+  refusals never echo text, and accepted text holds only the grammar's
+  alphabet outside literals.
+- **Engine tests.** When `SMT_FRAGMENT_PG_DSN`, `SMT_FRAGMENT_MSSQL_DSN`
+  or `SMT_FRAGMENT_MYSQL_DSN` is set, the tests run:
+  - the accepted corpus;
+  - 3,000 grammar-generated fragments per engine;
+  - every allowlisted type and CAST target at its argument bounds;
+  - every allowlisted function at its arity bounds;
+  - a two-way check of the reserved lists against each engine's keyword
+    catalog.
+
+  The run on PostgreSQL 16, SQL Server 2022 and MySQL 8.0 found no
+  grammar defect. It did lead to two fixes before the milestone closed:
+  an even argument count for MySQL's `JSON_OBJECT`, and reserving MySQL's
+  `SELECT` modifiers.
+
 ### Phase 4: Gap-focused tests and gates
 
 - Give the test author the gap list and require gap coverage.
