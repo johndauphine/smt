@@ -124,6 +124,13 @@ whole-script grammar. The rejected options were fixing the renderer first
 (A) and a special grammar-friendly rendering profile (C), which would not
 test the bytes `smt create` executes.
 
+**Threat model · owner note · 19 December 2026.** SMT is meant for
+trusted sources inside a corporate network, so a hostile source database
+is not an expected threat. The safeguards on deterministic programs stay
+because they mainly protect other inputs: replay bundles read from files,
+catalog readers supplied by library callers, and the renderer's own bugs.
+Judge future hardening against this model.
+
 **Decisions 3, 4 and 5 · approved · 19 December 2026.** The owner accepted
 the recommendations for all three.
 
