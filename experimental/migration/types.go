@@ -429,8 +429,12 @@ type Attempt struct {
 type Report struct {
 	ModelCalls  []ModelCall    `json:",omitempty"`
 	TestRepairs []TestFeedback `json:",omitempty"`
-	// DiscardedSuites records each connected suite a repair replaced: its
-	// digest and the source reference issue that failed it.
+	// DiscardedSuites records each suite the run's one source-based repair
+	// set aside: its digest (empty if it never froze) and why. That is the
+	// reference issue of a failed connected suite, gap_coverage_unconfirmed
+	// for a suite a gap repair replaced, or gap_repair_failed or
+	// gap_repair_not_better for a replacement dropped in favour of the
+	// earlier suite. An identical resent suite has the live suite's digest.
 	DiscardedSuites []DiscardedSuite `json:",omitempty"`
 	Counts          CaseCounts
 	CatalogGaps     []CatalogGap

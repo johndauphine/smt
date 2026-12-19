@@ -79,12 +79,13 @@ func hybridPlan(t *testing.T, catalog func(engine, namespace string) Catalog, tr
 // description the test author received.
 func hybridPlanWithAuthor(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB)) (Result, error, *fakeScratchDB, string) {
 	t.Helper()
-	return hybridPlanAuthoredBy(t, catalog, translator, prepare, func(int) string { return nativeRoutesCases })
+	return hybridPlanAuthoredBy(t, catalog, translator, prepare, func(int, *fakeScratchDB) string { return nativeRoutesCases })
 }
 
 // hybridPlanAuthoredBy is hybridPlanWithAuthor with the test author's
-// reply chosen per call, counted from one.
-func hybridPlanAuthoredBy(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB), reply func(call int) string) (Result, error, *fakeScratchDB, string) {
+// reply chosen per call, counted from one, with the source database at
+// hand. A test that makes the source's cleanup fail keeps its tables.
+func hybridPlanAuthoredBy(t *testing.T, catalog func(engine, namespace string) Catalog, translator Model, prepare func(target *fakeScratchDB), reply func(call int, source *fakeScratchDB) string) (Result, error, *fakeScratchDB, string) {
 	t.Helper()
 	var description string
 	calls := 0
@@ -102,11 +103,11 @@ func hybridPlanAuthoredBy(t *testing.T, catalog func(engine, namespace string) C
 			TestAuthor: scratchFixtureModel(func(r ModelRequest) (string, error) {
 				description = r.SourceDescription
 				calls++
-				return reply(calls), nil
+				return reply(calls, sourceDB), nil
 			}),
 			Source: scratchFixtureCatalog{catalog("mssql", "carrier")}, Scratch: factory, Artifacts: &MemoryArtifacts{},
 		})
-	if sourceDB.lock || len(sourceDB.created) != 0 {
+	if !sourceDB.failDrop && (sourceDB.lock || len(sourceDB.created) != 0) {
 		t.Fatalf("source scratch was not released: %+v", sourceDB.created)
 	}
 	return result, err, targetDB, description
@@ -584,7 +585,7 @@ func TestHTTPModelSendsHybridRequests(t *testing.T) {
 // on to the same outcome.
 func TestPlanHybridSurvivesAFailedGapRepair(t *testing.T) {
 	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{byKind(routesCheck, routesDefault)}}
-	result, err, _, _ := hybridPlanAuthoredBy(t, hybridRoutesCatalog, translator, nil, func(call int) string {
+	result, err, _, _ := hybridPlanAuthoredBy(t, hybridRoutesCatalog, translator, nil, func(call int, _ *fakeScratchDB) string {
 		if call == 1 {
 			return nativeRoutesCases
 		}
@@ -596,5 +597,19 @@ func TestPlanHybridSurvivesAFailedGapRepair(t *testing.T) {
 	}
 	if !slices.Equal(r.DiscardedSuites, []DiscardedSuite{{"", gapRepairFailed}}) || r.SuiteSHA == "" {
 		t.Fatalf("discarded %+v, suite %q", r.DiscardedSuites, r.SuiteSHA)
+	}
+}
+
+// Re-review finding: a scratch cleanup the replacement's reference cannot
+// confirm is not the suite's fault, so it stops the run as it always did.
+func TestPlanHybridGapRepairStopsOnUnconfirmedCleanup(t *testing.T) {
+	translator := &scriptedTranslator{t: t, replies: []func(ModelRequest) map[string]string{byKind(routesCheck, routesDefault)}}
+	_, err, _, _ := hybridPlanAuthoredBy(t, hybridRoutesCatalog, translator, nil, func(call int, source *fakeScratchDB) string {
+		source.failDrop = call == 2
+		return nativeRoutesCases
+	})
+	var run *RunError
+	if !errors.As(err, &run) || run.Stage != StageCleanup || len(translator.requests) != 0 {
+		t.Fatalf("cleanup failure during a gap repair: %v, %d translator calls", err, len(translator.requests))
 	}
 }

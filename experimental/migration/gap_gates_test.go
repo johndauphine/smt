@@ -237,8 +237,10 @@ func TestCheckGateNeedsAnEffectiveWriteToItsTable(t *testing.T) {
 func TestGapRepairNeverCostsTheRun(t *testing.T) {
 	tests, refs := suite(supplied, omitted(""))
 	start := func() (*Bundle, *Bundle) {
-		b := &Bundle{Hybrid: true, Tests: slices.Clone(tests), Source: slices.Clone(refs),
-			Report: Report{SuiteSHA: "first", Gaps: []GapReport{gateDefault, gateCheck}}}
+		b := &Bundle{Hybrid: true, Tests: slices.Clone(tests), Source: slices.Clone(refs), Holdouts: tests[:1],
+			SourceBuild: Build{Statement: 3},
+			Report: Report{SuiteSHA: "first", Gaps: []GapReport{gateDefault, gateCheck}, Counts: CaseCounts{Proposed: 2},
+				Excluded: []string{"x"}, ProposalIssues: []ProposalIssue{{}}}}
 		kept := repairGapCoverage(b, false)
 		if kept == nil {
 			t.Fatal("uncovered gaps earned no repair")
@@ -248,6 +250,7 @@ func TestGapRepairNeverCostsTheRun(t *testing.T) {
 	restored := func(name string, b *Bundle, discarded DiscardedSuite) {
 		r := b.Report
 		if r.SuiteSHA != "first" || len(b.Tests) != 2 || len(b.Source) != 2 || len(r.TestRepairs) != 1 ||
+			len(b.Holdouts) != 1 || b.SourceBuild.Statement != 3 || r.Counts.Proposed != 2 || len(r.Excluded) != 1 || len(r.ProposalIssues) != 1 ||
 			!slices.Equal(r.DiscardedSuites, []DiscardedSuite{discarded}) {
 			t.Errorf("%s: suite %q, %d tests, discarded %+v", name, r.SuiteSHA, len(b.Tests), r.DiscardedSuites)
 		}

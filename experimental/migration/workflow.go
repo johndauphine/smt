@@ -295,6 +295,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		}
 		if err == nil {
 			b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
+			if err != nil {
+				// Scratch, cleanup and catalog failures are not the suite's
+				// fault: they stop the run even during a gap repair.
+				return err
+			}
 		}
 		spent := repairs > req.MaxTestRepairs
 		retry := false

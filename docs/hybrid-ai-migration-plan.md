@@ -1034,11 +1034,14 @@ and one with no rehearsed attempt reports `gap_not_rehearsed`. Build
 corrections still name a gap the suite does not cover, because a
 fragment that fails to build is wrong whatever the suite covers; only
 behaviour corrections skip it. The gap repair keeps the suite it
-replaced until the replacement proves better: a replacement that fails
-before or during its source reference, or leaves at least as many gaps
-uncovered, is recorded as discarded (`gap_repair_failed`,
-`gap_repair_not_better`) and the earlier suite and its reference come
-back, so the repair never costs the run. The done-criterion is pinned by
+replaced until the replacement proves better: a replacement that
+cannot be proposed or frozen, whose connected scenario fails on the
+source, or that leaves at least as many gaps uncovered, is recorded as
+discarded (`gap_repair_failed`, `gap_repair_not_better`) and the earlier
+suite and its reference come back, so the repair never costs the run.
+Scratch, cleanup and catalog failures still stop it. "Better" compares
+only the number of uncovered gaps, so a replacement may cover a
+different set. The done-criterion is pinned by
 `TestUnexercisedAndInsensitiveGapsBlockVerification`: a suite that
 matches the source on every case still records `incomplete`, with
 `gap_not_exercised` or `gap_tests_insensitive`.

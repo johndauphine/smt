@@ -183,7 +183,8 @@ const (
 
 // keepBetterSuite settles the gap repair. A gap repair answers advisory
 // coverage findings, so it must never cost the run: when the replacement
-// fails anywhere from proposal through its source reference, or leaves at
+// fails to propose, freeze or compile, or its connected scenario fails on
+// the source, or it leaves at
 // least as many gaps uncovered, the suite it replaced comes back with its
 // reference, and the replacement is recorded as the discarded suite. It
 // returns an error only for a cancelled run.

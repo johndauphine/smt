@@ -320,17 +320,19 @@ tell the gap from its absence (the default stored NULL).
 `gap_not_rehearsed`: no attempt reached behavioural comparison.
 `gap_behaviour_differs`: a case that exercised the gap did not match the
 source. `gap_not_judged`: the run stopped before the gates ran. A gap that
-is not verified caps the run at `incomplete`, and corrections never name a
-gap the suite does not cover.
+is not verified caps the run at `incomplete`, and behaviour corrections
+never name a gap the suite does not cover.
 
 A run gets one source-based test repair, shared between a failed
 connected scenario and the gap gates. When gaps are not exercised or not
 sensitive, SMT asks the test author for one replacement suite, with
 `gap_coverage_unconfirmed` and the gap IDs only. This repair also never
-stops the run: if the replacement fails anywhere up to its source
-reference, or leaves at least as many gaps uncovered, SMT keeps the
+stops the run: if the replacement cannot be proposed or frozen, or its
+connected scenario fails on the source, or it leaves at least as many
+gaps uncovered, SMT keeps the
 earlier suite and records the replacement under `DiscardedSuites`
-(`gap_repair_failed` or `gap_repair_not_better`). Read the action and rejection counts
+(`gap_repair_failed` or `gap_repair_not_better`). Scratch and cleanup
+failures still stop the run. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
