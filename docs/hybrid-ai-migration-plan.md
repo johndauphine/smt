@@ -167,6 +167,15 @@ described. It needs neutral fills, a workaround for MySQL, which refuses
 `DEFAULT NULL` on a NOT NULL column, and a per-step comparison so that
 one omitted gap does not hide another in the connected sequence.
 
+**Decision 9 · approved · 19 December 2026.** A gap that fails the
+exercised or sensitive gate may earn the test author a repair, which
+extends decision 7. A run gets at most one repair based on the source
+reference, whichever kind comes first: the connected step or the gaps. A
+gap repair carries one fixed code and the uncovered gap IDs, and nothing
+the source observed. Author calls stay at `MaxTestRepairs` plus two. The
+rejected options were a separate gap repair on top of the connected one,
+and no gap repair at all.
+
 ## How a run works
 
 1. **Preflight.** Unchanged: mode, consent, lab trust, scratch attestation.
@@ -974,11 +983,19 @@ Phase 4 ships as one pull request in three milestones, each reviewed.
      insert into its table that omits the column. A check needs an
      accepted write to its table and a case whose final step breaks that
      check alone.
+   - The instructions put a default's coverage ahead of the general
+     advice to exercise optional fields: in the connected sequence the
+     table's one insert omits the column, and its update can still set
+     an explicit value.
    - A connected proposal may add a few independent rejection cases,
-     whose IDs start with `reject_`, after its one case per table. Each
-     is an ordinary case of at most six steps. This keeps rejection
-     coverage, check gaps included, when the schema is large. A
-     non-hybrid connected run can use them too.
+     whose IDs start with `reject_`, after its one case per table. The
+     prefix is reserved, so a per-table case cannot use it. Each is an
+     ordinary case of at most six steps, split off before the per-table
+     checks, with its own count limit beside the forty table cases. This
+     keeps rejection coverage, check gaps included, when the schema is
+     large. A non-hybrid connected run can use them too. A table deeper
+     than five parents cannot fit its own setup into six steps, so its
+     rejection coverage stays limited.
    - Before freezing, a static review names a gap with no planned
      coverage, by ID only. It spends the ordinary `MaxTestRepairs`
      budget and is never fatal: the gates below have the final say.
@@ -992,9 +1009,10 @@ Phase 4 ships as one pull request in three milestones, each reviewed.
      insert stored a non-NULL value. For a check, the attributed
      rejection is enough.
    - Both are known from the source reference, before any fragment
-     exists. A gap that fails either gets one bounded repair. The test
-     author receives the gap IDs and nothing else, and the suite is
-     frozen and referenced again. Afterwards the gap is reported as
+     exists. A gap that fails either may use the run's one repair
+     (decision 9). The test author receives one fixed code and the gap
+     IDs, and the suite is frozen and referenced again, with the old one
+     kept in `DiscardedSuites`. Afterwards the gap is reported as
      `gap_not_exercised` or `gap_tests_insensitive`, and corrections
      never name it, because its fragment may be right.
    - **Matched** (gate 2). In the selected attempt, every case with an
