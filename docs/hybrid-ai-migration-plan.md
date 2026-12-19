@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Proposal · 19 December 2026 · decisions 1–5 approved**
+**Proposal · 19 December 2026 · decisions 1–6 approved**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -69,6 +69,7 @@ details and are not mine to make.
 | 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). | **Approved** 19 December 2026 |
 | 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. | **Approved** 19 December 2026 |
 | 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. | **Approved** 19 December 2026 |
+| 6 | How phase 1 handles renderer output that fails the whole-script grammar and drops collation and identity options. | Option B: run the renderer's real bytes as a zero-gap hybrid candidate and report differences; fix the renderer gaps separately. | **Approved** 19 December 2026 |
 
 ### Decision log
 
@@ -109,6 +110,19 @@ Two constraints follow for the fragment grammar. It must be an allowlist
 per target engine, including its functions, because some engines allow
 side effects in defaults. It must also handle MySQL's backslash escapes,
 which `ValidateTargetExpression` does not.
+
+**Decision 6 · approved · 19 December 2026.** Phase 1 found that the
+renderer's real output fails the whole-script grammar, and that the
+renderer drops column collation and identity options. The owner chose
+option B. `Verify` runs the renderer's real bytes and reports their
+differences, so phase 1's done-when now says "report every difference".
+The two renderer gaps are filed as issues 270 and 271 and fixed
+separately. The owner also confirmed the policy reading: a script made
+entirely of SMT's own deterministic renderer output is a hybrid candidate
+with zero gaps, so the approved scratch policy covers it without the
+whole-script grammar. The rejected options were fixing the renderer first
+(A) and a special grammar-friendly rendering profile (C), which would not
+test the bytes `smt create` executes.
 
 **Decisions 3, 4 and 5 · approved · 19 December 2026.** The owner accepted
 the recommendations for all three.
@@ -263,9 +277,58 @@ useful on its own: it tests the deterministic renderer against the source.
 - Add a CLI form that verifies deterministic output for the configured
   pair.
 
-**Done when** all nine directions verify the survey schema using
-deterministic output with zero translator calls, and a seeded renderer
-defect (wrong identity seed) is caught.
+**Done when** all nine directions run the survey schema through `Verify`
+on deterministic output with zero translator calls, report every
+difference accurately, and catch a seeded renderer defect (wrong identity
+seed). *Amended 19 December 2026 (decision 6): the renderer drops column
+collation ([issue 271](https://github.com/johndauphine/smt/issues/271)) and
+identity options ([issue 270](https://github.com/johndauphine/smt/issues/270)),
+so "verify" became "report every difference". Fixing those is separate
+work.*
+
+#### Design: deterministic candidates in scratch
+
+The whole-script grammar refuses the renderer's real output (qualified
+names, the renderer's constraint names, MySQL table options,
+`AUTO_INCREMENT` and `ALTER TABLE`). Decision 6 lets SMT run its own
+renderer's bytes in scratch without that grammar. A zero-gap hybrid
+candidate is exactly that.
+
+- **Provenance.** A deterministic program is built only in-process, from a
+  `schemadiff.Plan` that SMT's create pipeline rendered. Its type has
+  unexported fields. Its constructor takes the internal plan type, so code
+  outside the SMT module cannot build one. This is a deliberate exception
+  to "no internal types in public signatures". It is the only way the
+  type system can carry the provenance.
+- **Confinement.** The plan is rendered with the target schema set to the
+  attested scratch namespace. The constructor refuses `CREATE SCHEMA`, any
+  statement whose table is not a catalog table, and any statement kind
+  other than table, index, primary or unique key, foreign key and check.
+  The program records its engine and namespace, and `Open` refuses it
+  unless both equal the attested slot's.
+- **Execution.** `ScratchRequest` gains an unexported program field that
+  only this package can set. When it is present, the native factory skips
+  the grammar and runs the program's statements in order, through the
+  same leased builder session, lock check, timeouts and rejection
+  classification. The program supplies the table each statement creates
+  or alters, so the parser's `createAt` and `order` come from the plan.
+- **Cleanup.** As today, each created table's identity is captured right
+  after `CREATE TABLE`, and only identities this lease captured are
+  dropped. On MySQL an `ALTER TABLE` or `CREATE INDEX` can rebuild the
+  table and change its identity. The identity is therefore re-captured
+  under the advisory lock immediately after every statement that touches
+  a created table.
+- **Names.** The CLI derives `TargetOverrides` from the plan's object
+  names, so frozen target names equal the renderer's names, and the
+  structural gate compares like with like.
+- **Source copy.** The source copy keeps `renderSourceCopy`, because it
+  preserves the collation and identity facts the renderer drops. Using the
+  renderer's same-dialect output for it waits on issues 270 and 271.
+- **CLI.** `smt create --generation deterministic --verify` renders the
+  plan for the configured pair and runs `Verify` with
+  `CandidateAuthor: "deterministic"`. It needs the test-author role, the
+  scratch configuration, lab trust and, for a remote author, `--allow-cloud`.
+  It has no apply path.
 
 ### Phase 2: Gaps in the renderer
 
