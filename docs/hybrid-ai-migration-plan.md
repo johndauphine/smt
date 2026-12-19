@@ -230,8 +230,8 @@ the unattended rule in the agent guide.
   `ai`, and `smt create` refuses it with a hybrid-specific error unless an
   explicit override or the TUI selects another mode.*
 
-**Done when** the policy change is merged, and existing selection tests
-pass unchanged.
+**Done when** the policy change is merged, and the existing `smt create`
+routing tests in `cmd/smt` pass unchanged.
 
 ### Phase 1: Verify any candidate
 

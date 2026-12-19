@@ -70,7 +70,8 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 	selection.ConfigMode, selection.Configured = migration.GenerationMode(intent.Mode), intent.Migration != nil
 	// Old files may use the legacy template loader for deterministic
 	// settings. Templates cannot select AI or override the AI safety gates.
-	if !selection.Configured && strings.Contains(intent.Mode, "${") {
+	templatedMode := !selection.Configured && strings.Contains(intent.Mode, "${")
+	if templatedMode {
 		selection.ConfigMode = migration.Deterministic
 	}
 	mode, err := migration.ResolveSelection(selection)
@@ -89,6 +90,26 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		cfg, err := config.LoadBytes(raw)
 		if err != nil {
 			return err
+		}
+		// A templated mode was provisionally treated as deterministic above.
+		// Now that it is expanded, resolve again with the real value, so a
+		// template that names a recognised but unavailable mode (hybrid) is
+		// refused rather than silently run deterministically. Overrides and
+		// the TUI keep winning exactly as they do for a literal mode. This
+		// still runs before any pool, credential use or model call.
+		if templatedMode {
+			selection.ConfigMode = migration.GenerationMode(cfg.SchemaGeneration.Mode)
+			expanded, err := migration.ResolveSelection(selection)
+			logging.Debug("create generation mode after template expansion: config=%q resolved=%q err=%v",
+				selection.ConfigMode, expanded, err)
+			if err != nil {
+				return configError(err.Error())
+			}
+			if expanded != migration.Deterministic {
+				// Unreachable today: templates cannot enrol AI (no
+				// ai_migration block) and validation refuses a bare ai mode.
+				return configError("a templated schema_generation.mode cannot select AI generation")
+			}
 		}
 		if err := applyFidelityOverride(c, cfg); err != nil {
 			return err
