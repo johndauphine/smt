@@ -299,9 +299,14 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		if err != nil {
 			return err
 		}
-		retry, err := repairConnectedReference(b, repairs > req.MaxTestRepairs)
+		spent := repairs > req.MaxTestRepairs
+		retry, err := repairConnectedReference(b, spent)
 		if err != nil {
 			return err
+		}
+		if !retry {
+			// The one repair is shared with the gap gates (decision 9).
+			retry = repairGapCoverage(b, spent)
 		}
 		if !retry {
 			break
@@ -372,6 +377,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		if jsonDigest(latest) != jsonDigest(b.Catalog) {
 			return &RunError{StageReference, "source_catalog_changed"}
 		}
+	}
+	if b.Hybrid {
+		r.Gaps = judgeGaps(r.Gaps, b.Tests, b.Source, selectedAttempt(*r))
 	}
 	r.Outcome = attemptOutcome(*r)
 	if r.Holdout != nil {
@@ -536,11 +544,7 @@ func repairConnectedReference(b *Bundle, spent bool) (bool, error) {
 		// the feedback, so an adapter defect routed around is still visible.
 		logging.Debug("connected repair: reference issue %s, table step %d, operation %s", b.Source[i].Issue, feedback.Step, feedback.Operation)
 		r.TestRepairs = append(r.TestRepairs, feedback)
-		// Preserve the failed suite's identity, then clear its state so a
-		// replacement that fails early never saves a mix of two suites.
-		r.DiscardedSuites = append(r.DiscardedSuites, DiscardedSuite{SuiteSHA: r.SuiteSHA, Issue: b.Source[i].Issue})
-		b.Tests, b.Holdouts, b.Source, b.SourceBuild = nil, nil, nil, Build{}
-		r.SuiteSHA, r.Counts, r.Excluded, r.ProposalIssues = "", CaseCounts{}, nil, nil
+		discardSuite(b, b.Source[i].Issue)
 		return true, nil
 	}
 	return false, nil
@@ -743,9 +747,16 @@ func improves(best, next Attempt) bool {
 	return moreMatches || fewerLost
 }
 
+// selectedAttempt is the selected attempt, or nil when there is none.
+func selectedAttempt(r Report) *Attempt {
+	if r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
+		return nil
+	}
+	return &r.Attempts[*r.Selected]
+}
+
 // attemptOutcome is the run's outcome: the suite's verdict, capped at
-// incomplete while any hybrid gap is unverified (until phase 4's gap gates
-// exist, every gap is).
+// incomplete while any hybrid gap is unverified by the gap gates.
 func attemptOutcome(r Report) Outcome {
 	outcome := suiteOutcome(r)
 	if outcome == VerifiedForSuite && slices.ContainsFunc(r.Gaps, func(g GapReport) bool { return g.Status != "verified" }) {

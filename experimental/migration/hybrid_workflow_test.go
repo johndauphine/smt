@@ -128,8 +128,19 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 	if r.Outcome != Incomplete || r.Stop != "suite_matched" || !b.Hybrid || b.Renderer == nil || b.Version != BundleVersion {
 		t.Fatalf("outcome %s, stop %s, hybrid %t", r.Outcome, r.Stop, b.Hybrid)
 	}
-	if len(r.Gaps) != 2 || slices.ContainsFunc(r.Gaps, func(g GapReport) bool { return g.Status != gapUnverified || g.Reason != gapGatesUnavailable }) {
+	// The default is exercised and matched. Nothing in the suite is
+	// rejected by the check, so it stays unverified and caps the outcome.
+	// It earned the run's one repair, which named only its ID.
+	status := map[gaps.Kind]GapReport{}
+	for _, g := range r.Gaps {
+		status[g.Kind] = g
+	}
+	if len(r.Gaps) != 2 || status[gaps.Default].Status != gapVerified || status[gaps.Check].Reason != gapNotExercised {
 		t.Fatalf("gaps = %+v", r.Gaps)
+	}
+	if len(r.TestRepairs) != 1 || r.TestRepairs[0].Issue != gapCoverageUnconfirmed || !slices.Equal(r.TestRepairs[0].Gaps, []string{status[gaps.Check].ID}) ||
+		len(r.DiscardedSuites) != 1 || r.TestCalls != 2 {
+		t.Fatalf("gap repair: %+v, discarded %+v, %d author calls", r.TestRepairs, r.DiscardedSuites, r.TestCalls)
 	}
 	var check, def string
 	for _, g := range r.Gaps {
@@ -189,7 +200,7 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 
 	// The evidence names every gap and its status.
 	markdown := string(evidenceMarkdown(b))
-	if !strings.Contains(markdown, "## Gaps") || !strings.Contains(markdown, gapGatesUnavailable) || !strings.Contains(markdown, "2 gap sites") {
+	if !strings.Contains(markdown, "## Gaps") || !strings.Contains(markdown, gapNotExercised) || !strings.Contains(markdown, "2 gap sites") {
 		t.Fatalf("evidence does not report the gaps:\n%s", markdown)
 	}
 
@@ -237,7 +248,20 @@ func TestPlanHybridCorrectsFragmentsByGap(t *testing.T) {
 			b.Report.Attempts[*b.Report.Selected].Provenance[0].Offset++
 			b.Report.Replay.Provenance[0].Offset++
 		}, "hybrid_program_changed"},
-		"gap marked verified": {func(b *Bundle) { b.Report.Gaps[0].Status = "verified" }, "bundle_evidence_invalid"},
+		"gap marked verified": {func(b *Bundle) {
+			for i, g := range b.Report.Gaps {
+				if g.Status != gapVerified {
+					b.Report.Gaps[i].Status, b.Report.Gaps[i].Reason = gapVerified, ""
+				}
+			}
+		}, "bundle_evidence_invalid"},
+		"gap reason changed": {func(b *Bundle) {
+			for i, g := range b.Report.Gaps {
+				if g.Status != gapVerified {
+					b.Report.Gaps[i].Reason = gapInsensitive
+				}
+			}
+		}, "bundle_evidence_invalid"},
 		"hybrid flag dropped": {func(b *Bundle) { b.Hybrid = false }, "bundle_evidence_invalid"},
 		"previous version":    {func(b *Bundle) { b.Version = previousBundleVersion }, "bundle_evidence_invalid"},
 	}

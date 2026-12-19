@@ -918,8 +918,8 @@ program, and the translator writes only the fragments at its gaps.
   - `Bundle.Hybrid` marks the run, and the renderer record is kept as for
     deterministic candidates;
   - each attempt records its fills, provenance and refusals;
-  - `Report.Gaps` lists every gap as `unverified` with
-    `gap_gates_not_implemented`;
+  - `Report.Gaps` lists every gap with its status. Phase 3 marked every
+    gap `unverified`; phase 4's gates now decide it;
   - the Markdown evidence gains a gap section.
 
   Version 3 and 4 bundles still replay. A build rejection now records
@@ -1022,6 +1022,19 @@ Phase 4 ships as one pull request in three milestones, each reviewed.
      the outcome below `verified_for_suite`, as phase 3 already does.
      Replay recomputes every gap's status from the saved evidence and
      requires the recorded one.
+
+**As built.** `gap_gates.go` holds the gates as pure functions of the
+frozen suite, its source reference and the selected attempt. A default's
+inserted row is found by diffing table snapshots, so connected and
+independent cases are read the same way. Only references without an
+issue count. A run that stops before judgement keeps `gap_not_judged`,
+and one with no rehearsed attempt reports `gap_not_rehearsed`. Build
+corrections still name a gap the suite does not cover, because a
+fragment that fails to build is wrong whatever the suite covers; only
+behaviour corrections skip it. The done-criterion is pinned by
+`TestUnexercisedAndInsensitiveGapsBlockVerification`: a suite that
+matches the source on every case still records `incomplete`, with
+`gap_not_exercised` or `gap_tests_insensitive`.
 
 ### Phase 5: Qualify
 

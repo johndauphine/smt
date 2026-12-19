@@ -66,10 +66,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fragments at its gaps. It replies with strict JSON, one fragment per
   requested gap. A correction names only the gaps to replace, with a
   refusal code, the rejected statement or the failing step, and every
-  other fragment carries forward. Every gap is reported as unverified
-  until phase 4's gap gates exist, so a hybrid run with gaps records
-  `incomplete` at best. Replay needs no model: it renders the selected attempt again
+  other fragment carries forward. The gap gates below decide each gap's
+  status. Replay needs no model: it renders the selected attempt again
   from its saved fills. The CLI does not offer hybrid generation yet.
+- **Gap gates for hybrid runs** (phase 4). Each gap is `verified` only
+  when the frozen suite exercised it on the source, could tell it from
+  its absence, and matched the source on every case that drove it.
+  Otherwise it is `unverified` with `gap_not_exercised`,
+  `gap_tests_insensitive`, `gap_behaviour_differs`, `gap_not_rehearsed`,
+  or `gap_not_judged` for a run that stopped first. Any unverified gap
+  caps the outcome at `incomplete`. A gap the suite does not cover may
+  earn the run's one source-based repair, which names only gap IDs
+  (`gap_coverage_unconfirmed`), and a behaviour correction never names
+  it. Replay recomputes every status from the saved evidence.
 
 ### Changed
 
