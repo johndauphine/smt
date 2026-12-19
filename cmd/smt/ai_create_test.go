@@ -374,7 +374,8 @@ func TestHybridCreateRouting(t *testing.T) {
 		if len(described) != 2 || len(calls) != 0 {
 			t.Fatalf("%s: described %d roles, %d model calls", run.name, len(described), len(calls))
 		}
-		for _, want := range []string{"Generation mode hybrid selected", "the translator writes only the fragments", "translator uses fixture", "test_author uses fixture"} {
+		for _, want := range []string{"Generation mode hybrid selected", "the translator writes only the fragments", "translator uses fixture", "test_author uses fixture",
+			"Gaps 0 found, 0 verified, 0 unverified. Translator calls 0."} {
 			if !strings.Contains(report, want) {
 				t.Errorf("%s: report lacks %q:\n%s", run.name, want, report)
 			}
