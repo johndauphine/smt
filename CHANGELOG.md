@@ -42,6 +42,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `RendererVersion` is unchanged. This is phase 2 of the
   [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md). Nothing
   calls it yet.
+- **Fragment grammar** (package `internal/ddl/fragment`) for PostgreSQL,
+  SQL Server and MySQL targets. `fragment.Check` accepts a model-authored
+  fragment only if the whole text is one allowed value, predicate or type
+  for its gap. It must use only the gap table's own columns and the
+  target's allowlisted functions and types. Refusals carry a fixed code
+  and never the fragment's text. The grammar is fuzzed and, where test
+  databases are configured, checked against real engines. This is the
+  first milestone of phase 3 of the plan. Nothing calls it yet.
 
 ### Changed
 

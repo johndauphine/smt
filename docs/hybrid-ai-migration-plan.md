@@ -547,6 +547,202 @@ cover collection and override for each gap kind on each target.
 **Done when** the hermetic suite passes and no fragment can reach
 `ExecContext` without passing its grammar.
 
+#### Design: fragments and composition
+
+Phase 3 lands in three milestones. Each one gets an independent review,
+and the phase ships as one PR.
+
+1. **Fragment grammar** (`internal/ddl/fragment`).
+2. **Hybrid programs.** These cover composition, provenance, catalog
+   admission and scratch execution.
+3. **Fragment protocol and hybrid workflow.** This covers correction,
+   evidence and replay.
+
+**Fragment grammar.** `fragment.Check(text, context)` accepts a fragment
+only if the whole text is one production for its gap kind and target:
+
+- a value expression for defaults and computed columns;
+- a boolean expression for checks and index filters;
+- one type declaration for unknown types.
+
+The context names the target, the kind and the physical columns of the
+gap's own table. The grammar is positive and closed.
+
+- **The lexer allows only:**
+  - plain `'...'` literals with `''` escapes;
+  - unsigned decimal numbers;
+  - the target's own quoted identifiers (`"..."`, `[...]` or `` `...` ``);
+  - bare words;
+  - a short operator set.
+
+  It refuses:
+  - comments, separators, backslashes, dollar signs, variables (`@`) and
+    `::` casts;
+  - prefixed literals (`N'..'`, `E'..'`, `X'..'`);
+  - bitwise operators;
+  - control characters, and non-ASCII outside literals;
+  - MySQL's `||`.
+- **Columns** must be the gap table's own columns.
+- **Functions** come from a per-target allowlist with bounded arities: pure
+  numeric, string and date functions, the target's clock and UUID
+  generators, `COALESCE`, `NULLIF` and `CASE`. Nothing with side
+  effects, file or network access, sequences or subqueries is allowed,
+  and nothing reads or changes session or server state by name. Some
+  results still depend on session settings, such as the time zone,
+  `DATEFIRST` or `lc_time`; the behavioural suite judges those.
+- **Types** come from a per-target allowlist with bounded arguments. That
+  covers `CAST` targets and type gaps.
+- **Limits:** 4 KiB, 512 tokens and nesting depth 32.
+
+Refusals use fixed codes. A refusal never echoes the fragment. The
+grammar checks containment and shape, not meaning: an accepted fragment
+can still be wrong, and the behavioural suite judges that.
+
+The grammar is fuzzed. It is also tested differentially against a real
+engine: every accepted fragment must prepare as exactly one expression,
+returning one column, with no syntax error. These tests run where an
+engine is configured; the hermetic suite skips them.
+
+**Hybrid programs.** The deterministic program gains a gap mode. It
+renders through `Renderer.WithGaps` and keeps each statement's skeleton
+and gaps, along with the target context the model needs: the physical
+table and column names, and the target types.
+
+Composition works like this:
+
+- Every fill must pass the grammar, and only the gap's own columns are
+  in scope.
+- SMT renders again with the fills. The result must equal the skeleton
+  with each placeholder replaced by its fill (`Sites.Compose`), with the
+  same statements, and every statement must still pass the program's
+  post-render check.
+- Provenance records each fill's statement, byte offset, length and gap
+  ID. That marks every model-authored byte.
+
+The native scratch session renders the program again from the catalog,
+the names and the fills, and checks every fill again before any
+statement runs. So no fragment reaches `ExecContext` without passing its
+grammar at the execution boundary.
+
+**Gap kinds run end to end in plan order.** Phase 3 admits default gaps
+on numeric columns and check gaps. Computed columns, index filters and
+unknown types are covered by the grammar and by composition, but the
+catalog still refuses them until their test bindings and structural
+rules exist.
+
+For the admitted kinds:
+
+- **Source expression.** It must pass the same grammar in the source
+  dialect, against the source table's columns, or it stays a catalog
+  gap.
+- **Source copy.** The reference source copy places the source
+  expression verbatim. That is safe because it passed the grammar.
+- **Structural gate.** It still compares where a default or check
+  exists, its name and its columns, but not the expression at a gap
+  site. Behaviour judges the expression.
+
+**Protocol.** In hybrid mode the translator receives the gap list and no
+whole-script instructions.
+
+- **Request.** Each gap carries:
+  - its ID and kind;
+  - the physical table and column or object;
+  - the source expression;
+  - both dialects;
+  - the involved columns with their source and target types.
+- **Reply.** One JSON object, `{"fragments":[{"id":...,"sql":...}]}`,
+  with exactly one fragment for each requested gap. The reply is under a
+  strict JSON schema where the provider supports one.
+- **Corrections.** A correction names the failing gaps, and the model
+  returns replacements for only those gaps:
+  - a refused fragment comes back with its gap ID and refusal code;
+  - a build rejection with the gaps in the failing statement;
+  - a behaviour difference with the gaps on the failing step's table,
+    plus the step's input and both observations.
+
+  Fragments that are not replaced carry forward.
+
+The attempt budget, repeated-candidate detection and no-regression
+selection are unchanged. A schema with no gaps makes no translator call.
+
+**Evidence and replay.** The bundle version moves to 5. Each attempt
+records its fills and provenance, and the report lists each gap with its
+status.
+
+Replay needs no model. It renders the selected attempt again from the
+saved catalog and fills, checks every fill against the grammar again,
+and requires the saved bytes exactly.
+
+**Outcome cap.** Until phase 4's gap gates exist, every gap is reported
+as *unverified, gates not implemented*. A run with gaps can reach
+`incomplete` at best, never `verified_for_suite`.
+
+#### Design: fragment grammar as built
+
+The first milestone is `internal/ddl/fragment`. `fragment.Check(text,
+Context{Target, Kind, Columns})` returns nil or a `*Refusal` with a fixed
+code and a byte offset. The `Codes` registry gives each code's meaning
+and a remedy, so a refusal can go back to a model as is.
+
+The build refines the design in six places:
+
+- **One line.** Line breaks are refused, along with every other control
+  character outside a literal. A fragment can never start a line of a
+  saved script, so client commands such as sqlcmd's `GO`, MySQL's
+  `DELIMITER` and psql's backslash commands cannot appear.
+- **Operator runs.** PostgreSQL lexes a run of operator characters as
+  one operator. A run is accepted only when it is one known operator
+  followed by unary signs, as in `>=-1` and `*-2`. A run such as `%-2`
+  or `!=-1` is refused, because PostgreSQL would read it as one unknown
+  operator.
+- **Reserved words.** Each target's reserved list is the engine's own:
+  - PostgreSQL's `pg_get_keywords()` entries that are not fully
+    unreserved;
+  - MySQL's `information_schema.KEYWORDS` entries marked reserved;
+  - SQL Server's documented list.
+
+  A bare reserved word is never a column, so a column with that name is
+  written quoted. Bare names match the gap table's columns exactly, after
+  lower-casing on PostgreSQL.
+- **Call syntax.**
+  - A function name must be followed directly by `(`, since MySQL parses
+    `NOW ()` differently.
+  - Quoted and qualified function names are refused.
+  - MySQL's `NOT` takes exactly one parenthesised predicate, and nothing
+    may extend it: `NOT (a) < 0` is refused. `HIGH_NOT_PRECEDENCE`
+    changes what an unparenthesised `NOT` applies to.
+- **Client tools and targets.**
+  - On SQL Server, `$(` is refused inside literals and quoted
+    identifiers, because sqlcmd expands `$(VAR)` there.
+  - MySQL has no partial indexes, so an index-filter gap on MySQL is a
+    context error.
+  - Padding and repeat functions (`LPAD`, `RPAD`, `REPLICATE`) are left
+    out of the allowlists, because a single call can allocate gigabytes.
+- **Shapes.** The grammar tells predicates from values. A check or
+  filter must be a predicate, and a default or computed column must be a
+  value. A predicate is never a function argument, a `CASE` result or a
+  comparison operand. On SQL Server, a column or `NULL` is a value only.
+
+The tests have three layers:
+
+- **Hermetic tests.** They pin each accepted form and each refusal code.
+- **Fuzzing.** `FuzzCheck` holds the invariants: Check is deterministic,
+  refusals never echo text, and accepted text holds only the grammar's
+  alphabet outside literals.
+- **Engine tests.** When `SMT_FRAGMENT_PG_DSN`, `SMT_FRAGMENT_MSSQL_DSN`
+  or `SMT_FRAGMENT_MYSQL_DSN` is set, the tests run:
+  - the accepted corpus;
+  - 3,000 grammar-generated fragments per engine;
+  - every allowlisted type and CAST target at its argument bounds;
+  - every allowlisted function at its arity bounds;
+  - a two-way check of the reserved lists against each engine's keyword
+    catalog.
+
+  The run on PostgreSQL 16, SQL Server 2022 and MySQL 8.0 found no
+  grammar defect. It did lead to two fixes before the milestone closed:
+  an even argument count for MySQL's `JSON_OBJECT`, and reserving MySQL's
+  `SELECT` modifiers.
+
 ### Phase 4: Gap-focused tests and gates
 
 - Give the test author the gap list and require gap coverage.
