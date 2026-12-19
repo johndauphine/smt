@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/driver"
 )
 
 const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
@@ -28,7 +31,17 @@ const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "v
 
 const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
+// Plan runs whole-script AI migration: the test author freezes a suite, the
+// translator writes complete candidates, and each one is rehearsed in scratch
+// until one matches the source or the attempt budget is spent.
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
+	return plan(ctx, req, deps, nil)
+}
+
+// plan is shared by Plan and Verify. A nil candidate means the translator
+// writes the candidates; a non-nil candidate is rehearsed once and the
+// translator role must be absent.
+func plan(ctx context.Context, req Request, deps Dependencies, candidate *trustedCandidate) (Result, error) {
 	if req.Draft && deps.Scratch == nil {
 		deps.Scratch = DraftValidator{}
 	}
@@ -52,6 +65,14 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
 	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil && !req.Draft}
+	if candidate != nil {
+		// Record the author only once it is a validated label, so a refused
+		// request never carries caller text into its bundle.
+		if !validCandidate(*candidate, req) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_verification_candidate"})
+		}
+		b.Report.CandidateAuthor = candidate.author
+	}
 	switch req.DDLPolicy {
 	case "", PlainDDL:
 	case LocalRowExpression:
@@ -73,11 +94,21 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
 		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
 		req.MaxTestRepairs < 0 || req.MaxTestRepairs > 2 ||
-		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
+		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil ||
+		(deps.Translator == nil) != (candidate != nil) || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
 	if req.Preflight != nil {
-		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
+		check := req.Preflight.Check
+		if candidate != nil {
+			// A translator route in a Verify run would make the evidence
+			// suggest a role that never ran.
+			if req.Preflight.Translator != (ProviderRoute{}) {
+				return finish(ctx, nil, b, &RunError{StagePreflight, "verify_forbids_translator_route"})
+			}
+			check = req.Preflight.checkVerify
+		}
+		if err := check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
 			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
 		}
 		if !req.Preflight.matchesModels(deps.Translator, deps.TestAuthor) {
@@ -115,11 +146,11 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_verified_run_attestation"})
 	}
 
-	err := runPlan(ctx, &b, deps, controls, req)
+	err := runPlan(ctx, &b, deps, controls, req, candidate)
 	return finish(ctx, deps.Artifacts, b, err)
 }
 
-func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request) error {
+func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request, candidate *trustedCandidate) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -169,6 +200,22 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		return &RunError{StagePreflight, "draft_target_version_unsupported"}
 	}
 	targetProfile.Engine, targetProfile.Namespace = r.TargetEngine, ""
+	if candidate != nil && candidate.author == DeterministicAuthor {
+		// The deterministic candidate is rendered from the checked catalog
+		// before the suite is frozen, because the suite's target names are
+		// the names the renderer emits.
+		program, err := renderVerifyProgram(b.Catalog, targetProfile)
+		if err != nil {
+			return err
+		}
+		if !runsPrograms(deps.Scratch) {
+			return &RunError{StagePreflight, "deterministic_program_requires_native_scratch"}
+		}
+		candidate.script, candidate.program = program.script(), program
+		req.TargetOverrides = program.names
+		record := currentRendererRecord(program.source, program.target)
+		b.Renderer = &record
+	}
 	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
 	if err != nil {
 		return &RunError{StagePreflight, "source_name_binding_invalid"}
@@ -230,18 +277,16 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return candidate.Content, nil
 		},
 		evaluate: func(script string) (Attempt, error) {
-			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
+			var program *deterministicProgram
+			if candidate != nil {
+				program = candidate.program
+			}
+			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script, program)
 			a.Counts = countCases(b.Tests, b.Source, a.Cases, len(r.Excluded))
 			return a, err
 		},
 		decide: func(attempt Attempt) (bool, *Correction) {
-			if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
-				(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
-				i := len(r.Attempts) - 1
-				r.Selected = &i
-				r.Counts = attempt.Counts
-			}
-			if attemptOutcome(*r) == VerifiedForSuite {
+			if selectAttempt(r, attempt) {
 				return true, nil
 			}
 			feedback := correction(attempt, b.Source, b.Tests)
@@ -251,7 +296,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return false, feedback
 		},
 	}
-	if err := steps.run(ctx, req.MaxAttempts, r); err != nil {
+	run := func() error { return steps.run(ctx, req.MaxAttempts, r) }
+	if candidate != nil {
+		run = func() error { return verifyCandidate(ctx, r, candidate.script, steps.evaluate) }
+	}
+	if err := run(); err != nil {
 		return err
 	}
 	if r.Selected != nil {
@@ -288,6 +337,20 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		}
 	}
 	return nil
+}
+
+// selectAttempt records attempt as the selection when it built with exact
+// fidelity, reached behavioural comparison and improves on the current
+// selection. It reports whether the run is now verified for its suite. The
+// attempt must already be the last entry in r.Attempts.
+func selectAttempt(r *Report, attempt Attempt) bool {
+	if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
+		(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
+		i := len(r.Attempts) - 1
+		r.Selected = &i
+		r.Counts = attempt.Counts
+	}
+	return attemptOutcome(*r) == VerifiedForSuite
 }
 
 // Both Plan and the full CRM qualification use this loop. Only the evaluator
@@ -608,7 +671,11 @@ func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) e
 		return &RunError{StageReplay, "source_observations_changed"}
 	}
 	selected := r.Attempts[*r.Selected]
-	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script)
+	program, err := candidateProgram(b, selected.Script)
+	if err != nil {
+		return err
+	}
+	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script, program)
 	a.Counts = countCases(b.Tests, reference, a.Cases, len(r.Excluded))
 	r.Replay = &a
 	if err != nil {
@@ -632,7 +699,11 @@ func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, re
 		return &RunError{StageReplay, "holdout_source_observations_changed"}
 	}
 	selected := b.Report.Attempts[*b.Report.Selected]
-	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script)
+	program, err := candidateProgram(b, selected.Script)
+	if err != nil {
+		return err
+	}
+	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script, program)
 	if err != nil {
 		return err
 	}
@@ -656,6 +727,11 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 	raw, _ := json.Marshal(saved)
 	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || !supportedBundleVersion(saved.Version) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_digest_or_version_invalid"})
+	}
+	if saved.Renderer != nil && saved.Renderer.Version != ddl.RendererVersion {
+		// A deterministic candidate is re-rendered on replay. A different
+		// renderer could produce different bytes, so it is refused by name.
+		return finish(ctx, nil, b, &RunError{StageReplay, "renderer_version_changed"})
 	}
 	if !validReplayBundle(saved) || !matchingPriorReplay(saved) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
@@ -714,6 +790,16 @@ func validReplayBundle(b Bundle) bool {
 	r := b.Report
 	if !validCatalog(b.Catalog, r.SourceEngine) || !validScope(r.Required) || r.TargetEngine == "" ||
 		r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
+		return false
+	}
+	if !validCandidateEvidence(r) {
+		return false
+	}
+	// A renderer record exists exactly for deterministic candidates, only
+	// in current bundles, and only with the constant render options.
+	if (r.CandidateAuthor == DeterministicAuthor) != (b.Renderer != nil) ||
+		b.Renderer != nil && (b.Version != BundleVersion ||
+			*b.Renderer != currentRendererRecord(driver.Canonicalize(r.SourceEngine), driver.Canonicalize(r.TargetEngine))) {
 		return false
 	}
 	selected := r.Attempts[*r.Selected]

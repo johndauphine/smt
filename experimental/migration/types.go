@@ -11,9 +11,12 @@ import (
 )
 
 const (
-	BundleVersion        = 3
-	legacyBundleVersion  = 2
-	modelProtocolVersion = 3
+	// BundleVersion 4 adds Bundle.Renderer for deterministic candidates.
+	// Version 3 bundles have the same shape without it.
+	BundleVersion         = 4
+	previousBundleVersion = 3
+	legacyBundleVersion   = 2
+	modelProtocolVersion  = 3
 )
 
 type Operation string
@@ -191,6 +194,11 @@ const (
 // screens the complete candidate before any target session receives its bytes.
 // Open for a target must apply the exact script and report the build and
 // catalog read-back. Each Open is a new case or prefix, including on replay.
+//
+// A deterministic candidate (DeterministicAuthor) is never sent to a
+// caller-implemented factory: it skips Validate, so the workflow refuses it
+// unless the factory is this package's native scratch, which re-renders and
+// checks the program itself. Every other script passes Validate first.
 type ScratchFactory interface {
 	Validate(context.Context, ValidationRequest) (bool, error)
 	Open(context.Context, ScratchRequest) (ScratchSession, Build, error)
@@ -208,6 +216,12 @@ type ScratchRequest struct {
 	Engine        string
 	SourceCatalog Catalog
 	Script        string // empty on the source side
+	// program is set only by this package, for a deterministic candidate
+	// (deterministic_program.go). The native factory then skips the
+	// whole-script grammar, renders the program again from SourceCatalog
+	// and Names, and runs it only if both renders and Script agree byte
+	// for byte. Other factories see only Script.
+	program *deterministicProgram
 }
 
 type Build struct {
@@ -386,8 +400,12 @@ type Report struct {
 	Holdout         *Attempt `json:",omitempty"`
 	Stop            string
 	MaxOutputTokens int
-	DDLCalls        int
+	DDLCalls        int // translator calls; always zero for Verify
 	TestCalls       int
+	// CandidateAuthor names who wrote the rehearsed candidate in a Verify
+	// run, such as "deterministic". It is empty for Plan, where the
+	// translator writes every candidate.
+	CandidateAuthor string `json:",omitempty"`
 }
 
 type Bundle struct {
@@ -408,6 +426,10 @@ type Bundle struct {
 	HoldoutSource         []ReferenceResult `json:",omitempty"`
 	Source                []ReferenceResult
 	Report                Report
+	// Renderer is set only for a deterministic candidate (Verify with
+	// DeterministicAuthor). Replay re-renders from Catalog with exactly
+	// these options and requires the saved script byte for byte.
+	Renderer *RendererRecord `json:",omitempty"`
 }
 
 type Result struct {

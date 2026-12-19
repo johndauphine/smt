@@ -6,11 +6,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 const (
@@ -98,6 +101,7 @@ type nativeScratchSession struct {
 	closeErr        error
 	program         parsedDDL
 	created         map[string]string // physical table -> inventory identity
+	seen            map[string]bool   // every MySQL identity this lease observed (programs only)
 	catalog         Catalog
 	readbackCatalog Catalog
 	names           NameMap
@@ -256,6 +260,9 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 		len(req.SourceCatalog.Gaps) != 0 || len(assessFacts(req.SourceCatalog)) != 0 {
 		return nil, Build{}, fmt.Errorf("scratch role, version, or catalog is outside its attested scope")
 	}
+	if req.program != nil {
+		return f.openProgram(ctx, slot, req)
+	}
 	script := req.Script
 	if req.Side == SourceSide {
 		var err error
@@ -279,16 +286,175 @@ func (f *nativeScratch) Open(ctx context.Context, req ScratchRequest) (ScratchSe
 	if build, err := s.installProgram(ctx, script, parsed); err != nil || build.Fidelity == BuildRejected {
 		return s, build, err
 	}
+	build, err := s.readBack(ctx, req)
+	return s, build, err
+}
+
+// openProgram installs a deterministic program in place of a
+// grammar-checked script (decision 6 of docs/hybrid-ai-migration-plan.md).
+// The program is rendered again here from the request's own catalog and
+// target profile. It runs only if that render, the program the caller
+// rendered and the request's Script are the same bytes and bind the same
+// names, so the evidence records exactly what executed.
+func (f *nativeScratch) openProgram(ctx context.Context, slot *scratchSlot, req ScratchRequest) (ScratchSession, Build, error) {
+	if req.Side != TargetSide {
+		return nil, Build{}, fmt.Errorf("source rehearsal does not accept a deterministic program")
+	}
+	program, err := renderDeterministicProgram(req.SourceCatalog, req.Names.Profile)
+	if err != nil || program.target != req.Engine || program.script() != req.Script ||
+		program.script() != req.program.script() || !slices.Equal(program.names, req.Names.Names) {
+		logging.Debug("scratch: deterministic program refused before lease (render error: %v)", err != nil)
+		return nil, Build{}, fmt.Errorf("deterministic program does not match its catalog and names")
+	}
+	s, err := f.lease(ctx, slot)
+	if err != nil {
+		return nil, Build{}, err
+	}
+	s.catalog, s.names, s.side = cloneCatalog(req.SourceCatalog), cloneNames(req.Names), req.Side
+	// Cleanup drops lease-created tables in reverse dependency order.
+	s.program = parsedDDL{order: slices.Clone(program.order), createAt: map[int]string{}}
+	logging.Debug("scratch: installing deterministic program, %d statements", len(program.statements))
+	if build, err := s.installStatements(ctx, program.statements); err != nil || build.Fidelity == BuildRejected {
+		return s, build, err
+	}
+	build, err := s.readBack(ctx, req)
+	return s, build, err
+}
+
+// installStatements runs a deterministic program's statements in order
+// through the leased builder, with the same lock check, timeouts and
+// rejection classification as installProgram. A rejection cites the
+// statement's index and kind, never driver text. Each created table's
+// identity is recorded as soon as it exists, so a partial build can be
+// retired safely. On MySQL every statement is bracketed by the attested
+// identity projection (mysqlIdentityDelta), because ADD FOREIGN KEY can
+// rebuild a table under a new identity.
+func (s *nativeScratchSession) installStatements(ctx context.Context, statements []programStatement) (Build, error) {
+	engine := s.slot.trust.Resource.Engine
+	for i, statement := range statements {
+		if engine == "mysql" {
+			if err := s.checkMySQLProjection(ctx); err != nil {
+				s.uncertain = true
+				return Build{}, err
+			}
+		}
+		var rejection string
+		if err := s.executeDDL(ctx, statement.sql); err != nil {
+			rejection = programRejectionCode(engine, err)
+			if ctx.Err() != nil || rejection == "" {
+				s.uncertain = true
+				return Build{}, fmt.Errorf("candidate DDL outcome could not be confirmed")
+			}
+		}
+		switch {
+		case engine == "mysql":
+			// With a rejection, mysqlIdentityDelta admits no change at all.
+			if err := s.acceptMySQLStatement(ctx, statement, rejection != ""); err != nil {
+				s.uncertain = true
+				return Build{}, err
+			}
+		case rejection != "":
+			// A rejection is reported only once every lease-created table is
+			// confirmed to keep its identity.
+			if err := s.confirmTablesUnchanged(ctx); err != nil {
+				s.uncertain = true
+				return Build{}, err
+			}
+		case statement.kind == programTable:
+			identity, err := s.tableIdentity(ctx, statement.table)
+			if err != nil {
+				s.uncertain = true
+				return Build{}, err
+			}
+			s.created[statement.table] = identity
+		}
+		if rejection != "" {
+			// The session and its lease lock must have survived the error on
+			// every engine, including a first statement with no table yet
+			// to re-read.
+			if !s.holdsLock(ctx) {
+				s.uncertain = true
+				return Build{}, fmt.Errorf("lease lock could not be confirmed after a rejected statement")
+			}
+			logging.Debug("scratch: deterministic statement %d (%s) rejected with code %s", i+1, statement.kind, rejection)
+			return Build{Fidelity: BuildRejected, Detail: fmt.Sprintf("statement %d (%s), database rejection code %s", i+1, statement.kind, rejection)}, nil
+		}
+	}
+	return Build{}, nil
+}
+
+// confirmTablesUnchanged re-reads the identity of every table this lease
+// created and requires it to match the record.
+func (s *nativeScratchSession) confirmTablesUnchanged(ctx context.Context) error {
+	for _, table := range slices.Sorted(maps.Keys(s.created)) {
+		identity, err := s.tableIdentity(ctx, table)
+		if err != nil || identity != s.created[table] {
+			return fmt.Errorf("lease-created tables could not be confirmed after a rejected statement")
+		}
+	}
+	return nil
+}
+
+// checkMySQLProjection requires the attested identity projection to equal
+// the lease's record before a statement runs.
+func (s *nativeScratchSession) checkMySQLProjection(ctx context.Context) error {
+	step, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
+	defer cancel()
+	ids, err := readMySQLIdentities(step, s.builder.Conn, s.slot.trust)
+	if err != nil || !maps.Equal(ids, s.created) {
+		return fmt.Errorf("InnoDB identities changed outside the lease")
+	}
+	s.noteMySQLIdentities(ids)
+	return nil
+}
+
+// acceptMySQLStatement reads the projection after a statement and applies
+// mysqlIdentityDelta. A table whose identity changed must still be a plain
+// InnoDB base table.
+func (s *nativeScratchSession) acceptMySQLStatement(ctx context.Context, statement programStatement, rejected bool) error {
+	step, cancel := context.WithTimeout(ctx, scratchStatementTimeout)
+	defer cancel()
+	trust := s.slot.trust
+	ids, err := readMySQLIdentities(step, s.builder.Conn, trust)
+	if err != nil {
+		return fmt.Errorf("InnoDB identities could not be read after a statement")
+	}
+	next, err := mysqlIdentityDelta(s.created, ids, statement.table, statement.kind == programTable, rejected, s.seen)
+	if err != nil {
+		return err
+	}
+	if id, ok := next[statement.table]; ok && id != s.created[statement.table] && !verifyMySQLPlainTable(step, s.builder.Conn, trust, statement.table) {
+		return fmt.Errorf("lease-created InnoDB table could not be identified")
+	}
+	s.noteMySQLIdentities(ids)
+	s.created = next
+	return nil
+}
+
+// noteMySQLIdentities records every identity this lease has observed,
+// including the administrator's sentinel, so a reused identity is never
+// mistaken for a fresh one.
+func (s *nativeScratchSession) noteMySQLIdentities(ids map[string]string) {
+	if s.seen == nil {
+		s.seen = map[string]bool{s.slot.trust.MySQLIdentity.SentinelID: true}
+	}
+	for _, id := range ids {
+		s.seen[id] = true
+	}
+}
+
+// readBack reads the leased namespace's catalog and compares it with the
+// source catalog under the request's names.
+func (s *nativeScratchSession) readBack(ctx context.Context, req ScratchRequest) (Build, error) {
 	readCtx, cancel := s.operationContext(ctx)
 	defer cancel()
 	metadata := NativeCatalog{Query: s.builder.Conn, Engine: req.Engine, VisibilityAttested: true}
-	readback, err := (ScopedCatalog{Metadata: metadata, Schema: slot.trust.Namespace, Provenance: "scratch_readback"}).ReadCatalog(readCtx)
+	readback, err := (ScopedCatalog{Metadata: metadata, Schema: s.slot.trust.Namespace, Provenance: "scratch_readback"}).ReadCatalog(readCtx)
 	if err != nil {
-		return s, Build{}, fmt.Errorf("scratch catalog read-back failed")
+		return Build{}, fmt.Errorf("scratch catalog read-back failed")
 	}
 	s.readbackCatalog = readback
-	build, err := compareScratchCatalog(req.SourceCatalog, readback, req.Names, req.Side == TargetSide && req.SourceCatalog.Engine != req.Engine)
-	return s, build, err
+	return compareScratchCatalog(req.SourceCatalog, readback, req.Names, req.Side == TargetSide && req.SourceCatalog.Engine != req.Engine)
 }
 
 // installProgram executes only spans produced by a complete grammar pass.

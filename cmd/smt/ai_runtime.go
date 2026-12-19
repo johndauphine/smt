@@ -369,6 +369,9 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 	backend.setup = func(_ context.Context, _ *config.Config, translator, tester config.MigrationRole, p migration.Preflight) (migration.Dependencies, error) {
 		if !s.Draft {
 			for _, role := range []config.MigrationRole{translator, tester} {
+				if s.Verify && role == (config.MigrationRole{}) {
+					continue // no translator in a deterministic verification
+				}
 				provider, _, err := namedMigrationProvider(directory, role.Provider)
 				if err != nil {
 					return migration.Dependencies{}, err
@@ -418,9 +421,12 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 			closers = append(closers, client.CloseIdleConnections)
 			return client, nil
 		}
-		a, err := model(translator, p.Translator)
-		if err != nil {
-			return migration.Dependencies{}, err
+		var a migration.Model
+		if !s.Verify {
+			a, err = model(translator, p.Translator)
+			if err != nil {
+				return migration.Dependencies{}, err
+			}
 		}
 		b, err := model(tester, p.TestAuthor)
 		if err != nil {
@@ -434,7 +440,11 @@ func configuredCreate(c *cli.Context, cfg *config.Config, s migration.Selection,
 		var rehearsal migration.ScratchFactory = migration.DraftValidator{}
 		if !s.Draft {
 			rehearsal = scratch
-			artifacts = &aiHistoryStore{files: files, dataDir: dataDir, stateFile: c.String("state-file"), profile: profile, kind: "ai_plan"}
+			kind := "ai_plan"
+			if s.Verify {
+				kind = "deterministic_verify"
+			}
+			artifacts = &aiHistoryStore{files: files, dataDir: dataDir, stateFile: c.String("state-file"), profile: profile, kind: kind}
 		}
 		return migration.Dependencies{Translator: a, TestAuthor: b, Source: source, Scratch: rehearsal, Artifacts: artifacts}, nil
 	}

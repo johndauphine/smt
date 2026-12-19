@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/johndauphine/smt/internal/driver"
@@ -20,6 +21,73 @@ type deterministicDDL struct {
 	// "postgres"). Empty means unknown — the canonical type mapping then falls
 	// back to dialect-blind defaults (the historical source-agnostic behavior).
 	sourceDialect string
+	// strict refuses, instead of rewriting, every expression the expression
+	// IR cannot render (see Options.StrictExpressions).
+	strict bool
+}
+
+// Options configures the *WithOptions entry points. The zero value renders
+// exactly like the historical functions with a "fail" unknown-type policy
+// and an unknown source dialect.
+type Options struct {
+	UnknownTypePolicy string
+	SourceDialect     string
+	// StrictExpressions refuses, instead of passing to the legacy
+	// string-rewrite pipeline, any DEFAULT or CHECK expression that the
+	// expression IR cannot render, and refuses computed columns, filtered
+	// indexes and expression index keys outright (they only have the legacy
+	// pipeline). Output for every accepted input is byte-identical to the
+	// non-strict renderer. The experimental deterministic verification path
+	// uses it so catalog text can never reach DDL unparsed.
+	StrictExpressions bool
+}
+
+func (o Options) renderer() deterministicDDL {
+	r := newDeterministicDDL(o.UnknownTypePolicy).withSource(o.SourceDialect)
+	r.strict = o.StrictExpressions
+	return r
+}
+
+// errStrict reports an expression form that strict mode refuses. It wraps
+// exprir.ErrUnsupported so callers can classify it.
+func errStrict(what string) error {
+	return fmt.Errorf("strict expression mode refuses %s: %w", what, exprir.ErrUnsupported)
+}
+
+// PrimaryKeyName is the name the renderer gives a table's inline primary
+// key. It is the single definition used by every PostgreSQL table render.
+func PrimaryKeyName(table string) string {
+	return sanitizePGIdentifier("pk_" + sanitizePGTableName(table))
+}
+
+// RenderCreateTableWithOptions is RenderCreateTableDDLWithSource with
+// Options (not UNLOGGED).
+func RenderCreateTableWithOptions(t *driver.Table, targetSchema string, o Options) (string, map[string]string, error) {
+	return o.renderer().createTable(t, targetSchema, false)
+}
+
+// RenderColumnDefinitionWithOptions is RenderColumnDefinitionWithSource with
+// Options.
+func RenderColumnDefinitionWithOptions(col driver.Column, tableColumns []driver.Column, o Options) (string, error) {
+	def, _, err := o.renderer().columnDefinition(col, tableColumns)
+	return def, err
+}
+
+// RenderColumnDefaultWithOptions is RenderColumnDefaultDDLWithSource with
+// Options.
+func RenderColumnDefaultWithOptions(col driver.Column, o Options) (string, error) {
+	return o.renderer().defaultExpression(col)
+}
+
+// RenderCreateIndexWithOptions is RenderCreateIndexDDLWithSource with Options.
+func RenderCreateIndexWithOptions(t *driver.Table, idx *driver.Index, targetSchema string, o Options) (string, error) {
+	return o.renderer().createIndex(t, idx, targetSchema)
+}
+
+// RenderCreateCheckConstraintWithOptions is
+// RenderCreateCheckConstraintDDLWithSource with Options.
+func RenderCreateCheckConstraintWithOptions(t *driver.Table, chk *driver.CheckConstraint, targetSchema string, o Options) (string, error) {
+	return o.renderer().createCheckConstraint(t, chk, targetSchema)
 }
 
 func newDeterministicDDL(policy ...string) deterministicDDL {
@@ -152,7 +220,7 @@ func (r deterministicDDL) createTableWithChecks(t *driver.Table, targetSchema st
 		for i, c := range t.PrimaryKey {
 			cols[i] = r.dialect.QuoteIdentifier(sanitizePGIdentifier(c))
 		}
-		pkName := sanitizePGIdentifier("pk_" + tableName)
+		pkName := PrimaryKeyName(t.Name)
 		lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
 			r.dialect.QuoteIdentifier(pkName), strings.Join(cols, ", ")))
 	}
@@ -184,6 +252,9 @@ func (r deterministicDDL) columnDefinition(col driver.Column, tableColumns ...[]
 		contextColumns = tableColumns[0]
 	}
 	if col.IsComputed {
+		if r.strict {
+			return "", "", errStrict("computed column " + col.Name)
+		}
 		expr, err := r.sqlServerExpression(col.ComputedExpression)
 		if err != nil {
 			return "", "", fmt.Errorf("mapping computed column %s: %w", col.Name, err)
@@ -221,6 +292,9 @@ func (r deterministicDDL) columnDefinition(col driver.Column, tableColumns ...[]
 	}
 	if !col.IsIdentity && driver.ColumnHasDefault(col) {
 		def := strings.TrimSpace(col.DefaultExpressionOverride)
+		if r.strict && def != "" {
+			return "", "", errStrict("a caller-supplied default for " + col.Name)
+		}
 		if def == "" {
 			var err error
 			def, err = r.defaultExpression(col)
@@ -245,6 +319,9 @@ func (r deterministicDDL) createIndex(t *driver.Table, idx *driver.Index, target
 		return "", fmt.Errorf("index %s has no columns", idx.Name)
 	}
 
+	if r.strict && (strings.TrimSpace(idx.Filter) != "" || slices.Contains(idx.ColumnExpressions, true)) {
+		return "", errStrict("filtered or expression index " + idx.Name)
+	}
 	cols := make([]string, len(idx.Columns))
 	for i, c := range idx.Columns {
 		if i < len(idx.ColumnExpressions) && idx.ColumnExpressions[i] {
@@ -337,12 +414,17 @@ func (r deterministicDDL) createCheckConstraint(t *driver.Table, chk *driver.Che
 	}
 
 	expr := strings.TrimSpace(chk.DefinitionOverride)
+	if r.strict && expr != "" {
+		return "", errStrict("a caller-supplied predicate for check " + chk.Name)
+	}
 	if expr == "" {
 		// Expression IR first (#175); forms outside its grammar fall back to
 		// the legacy string-rewrite pipeline, which ends in the same
 		// fail-closed function gate.
 		out, err := exprir.Render(exprir.ParseCheck(def, r.sourceDialect), r.exprOpts("check", driver.Column{}, t.Columns))
-		if err != nil && errors.Is(err, exprir.ErrUnsupported) {
+		if err != nil && errors.Is(err, exprir.ErrUnsupported) && r.strict {
+			err = errStrict("check " + chk.Name + " outside the expression IR")
+		} else if err != nil && errors.Is(err, exprir.ErrUnsupported) {
 			out, err = r.sqlServerExpression(def)
 			if err == nil {
 				out = r.rewriteBooleanComparisons(out, t.Columns)
@@ -444,6 +526,9 @@ func (r deterministicDDL) defaultExpression(col driver.Column) (string, error) {
 	}
 	if !errors.Is(err, exprir.ErrUnsupported) {
 		return "", err
+	}
+	if r.strict {
+		return "", errStrict("default of " + col.Name + " outside the expression IR")
 	}
 	return r.sqlServerExpression(unwrapDefaultParens(raw))
 }

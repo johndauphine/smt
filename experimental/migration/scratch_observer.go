@@ -43,6 +43,57 @@ func schemaRejectionCode(engine string, err error) string {
 	return ""
 }
 
+// programRejectionCode classifies a server error from one deterministic
+// program statement. The renderer's real output can meet any statement-level
+// refusal (a duplicate name, an operator the target lacks, a foreign key the
+// engine will not build), not only the grammar path's short list. Each of
+// these engines applies a single DDL statement atomically in autocommit
+// mode, so a statement-level error leaves no partial object; the caller
+// still confirms the lease's tables are unchanged before it reports a
+// rejection. Errors that can mean the session itself was lost, cancelled
+// or shut down return "", and the caller treats the outcome as uncertain.
+// So do lock timeouts, deadlocks and serialization failures: the labs use
+// short lock waits, and contention is the lab's condition, not a verdict on
+// the candidate, so it must not be reported as the renderer's failure.
+func programRejectionCode(engine string, err error) string {
+	switch engine {
+	case "postgres":
+		var native *pgconn.PgError
+		// Classes 08 connection, 25 transaction state (including the
+		// session-ending transaction timeout), 40 rollback (deadlock,
+		// serialization), 53 resources, 55 object state (lock not
+		// available), 57 operator intervention (cancel, shutdown),
+		// 58 system, XX internal and F0 configuration.
+		if errors.As(err, &native) && len(native.Code) == 5 &&
+			!slices.Contains([]string{"08", "25", "40", "53", "55", "57", "58", "XX", "F0"}, native.Code[:2]) {
+			return native.Code
+		}
+	case "mysql":
+		var native *gomysql.MySQLError
+		// 1053 server shutdown, 1205 lock wait timeout, 1213 deadlock,
+		// 1317 query interrupted, 3024 execution time exceeded; client-side
+		// connection failures are not MySQLError.
+		if errors.As(err, &native) && !slices.Contains([]uint16{1053, 1205, 1213, 1317, 3024}, native.Number) {
+			return strconv.Itoa(int(native.Number))
+		}
+	case "mssql":
+		var value gomssql.Error
+		var pointer *gomssql.Error
+		if errors.As(err, &pointer) && pointer != nil {
+			value = *pointer
+		} else if !errors.As(err, &value) {
+			return ""
+		}
+		// Severity 17 and above reports resource or fatal errors that can
+		// end the connection; 16 and below are statement-level, except
+		// 1205 deadlock victim and 1222 lock request timeout.
+		if value.Number != 0 && value.Class <= 16 && value.Number != 1205 && value.Number != 1222 {
+			return strconv.Itoa(int(value.Number))
+		}
+	}
+	return ""
+}
+
 func mssqlError(err error) (int32, string, bool) {
 	var value gomssql.Error
 	if errors.As(err, &value) {

@@ -42,6 +42,7 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		Override: migration.GenerationMode(c.String("generation")), Draft: c.Bool("draft-only"),
 		Apply: c.Bool("apply"), ApplySuggested: c.Bool("apply-suggested"),
 		InteractiveUI: c.Bool("deterministic-ui") || os.Getenv("SMT_CREATE_FROM_TUI") == "1", AllowCloud: c.Bool("allow-cloud"),
+		Verify: c.Bool("verify"),
 	}
 	if selection.Draft && (selection.Apply || selection.ApplySuggested) {
 		return configError("--draft-only cannot be combined with --apply or --apply-suggested")
@@ -77,8 +78,8 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 	mode, err := migration.ResolveSelection(selection)
 	// Record how the mode was chosen. Mode names and booleans only: the
 	// configuration itself may hold credentials and is never logged.
-	logging.Debug("create generation mode: config=%q override=%q configured=%t tui=%t resolved=%q err=%v",
-		selection.ConfigMode, selection.Override, selection.Configured, selection.InteractiveUI, mode, err)
+	logging.Debug("create generation mode: config=%q override=%q configured=%t tui=%t verify=%t resolved=%q err=%v",
+		selection.ConfigMode, selection.Override, selection.Configured, selection.InteractiveUI, selection.Verify, mode, err)
 	if err != nil {
 		return configError(err.Error())
 	}
@@ -86,7 +87,10 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 	if fromFile && (mode == migration.Deterministic || selection.Draft || c.IsSet("source-schema") || c.String("source-ddl") == "") {
 		return configError("--source-ddl requires AI rehearsal, a file and no --source-schema")
 	}
-	if mode == migration.Deterministic {
+	// --verify keeps the deterministic mode but takes the AI rehearsal path
+	// below: SMT's renderer writes the candidate and the configured test
+	// author writes the suite. Nothing is written to or applied on the target.
+	if mode == migration.Deterministic && !selection.Verify {
 		cfg, err := config.LoadBytes(raw)
 		if err != nil {
 			return err
@@ -210,7 +214,16 @@ func sameDatabase(conn config.ScratchConnection, engine, host, database string) 
 func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, cfg *config.Config, s migration.Selection, sourceDDL string) error {
 	translator, tester := cfg.AIMigration.Roles()
 	p := migration.Preflight{Disclosure: migration.Disclosure{LocalOnly: !s.AllowCloud}}
+	if s.Verify {
+		// SMT's renderer writes the candidate: the translator role is never
+		// described, contacted or given credentials, and its route stays
+		// empty so Verify can refuse any translator.
+		translator = config.MigrationRole{}
+	}
 	for i, role := range []config.MigrationRole{translator, tester} {
+		if s.Verify && i == 0 {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -253,12 +266,16 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		}
 		p.SourceScratch, p.TargetScratch = source, target
 	}
-	if err := p.Check(cfg.Source.Type, cfg.Target.Type, s.Draft); err != nil {
+	if err := checkCreatePreflight(p, cfg, s); err != nil {
 		return configError(err.Error())
 	}
 	// Only safe route properties reach logs, even if an injected descriptor
 	// supplies an unexpected model name.
-	fmt.Fprintln(c.App.Writer, "Generation mode ai selected by migration configuration")
+	if s.Verify {
+		fmt.Fprintln(c.App.Writer, "Generation mode deterministic selected. Verifying the renderer's output in scratch. Nothing is applied.")
+	} else {
+		fmt.Fprintln(c.App.Writer, "Generation mode ai selected by migration configuration")
+	}
 	fmt.Fprintf(c.App.Writer, "Schema scope %q to %q. Include tables %q. Exclude tables %q.\n",
 		cfg.Source.Type, cfg.Target.Type, cfg.Migration.IncludeTables, cfg.Migration.ExcludeTables)
 	if sourceDDL != "" {
@@ -272,6 +289,9 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 		label := "translator"
 		if i == 1 {
 			label = "test_author"
+		} else if s.Verify {
+			fmt.Fprintln(c.App.Writer, "translator unused: SMT's deterministic renderer writes the candidate")
+			continue
 		}
 		fmt.Fprintf(c.App.Writer, "%s uses %s at %s\n", label, safeModelLabel(route.Model), endpoint)
 	}
@@ -291,14 +311,25 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	for _, operation := range cfg.AIMigration.RequiredOperations {
 		required = append(required, migration.Operation(operation))
 	}
-	result, err := migration.Plan(ctx, migration.Request{
+	request := migration.Request{
 		SourceDDL: sourceDDL,
 		RunID:     uuid.NewString(), SourceEngine: cfg.Source.Type, TargetEngine: cfg.Target.Type,
 		TargetProfile: migration.EngineProfile{Engine: cfg.Target.Type, Version: version},
 		Scope:         migration.Scope{Required: required}, MaxAttempts: cfg.AIMigration.MaxAttempts,
 		MaxTestRepairs:  cfg.AIMigration.MaxTestRepairs,
 		MaxOutputTokens: cfg.AIMigration.MaxOutputTokens, Draft: s.Draft, DDLPolicy: migration.DDLPolicy(cfg.AIMigration.DDLPolicy), Preflight: &p,
-	}, deps)
+	}
+	var result migration.Result
+	if s.Verify {
+		// One candidate, no correction loop: the renderer's bytes either
+		// verify or they do not. Verify renders them in-package from the
+		// checked catalog; the CLI supplies no script and no names.
+		request.MaxAttempts = 1
+		result, err = migration.Verify(ctx, migration.VerifyRequest{Request: request, CandidateAuthor: migration.DeterministicAuthor},
+			migration.VerifyDependencies{TestAuthor: deps.TestAuthor, Source: deps.Source, Scratch: deps.Scratch, Artifacts: deps.Artifacts})
+	} else {
+		result, err = migration.Plan(ctx, request, deps)
+	}
 	writeAIReport(c.App.Writer, result.Bundle.Report)
 	migration.WriteEvidenceFindings(c.App.Writer, result.Bundle)
 	if result.Digest != "" {
@@ -316,8 +347,24 @@ func runAICreate(ctx context.Context, c *cli.Context, backend *aiCreateBackend, 
 	case migration.VerifiedForSuite:
 		return backend.output.write(result.Bundle)
 	default:
+		if s.Verify {
+			return exitcodes.NewExitError(fmt.Errorf("the deterministic renderer's output did not verify its declared scope"), exitcodes.ValidationError)
+		}
 		return exitcodes.NewExitError(fmt.Errorf("AI migration did not verify its declared scope"), exitcodes.ValidationError)
 	}
+}
+
+// checkCreatePreflight checks disclosure consent and the attested lab pair.
+// A deterministic verification has no translator route, so only the test
+// author's route is checked; Verify itself refuses any translator route.
+func checkCreatePreflight(p migration.Preflight, cfg *config.Config, s migration.Selection) error {
+	if !s.Verify {
+		return p.Check(cfg.Source.Type, cfg.Target.Type, s.Draft)
+	}
+	if err := p.Disclosure.Check(p.TestAuthor); err != nil {
+		return err
+	}
+	return migration.CheckLabPair(p.SourceScratch, p.TargetScratch, cfg.Source.Type, cfg.Target.Type)
 }
 
 var modelLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)

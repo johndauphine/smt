@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Proposal · 19 December 2026 · decisions 1–5 approved**
+**Proposal · 19 December 2026 · decisions 1–6 approved**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -69,6 +69,7 @@ details and are not mine to make.
 | 3 | What happens to whole-script mode. | Keep it as an explicit research mode (`generation: ai`). Do not change what `auto` selects until hybrid has passed [phase 5](#phase-5-qualify). | **Approved** 19 December 2026 |
 | 4 | Whether `--apply-suggested` keeps writing unverified AI expressions into a production plan. | Keep it unchanged for now. Decide its fate after phase 5, when a verified alternative exists. | **Approved** 19 December 2026 |
 | 5 | Whether a verified hybrid script may ever be applied to a real target. | Out of scope. The design record already makes apply a separate milestone. | **Approved** 19 December 2026 |
+| 6 | How phase 1 handles renderer output that fails the whole-script grammar and drops collation and identity options. | Option B: run the renderer's real bytes as a zero-gap hybrid candidate and report differences; fix the renderer gaps separately. | **Approved** 19 December 2026 |
 
 ### Decision log
 
@@ -109,6 +110,26 @@ Two constraints follow for the fragment grammar. It must be an allowlist
 per target engine, including its functions, because some engines allow
 side effects in defaults. It must also handle MySQL's backslash escapes,
 which `ValidateTargetExpression` does not.
+
+**Decision 6 · approved · 19 December 2026.** Phase 1 found that the
+renderer's real output fails the whole-script grammar, and that the
+renderer drops column collation and identity options. The owner chose
+option B. `Verify` runs the renderer's real bytes and reports their
+differences, so phase 1's done-when now says "report every difference".
+The two renderer gaps are filed as issues 270 and 271 and fixed
+separately. The owner also confirmed the policy reading: a script made
+entirely of SMT's own deterministic renderer output is a hybrid candidate
+with zero gaps, so the approved scratch policy covers it without the
+whole-script grammar. The rejected options were fixing the renderer first
+(A) and a special grammar-friendly rendering profile (C), which would not
+test the bytes `smt create` executes.
+
+**Threat model · owner note · 19 December 2026.** SMT is meant for
+trusted sources inside a corporate network, so a hostile source database
+is not an expected threat. The safeguards on deterministic programs stay
+because they mainly protect other inputs: replay bundles read from files,
+catalog readers supplied by library callers, and the renderer's own bugs.
+Judge future hardening against this model.
 
 **Decisions 3, 4 and 5 · approved · 19 December 2026.** The owner accepted
 the recommendations for all three.
@@ -253,15 +274,179 @@ useful on its own: it tests the deterministic renderer against the source.
 
 - Add a `Verify` entry point beside `Plan` and `Replay`. It takes a
   candidate from a trusted author and runs test authoring, reference
-  capture, build, comparison and replay. No translator role.
+  capture, build, comparison and replay. No translator role. *Implemented
+  in `experimental/migration/verify.go`. The candidate still passes the
+  whole-script validation, so deterministic output must fit that grammar.
+  Only hybrid composition ([phase 3](#phase-3-fragments-and-composition))
+  changes this.*
 - Use the deterministic renderer's same-dialect output for the source
   copy.
 - Add a CLI form that verifies deterministic output for the configured
   pair.
 
-**Done when** all nine directions verify the survey schema using
-deterministic output with zero translator calls, and a seeded renderer
-defect (wrong identity seed) is caught.
+**Done when** all nine directions run the survey schema through `Verify`
+on deterministic output with zero translator calls, report every
+difference accurately, and catch a seeded renderer defect (wrong identity
+seed). *Amended 19 December 2026 (decision 6): the renderer drops column
+collation ([issue 271](https://github.com/johndauphine/smt/issues/271)) and
+identity options ([issue 270](https://github.com/johndauphine/smt/issues/270)),
+so "verify" became "report every difference". Fixing those is separate
+work.*
+
+#### Design: deterministic candidates in scratch
+
+The whole-script grammar refuses the renderer's real output (qualified
+names, the renderer's constraint names, MySQL table options,
+`AUTO_INCREMENT` and `ALTER TABLE`). Decision 6 lets SMT run its own
+renderer's bytes in scratch without that grammar. A zero-gap hybrid
+candidate is exactly that. An independent design review on 19 December
+2026 rejected the first draft, which trusted a plan handed in by the CLI.
+This version takes in the findings of that review and of a second one
+the same day, which found the check-predicate injection described below.
+
+- **Provenance comes from the code path, not from Go types.** A generic
+  helper can forge any argument type, so no constructor may accept a plan
+  or SQL from outside. The program is rendered inside
+  `experimental/migration` by unexported code, from the same
+  `req.SourceCatalog` that passed `assessFacts`. Callers, including the
+  CLI, only choose the deterministic author. They never pass a plan, SQL
+  or names.
+- **One renderer, no side effects, no AI.** The program calls the same
+  `ddl.Renderer` methods that `smt create` calls (`CreateTableWithFidelity`,
+  `CreateIndexDDL`, `CreateForeignKeyDDL` and
+  `CreateCheckConstraintDDL`), in the same order: tables, then indexes,
+  foreign keys and checks. `renderDDLPlan` only wraps those methods with
+  source loading, state writes, artifacts, review, diagnosis and
+  `--apply-suggested`, so it needs no refactor, and none of those hooks
+  can reach a program. Render options are constants: the names are
+  unqualified, unknown types are refused, the fidelity profile is `legacy`,
+  the source dialect is the catalog's engine, and strict expression mode
+  is on (`WithStrictExpressions`, below). Strict mode changes no accepted
+  output: wherever it accepts an input, its bytes equal the default
+  renderer's, and a test pins that for all nine pairs. The program records
+  the object names it emitted. The primary key name comes from
+  `Renderer.PrimaryKeyName`, the same function the table statement uses,
+  so names are never recomputed separately.
+- **Hostile source text.** The catalog is not trusted input. `Verify`'s
+  reader is caller-implemented, and a replay catalog comes from the
+  caller's bundle. The second review showed that a check predicate such as
+  `a > 0); DROP TABLE victim; --` passes `assessFacts` and renders, through
+  the string-rewrite fallback, into two statements in every direction.
+  Program mode closes this in three layers.
+  - *Before rendering*, every check must parse into a closed `expr` tree
+    (`expr.Closed`: no `Raw` node and no unknown function), and defaults
+    are limited to numeric literals and `NULL`. Computed columns, filtered
+    indexes and expression indexes are refused.
+  - *While rendering*, strict expression mode refuses every DEFAULT and
+    CHECK that the IR cannot render for the target, instead of falling
+    back to the string rewrites. A closed tree is necessary but not
+    sufficient: the IR still declines some closed shapes on some targets
+    (a `LIKE` whose pattern is not a literal, a regex match on SQL Server,
+    `AT TIME ZONE` off PostgreSQL, one-argument `CONCAT`). Strict mode also
+    refuses computed columns, filtered and expression indexes, and the
+    verbatim override splice points, on every target.
+  - *After rendering*, each statement must start with the exact
+    unqualified prefix its kind produces for its own table and object. The
+    parenthesis that prefix opens must close at a fixed tail: nothing for
+    tables, indexes and checks, the MySQL table options, or a foreign
+    key's `REFERENCES` clause and closed action list. A table with a
+    primary key must name the bound key. No `;`, comment, backslash or `$`
+    may appear outside literals and quoted identifiers. Backslashes are
+    refused everywhere, because their meaning inside literals differs
+    between engines and settings, and `$` is refused so PostgreSQL dollar
+    quoting cannot open a literal the check does not see.
+
+  The render path is fuzzed with hostile check, default and name text.
+  The fuzz oracle is independent of the lexical check: every accepted
+  check predicate must parse back, in the target's dialect, into a closed
+  tree. Identifiers are quoted with escaping by the renderer.
+- **Closed type shapes.** The catalog-to-table conversion maps each column
+  from a closed set of type shapes per engine (name, length, precision,
+  scale, fractional seconds). It never copies `NativeType` text into the
+  renderer input.
+- **Confinement.** Statements are rendered unqualified, so the bytes do
+  not embed a namespace. The leased session already pins `search_path`,
+  `DATABASE()` and the SQL Server default schema to the attested
+  namespace. Attestation compares the session's default schema
+  (`SCHEMA_NAME()`, `current_schema()`, `DATABASE()`) with the namespace,
+  and a hermetic test pins the refusal on all three engines, because
+  unqualified rendering depends on it. Every foreign key's referenced table must be a catalog table.
+  Statement kinds are limited to table, index, primary or unique key,
+  foreign key and check. Statement count and size keep the parser's
+  limits (1024 statements, `maxScriptBytes`).
+- **Execution.** `ScratchRequest` gains an unexported program field that
+  only this package sets. When it is present, the native factory skips
+  the grammar and runs the program's statements through the same leased
+  builder session, lock check and timeouts. A rejection cites the
+  statement index and kind. The renderer's real output can meet any
+  statement-level refusal, so for programs every server error is a
+  rejection except those that can mean the session was lost, cancelled or
+  shut down, and lock timeouts, deadlocks and serialization failures. The
+  labs use short lock waits, and contention is the lab's condition, not a
+  verdict on the candidate. A rejection is reported only after the lease's
+  tables are confirmed unchanged (MySQL: the full identity projection) and
+  the lease lock is confirmed held. Anything else is uncertain and
+  quarantines the slot. Programs skip `Validate`, so the workflow sends
+  them only to this package's native factory, which re-renders and checks
+  them itself. A caller-implemented `ScratchFactory` never receives one. The program is built from
+  each statement's SQL, never from `Plan.SQL()`, whose comments carry
+  raw names.
+- **Cleanup order.** The drop order comes from `dependencyOrder` over the
+  catalog's foreign keys, not from creation order. Cycles are refused, as
+  the grammar refuses them today.
+- **MySQL identity.** With foreign key checks on, `ADD FOREIGN KEY` uses
+  the copy algorithm and rebuilds the table. Before each statement the
+  full identity projection must equal the lease's recorded identities.
+  After it, the only accepted change is that the touched table's old
+  identity disappears and one never-seen identity replaces it. Anything
+  else marks the lease uncertain and quarantines the slot. Names outside
+  the MySQL identity pattern (lowercase, at most 48 characters) are
+  refused up front.
+- **Names.** The CLI does not derive names. Verify passes the renderer's
+  emitted names as `TargetOverrides` internally, refusing any name the
+  target would truncate or fold, and mapping the MySQL primary key to
+  `PRIMARY`. SMT's own normalization is accepted: on PostgreSQL it
+  lowercases, slugs and hash-truncates long names, exactly as
+  `smt create` does, so the program tests what create would run. A name
+  the server itself would truncate or fold is refused. Before rendering,
+  the program also applies each engine's namespace rules. Unique
+  constraints render as unique indexes, so they share the index
+  namespace. PostgreSQL keeps tables, indexes and primary key indexes in
+  one relation namespace per schema. SQL Server keeps tables and
+  constraints in `sys.objects`. MySQL reserves the index name `PRIMARY`
+  and keeps foreign key and check names schema-wide. SQL Server and MySQL
+  names are compared case-insensitively. A MySQL foreign key name is also
+  kept free among its table's indexes, because MySQL creates an index under
+  that name when no existing index supports the key. On PostgreSQL a table
+  name may not start with `pg_`: PostgreSQL searches `pg_catalog` before
+  the leased schema unless `search_path` lists it, so an unqualified
+  reference to such a name could resolve to a catalog relation.
+- **Replay re-renders.** A replay bundle is caller-supplied, so replay
+  cannot trust its script. For a deterministic candidate, replay re-renders
+  from the bundle's frozen catalog and names. It runs only if the result is
+  byte-for-byte equal to the saved script, so the run stays model-free and
+  executes the same bytes. The bundle records the `RendererVersion` and
+  render options in a `Renderer` record, and `BundleVersion` is 4, so
+  older binaries refuse these bundles. Earlier bundle versions still
+  replay, but never as deterministic candidates: a `Renderer` record is
+  present exactly when the author is deterministic, and only on version
+  4. A renderer version mismatch refuses replay. Render
+  options are constants, never read from the bundle: unknown types are
+  refused, the fidelity profile and source dialect are fixed, and a
+  bundle that records anything else is refused.
+- **Source copy.** The source copy keeps `renderSourceCopy`, because it
+  preserves the collation and identity facts the renderer drops. Using the
+  renderer's same-dialect output for it waits on issues 270 and 271.
+- **Authorship is a label.** `CandidateAuthor` records who wrote the
+  script. The value `deterministic` (`DeterministicAuthor`) is reserved.
+  It selects the in-package render path, and `Verify` refuses it with a
+  caller-supplied script or caller-supplied names. Nothing treats the
+  label as a trust signal. Trust comes only from the in-package render
+  path and the byte comparison on replay.
+- **CLI.** `smt create --generation deterministic --verify` runs `Verify`
+  with the deterministic author for the configured pair. It needs the
+  test-author role, the scratch configuration, lab trust and, for a remote
+  author, `--allow-cloud`. It has no apply path.
 
 ### Phase 2: Gaps in the renderer
 
