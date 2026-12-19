@@ -438,7 +438,9 @@ from 0 to 6, form the `offset_timestamp` value kind. A test value is ISO
 `{"bind":"offset_timestamp","value":"2024-02-29T23:30:00.5+05:30"}`. It
 is compared as an instant: snapshots read it as UTC wall-clock time, so
 the session time zone does not matter. SQL Server's stored offset is not
-compared.
+compared; only the instant is. PostgreSQL `timestamptz` holds years
+outside 0001 to 9999, which a SQL Server target cannot store, as with
+dates and local timestamps; test values stay inside that range.
 
 MySQL has no offset type: its `TIMESTAMP` depends on the session time
 zone. A pair whose target is MySQL is therefore refused for a schema

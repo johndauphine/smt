@@ -12,7 +12,7 @@ authoritative.
 - **Branch:** `claude/stoic-cray-q6kf9o`. All phase 5 work goes on this
   branch and ships as **one pull request for the whole phase**. No phase 5
   PR is open yet.
-- **Latest state:** see [Checkpoint](#checkpoint-booleans-approved) for
+- **Latest state:** see [Checkpoint](#checkpoint-increment-c-approved) for
   the current head and what was verified there. The branch is pushed.
 - **Phases 0 to 4** are merged to `main` (PRs #268, #269, #272, #274,
   #275, #276, #277).
@@ -22,7 +22,7 @@ authoritative.
 | M1 | `smt create --generation hybrid` in the experimental CLI | Done, reviewed |
 | M2 | Anthropic Messages transport for the migration HTTP model | Done, reviewed |
 | M3 | Loopback lab kit, public schema fixtures, sweep runner, admission baseline | Done, reviewed |
-| M4 | Widen the hybrid compiler and admission scope, then re-measure | **In progress**: A, B and booleans done; C next |
+| M4 | Widen the hybrid compiler and admission scope, then re-measure | **In progress**: A, B, booleans and C done and approved; the owner decides next steps |
 | M5 | Live model runs and the per-direction feature matrix | After M4 |
 
 Phase 5 is done when the
@@ -222,13 +222,12 @@ python3 labs/loopback/smtlab.py down
   what `auto` selects and the fate of `--apply-suggested` on phase 5's
   evidence.
 
-## Checkpoint: booleans approved
+## Checkpoint: increment C approved
 
 - Increments A (neutral text), B (typed defaults) and booleans are
   committed and approved by the independent reviewer. Booleans is
   5a9bc79.
-- Increment C (offset timestamps) is committed after them. Check the
-  branch log for whether its review has been recorded.
+- Increment C (offset timestamps) is 95328f6, also approved.
 - Sweep `increment-c`: 0/18 admitted. The gap counts and the largest
   remaining reasons are in the feature matrix. Pagila cannot be admitted
   within M4, because of inheritance, partitions and triggers.
