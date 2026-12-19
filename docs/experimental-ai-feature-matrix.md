@@ -293,8 +293,9 @@ Character sets rank ASCII, then single-byte (`latin1`, code page 1252),
 then MySQL `utf8mb3`, then full Unicode (PostgreSQL UTF8, MySQL `utf8mb4`
 and SQL Server `NVARCHAR`), and the candidate's rank must be at least the
 source's. A bounded length counted in bytes (SQL Server UTF-8 `VARCHAR(n)`
-and MySQL `TINYTEXT`) is accepted only for a single-byte source or one
-that also counts bytes. An unbounded column keeps a capacity tier no
+and MySQL `TINYTEXT`) is accepted only for an ASCII source or one that
+also counts bytes: a `latin1` or code page 1252 character can take two
+bytes in UTF-8. An unbounded column keeps a capacity tier no
 smaller than the source's: MySQL `TEXT` and `MEDIUMTEXT` hold less than
 `LONGTEXT`, SQL Server `MAX` and PostgreSQL `text`.
 

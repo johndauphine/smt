@@ -791,8 +791,9 @@ func neutralDeclFits(engine string, col ColumnFact, shape typedShape, decl neutr
 		return false
 	}
 	// A length in bytes holds as many characters as the source only when
-	// the source is single-byte or counts its own length in bytes.
-	if decl.bytes && rep > repSingleByte && !bytes {
+	// the source is ASCII or counts its own length in bytes. A single-byte
+	// latin1 or code page 1252 character can take two bytes in UTF-8.
+	if decl.bytes && rep > repASCII && !bytes {
 		return false
 	}
 	if shape.length >= 0 {

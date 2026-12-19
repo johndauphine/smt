@@ -406,6 +406,39 @@ func TestNeutralCandidateFidelity(t *testing.T) {
 		})
 	}
 
+	// A single-byte source accepts a wider declaration but not a length in
+	// UTF-8 bytes, which holds fewer accented characters; an ASCII source
+	// accepts both.
+	for _, cell := range QualificationMatrix() {
+		if cell.Source == "postgres" || cell.Target == "postgres" {
+			continue
+		}
+		for _, charset := range []string{"latin1", "ascii"} {
+			src := neutralCommerce(cell.Source, "source")
+			col := &src.Tables[0].ColumnFacts[2]
+			switch cell.Source {
+			case "mssql":
+				if charset == "ascii" {
+					continue // SQL Server has no ASCII-only column type
+				}
+				col.NativeType, col.Length, col.Collation = "varchar", pointer(40), "Latin1_General_CI_AS"
+			case "mysql":
+				col.Collation = map[string]string{"latin1": "latin1_swedish_ci", "ascii": "ascii_general_ci"}[charset]
+			}
+			src.Description = describeCatalog(src)
+			dst := neutralCommerce(cell.Target, "target")
+			forms := map[string]map[string]bool{
+				"mssql": {"VARCHAR(40) COLLATE Latin1_General_100_CI_AS_SC_UTF8": charset == "ascii", "NVARCHAR(40)": true},
+				"mysql": {"TINYTEXT CHARACTER SET utf8mb4": charset == "ascii", "VARCHAR(40) CHARACTER SET utf8mb4": true},
+			}[cell.Target]
+			for form, want := range forms {
+				if err := parse(src, dst, cell, bounded[cell.Target], form); (err == nil) != want {
+					t.Errorf("%s %s source, candidate %s: accepted %v, want %v (%v)", cell.Source, charset, form, err == nil, want, err)
+				}
+			}
+		}
+	}
+
 	// A target read back under a collation outside the allowlist, or a
 	// nondeterministic PostgreSQL one, fails the comparison.
 	for engine, collation := range map[string]string{
