@@ -395,6 +395,13 @@ comparison. A literal default is admitted as `boolean:true` or
 and MySQL. A candidate declares a boolean column as `BOOLEAN`, `BIT` or
 `TINYINT(1)` (MySQL `BOOLEAN` is the same type).
 
+This verification assumes a MySQL `tinyint(1)` holds only 0 and 1, as
+`smt create`'s boolean mapping does. Scratch runs use test values only,
+so source rows holding 2 to 127 are never seen, and a PostgreSQL
+`boolean` or SQL Server `bit` target could not store them. A reference
+between `tinyint(1)` and a wider integer is now refused, though MySQL
+allows it.
+
 ## Additional PostgreSQL coverage
 
 PostgreSQL self-pairs also have hermetic tests for the following domains.

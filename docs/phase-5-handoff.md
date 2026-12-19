@@ -12,8 +12,8 @@ authoritative.
 - **Branch:** `claude/stoic-cray-q6kf9o`. All phase 5 work goes on this
   branch and ships as **one pull request for the whole phase**. No phase 5
   PR is open yet.
-- **Last commit:** `8b1d32e`. The branch is pushed. `gofmt`, `go vet`,
-  `go test -short ./...` and `golangci-lint run` were clean at that commit.
+- **Latest state:** see [Checkpoint](#checkpoint-booleans-approved) for
+  the current head and what was verified there. The branch is pushed.
 - **Phases 0 to 4** are merged to `main` (PRs #268, #269, #272, #274,
   #275, #276, #277).
 
@@ -22,7 +22,7 @@ authoritative.
 | M1 | `smt create --generation hybrid` in the experimental CLI | Done, reviewed |
 | M2 | Anthropic Messages transport for the migration HTTP model | Done, reviewed |
 | M3 | Loopback lab kit, public schema fixtures, sweep runner, admission baseline | Done, reviewed |
-| M4 | Widen the hybrid compiler and admission scope, then re-measure | **Next, not started** |
+| M4 | Widen the hybrid compiler and admission scope, then re-measure | **In progress**: A, B and booleans done; C next |
 | M5 | Live model runs and the per-direction feature matrix | After M4 |
 
 Phase 5 is done when the
@@ -82,7 +82,9 @@ there.
 Where the scope lives:
 
 - `experimental/migration/typed_value.go`, `columnTypedShape`: the
-  compiler's typed value scope. Today it covers:
+  compiler's typed value scope. Before M4 it covered the list below.
+  M4 has since added collation-neutral text, booleans and typed
+  defaults (see the plan's "As implemented" notes):
   - numerics;
   - PostgreSQL text and varchar only with an explicit `pg_catalog."C"`
     collation;
@@ -95,7 +97,10 @@ Where the scope lives:
 - `experimental/migration/hybrid_program.go`, `hybridAdmission`: admits a
   non-numeric default only on plain numeric columns.
 
-Candidate additions, in rough order of payoff:
+Candidate additions as first drafted, **superseded** by the plan's M4
+increments. Fixed-width `char` was excluded because of padding, and
+typed defaults were built as SMT-rendered literal and clock classes, not
+as hybrid gap sites:
 
 1. Bounded `varchar`/`nvarchar`/`char` with the database default
    collation. This needs a collation-aware comparison and test-value
@@ -217,16 +222,16 @@ python3 labs/loopback/smtlab.py down
   what `auto` selects and the fate of `--apply-suggested` on phase 5's
   evidence.
 
-## Checkpoint: booleans committed, review pending
+## Checkpoint: booleans approved
 
-- Increment B (typed defaults) is approved, including fix 4cdc39e.
-- Booleans is committed as 5a9bc79. Its independent review was stopped
-  before it finished: start the next session by re-running that review,
-  diffing 4cdc39e..5a9bc79.
-- Sweep `increment-booleans`: 0/18 admitted; the gap counts are in the
+- Increments A (neutral text), B (typed defaults) and booleans are
+  committed and approved by the independent reviewer. Booleans is
+  5a9bc79; later commits on the branch are documentation or increment C.
+- Sweep `increment-booleans`: 0/18 admitted. The gap counts are in the
   feature matrix.
-- Next: increment C (offset timestamps), then optionally D (UUIDs), then M5
-  live runs. Each live batch needs the owner's go-ahead.
+- Next: increment C (offset timestamps), then the open decision below,
+  then optionally D (UUIDs), then M5 live runs. Each live batch needs the
+  owner's go-ahead.
 
 ## Resuming M4
 
