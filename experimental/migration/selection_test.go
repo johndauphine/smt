@@ -24,6 +24,8 @@ func TestResolveSelectionRefusesHybrid(t *testing.T) {
 		// the operator could fix without hybrid becoming available.
 		{"with conflicting apply", Selection{Override: Hybrid, Configured: true, Apply: true}},
 		{"with draft", Selection{Override: Hybrid, Configured: true, Draft: true}},
+		{"override beats ai config", Selection{ConfigMode: AI, Override: Hybrid, Configured: true}},
+		{"with allow-cloud", Selection{Override: Hybrid, Configured: true, AllowCloud: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mode, err := ResolveSelection(tt.sel)
@@ -45,6 +47,32 @@ func TestResolveSelectionHybridInTUI(t *testing.T) {
 	mode, err := ResolveSelection(Selection{ConfigMode: Hybrid, Configured: true, InteractiveUI: true})
 	if err != nil || mode != Deterministic {
 		t.Fatalf("TUI hybrid config: want deterministic, got %q, %v", mode, err)
+	}
+	_, err = ResolveSelection(Selection{ConfigMode: Hybrid, Override: AI, Configured: true, InteractiveUI: true})
+	if err == nil || !strings.Contains(err.Error(), "unavailable in the TUI") {
+		t.Fatalf("TUI hybrid config with AI override: want TUI refusal, got %v", err)
+	}
+}
+
+// TestResolveSelectionHybridConfigOverridden keeps the existing rule that an
+// explicit CLI override wins over the configured mode, for a hybrid pin just
+// as for an AI or deterministic one. Mode names stay case-sensitive.
+func TestResolveSelectionHybridConfigOverridden(t *testing.T) {
+	for _, tt := range []struct {
+		override GenerationMode
+		want     GenerationMode
+	}{
+		{Deterministic, Deterministic},
+		{AI, AI},
+	} {
+		mode, err := ResolveSelection(Selection{ConfigMode: Hybrid, Override: tt.override, Configured: true})
+		if err != nil || mode != tt.want {
+			t.Fatalf("hybrid config, %q override: want %q, got %q, %v", tt.override, tt.want, mode, err)
+		}
+	}
+	_, err := ResolveSelection(Selection{Override: "HYBRID", Configured: true})
+	if err == nil || errors.Is(err, ErrHybridUnavailable) || !strings.Contains(err.Error(), "must be auto, ai, or deterministic") {
+		t.Fatalf("upper-case HYBRID: want unknown-mode error, got %v", err)
 	}
 }
 

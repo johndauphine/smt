@@ -85,6 +85,10 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 		{"draft deterministic", createRoutingYAML, []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
 		{"hybrid flag", createRoutingYAML, []string{"--generation", "hybrid"}, "hybrid generation is planned but not available yet"},
 		{"hybrid config", createRoutingYAML + "schema_generation: {mode: hybrid}\n", nil, "hybrid generation is planned but not available yet"},
+		// An explicit override still wins over a hybrid pin. These rows reach
+		// the next routing check, which proves selection did not stop at hybrid.
+		{"hybrid config deterministic override", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--draft-only", "--generation", "deterministic"}, "require AI"},
+		{"hybrid config ai override", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--generation", "ai"}, "requires --lab-trust"},
 		{"UI draft", createRoutingYAML, []string{"--draft-only", "--deterministic-ui"}, "unavailable in the TUI"},
 		{"configured production boundary", createRoutingYAML, nil, "requires --lab-trust"},
 		{"protected endpoint", strings.Replace(createRoutingYAML, "host: scratch-source.invalid, database: lab", "host: SOURCE.invalid., database: development", 1), nil, "overlaps"},

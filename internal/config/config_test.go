@@ -810,10 +810,11 @@ schema_generation:
 	}
 }
 
-// TestSchemaGenerationHybridRefused pins the phase 0 behaviour of the hybrid
-// plan: the mode is recognised, so every command that loads the config refuses
-// it with a hybrid-specific message rather than the generic unknown-mode error.
-func TestSchemaGenerationHybridRefused(t *testing.T) {
+// TestSchemaGenerationHybridAccepted pins the phase 0 behaviour of the hybrid
+// plan: config loading accepts the recognised mode, exactly as it accepts
+// "ai", so commands that never generate DDL keep working. Refusal belongs to
+// migration.ResolveSelection, which `smt create` runs before anything else.
+func TestSchemaGenerationHybridAccepted(t *testing.T) {
 	yaml := `
 source:
   type: mssql
@@ -830,12 +831,12 @@ target:
 schema_generation:
   mode: hybrid
 `
-	_, err := LoadBytes([]byte(yaml))
-	if err == nil {
-		t.Fatal("expected schema_generation.mode: hybrid to be refused")
+	cfg, err := LoadBytes([]byte(yaml))
+	if err != nil {
+		t.Fatalf("schema_generation.mode: hybrid should load: %v", err)
 	}
-	if !strings.Contains(err.Error(), "hybrid generation is planned but not available yet") {
-		t.Fatalf("unexpected error: %v", err)
+	if cfg.SchemaGeneration.Mode != "hybrid" {
+		t.Fatalf("mode = %q, want hybrid", cfg.SchemaGeneration.Mode)
 	}
 }
 
