@@ -49,7 +49,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   target's allowlisted functions and types. Refusals carry a fixed code
   and never the fragment's text. The grammar is fuzzed and, where test
   databases are configured, checked against real engines. This is the
-  first milestone of phase 3 of the plan. Nothing calls it yet.
+  first milestone of phase 3 of the plan. Nothing calls it yet. A
+  default gap may name no column, since PostgreSQL and SQL Server refuse
+  a column reference in a column default.
+- **Hybrid programs** in `experimental/migration`, the second milestone
+  of phase 3. SMT can leave numeric-column defaults and checks that are
+  outside the expression IR to model-authored fragments. Every other
+  byte comes from the deterministic renderer. Every fill must pass the
+  fragment grammar, and composition is proved by rendering again with
+  the fills. Provenance marks each model-authored byte. Native scratch
+  renders a hybrid program again and re-checks its fills before running
+  it, and the reference source copy places the source expressions
+  verbatim. No workflow calls this yet.
 
 ### Changed
 

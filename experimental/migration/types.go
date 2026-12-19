@@ -222,6 +222,12 @@ type ScratchRequest struct {
 	// and Names, and runs it only if both renders and Script agree byte
 	// for byte. Other factories see only Script.
 	program *deterministicProgram
+	// hybrid is set only by this package, for both sides of a hybrid
+	// rehearsal. The catalog must then pass hybridAdmission instead of
+	// holding no findings: the source copy places admitted source
+	// expressions verbatim, a target program must be a composed hybrid
+	// program, and read-back exempts the expressions at gap sites.
+	hybrid bool
 }
 
 type Build struct {

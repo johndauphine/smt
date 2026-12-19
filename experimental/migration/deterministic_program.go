@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 	"github.com/johndauphine/smt/internal/driver"
 	"github.com/johndauphine/smt/internal/expr"
 	"github.com/johndauphine/smt/internal/fidelity"
@@ -78,6 +79,24 @@ type deterministicProgram struct {
 	statements     []programStatement
 	names          []NameBinding
 	order          []string
+
+	// Hybrid programs only (hybrid_program.go). gaps lists the sites left
+	// to fragments; a skeleton holds placeholders there and never runs; a
+	// composed program holds fills, one per gap, and provenance marks
+	// where each landed.
+	hybrid, skeleton bool
+	gaps             []ProgramGap
+	fills            map[string]string
+	provenance       []FillProvenance
+}
+
+// programMode selects how renderProgram treats expressions outside the
+// deterministic scope. The zero value is the deterministic program, which
+// refuses them. In hybrid mode, admitted lists the sites hybridAdmission
+// accepted and sites collects them as gaps.
+type programMode struct {
+	admitted map[hybridSite]bool
+	sites    *gaps.Sites
 }
 
 // script returns the exact bytes the program executes, as one text. Replay
@@ -98,7 +117,7 @@ func (p deterministicProgram) script() string {
 // default), expressions are strict and the source dialect is the catalog's
 // engine.
 func renderDeterministicProgram(c Catalog, target EngineProfile) (deterministicProgram, error) {
-	p, err := renderProgram(c, target)
+	p, err := renderProgram(c, target, programMode{})
 	if err != nil {
 		// Error text quotes catalog names with %q, so it cannot forge lines.
 		logging.Debug("deterministic program refused: %v", err)
@@ -108,7 +127,7 @@ func renderDeterministicProgram(c Catalog, target EngineProfile) (deterministicP
 	return p, nil
 }
 
-func renderProgram(c Catalog, target EngineProfile) (deterministicProgram, error) {
+func renderProgram(c Catalog, target EngineProfile, mode programMode) (deterministicProgram, error) {
 	source := driver.Canonicalize(c.Engine)
 	targetEngine := driver.Canonicalize(target.Engine)
 	if !programEngine(source) || !programEngine(targetEngine) {
@@ -120,14 +139,16 @@ func renderProgram(c Catalog, target EngineProfile) (deterministicProgram, error
 	if c.Version != CatalogVersion || !validCatalog(c, source) {
 		return deterministicProgram{}, fmt.Errorf("catalog shape is invalid or not a current fact catalog")
 	}
-	if len(c.Gaps) != 0 || len(assessFacts(c)) != 0 {
+	// Hybrid callers ran hybridAdmission, which accepts only findings at
+	// admitted gap sites.
+	if mode.sites == nil && (len(c.Gaps) != 0 || len(assessFacts(c)) != 0) {
 		return deterministicProgram{}, fmt.Errorf("catalog has facts outside the deterministic program scope")
 	}
 
 	tables := make([]driver.Table, 0, len(c.Tables))
 	indexKinds := make([][]string, 0, len(c.Tables))
 	for _, table := range c.Tables {
-		t, kinds, err := convertProgramTable(source, table)
+		t, kinds, err := convertProgramTable(source, table, mode.admitted)
 		if err != nil {
 			return deterministicProgram{}, fmt.Errorf("table %q: %w", table.Name, err)
 		}
@@ -147,6 +168,9 @@ func renderProgram(c Catalog, target EngineProfile) (deterministicProgram, error
 		return deterministicProgram{}, err
 	}
 	renderer = renderer.WithSource(source).WithStrictExpressions()
+	if mode.sites != nil {
+		renderer = renderer.WithGaps(mode.sites)
+	}
 
 	names, err := programNames(c, target, renderer, tables)
 	if err != nil {
@@ -272,11 +296,13 @@ var (
 // the IR still cannot render. The second result gives, for each index, the
 // NameBinding kind its name is bound under: "constraint" for a unique
 // constraint (which the renderer emits as a unique index), else "index".
-func convertProgramTable(source string, table Table) (driver.Table, []string, error) {
+// In hybrid mode, admitted defaults and checks pass through unchanged for
+// the renderer to leave as gaps.
+func convertProgramTable(source string, table Table, admitted map[hybridSite]bool) (driver.Table, []string, error) {
 	t := driver.Table{Name: table.Name}
 	var indexKinds []string
 	for _, col := range table.ColumnFacts {
-		column, err := programColumn(source, col)
+		column, err := programColumn(source, col, admitted[hybridSite{gaps.Default, table.Name, col.Name}])
 		if err != nil {
 			return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
 		}
@@ -320,7 +346,7 @@ func convertProgramTable(source string, table Table) (driver.Table, []string, er
 				OnUpdate:   object.OnUpdate,
 			})
 		case CheckObject:
-			if !expr.Closed(expr.ParseCheck(object.Definition, source)) {
+			if !admitted[hybridSite{gaps.Check, table.Name, object.Name}] && !expr.Closed(expr.ParseCheck(object.Definition, source)) {
 				return driver.Table{}, nil, fmt.Errorf("check %q is outside the closed expression grammar", object.Name)
 			}
 			t.CheckConstraints = append(t.CheckConstraints, driver.CheckConstraint{Name: object.Name, Definition: object.Definition})
@@ -331,8 +357,10 @@ func convertProgramTable(source string, table Table) (driver.Table, []string, er
 	return t, indexKinds, nil
 }
 
-// programColumn maps one column fact through the closed shapes.
-func programColumn(source string, col ColumnFact) (driver.Column, error) {
+// programColumn maps one column fact through the closed shapes. gapDefault
+// marks a default hybridAdmission admitted as a gap site; its text passes
+// to the renderer, which leaves it as a gap.
+func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Column, error) {
 	if col.Computed != "" || col.StoredComputed {
 		return driver.Column{}, fmt.Errorf("computed columns are outside the program scope")
 	}
@@ -351,7 +379,9 @@ func programColumn(source string, col ColumnFact) (driver.Column, error) {
 	if err := programNumericColumn(source, col, &column); err != nil {
 		return driver.Column{}, err
 	}
-	if col.HasDefault {
+	if col.HasDefault && gapDefault {
+		column.DefaultExpression, column.HasDefault = col.Default, true
+	} else if col.HasDefault {
 		// assessFacts admits only a strict number or NULL, optionally in
 		// parentheses. Both gates run again here; the text then holds nothing
 		// but parentheses, digits, a sign, a point, spaces or NULL.

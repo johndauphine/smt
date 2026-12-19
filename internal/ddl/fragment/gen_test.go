@@ -15,6 +15,10 @@ import (
 type generator struct {
 	target string
 	r      *rand.Rand
+	// usedColumn records whether the current fragment refers to a column,
+	// so a value that does is generated as a computed column, never as a
+	// default (which may name no column).
+	usedColumn bool
 }
 
 func newGenerator(target string, seed uint64) *generator {
@@ -25,9 +29,14 @@ const genDepth = 3
 
 // fragment returns a random gap kind and a fragment for it.
 func (g *generator) fragment() (gaps.Kind, string) {
+	g.usedColumn = false
 	switch g.r.IntN(5) {
 	case 0:
-		return gaps.Default, g.value(genDepth)
+		v := g.value(genDepth)
+		if g.usedColumn {
+			return gaps.Computed, v
+		}
+		return gaps.Default, v
 	case 1:
 		return gaps.Computed, g.value(genDepth)
 	case 2:
@@ -47,6 +56,7 @@ func (g *generator) pick(options []string) string { return options[g.r.IntN(len(
 // column renders a column reference, quoted or bare where the target
 // allows the bare form.
 func (g *generator) column(name string) string {
+	g.usedColumn = true
 	quoted := name == "Mixed" || name == "user" || g.r.IntN(2) == 0
 	if !quoted {
 		if g.target == "postgres" && g.r.IntN(2) == 0 {

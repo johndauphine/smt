@@ -155,7 +155,7 @@ func TestNativeCorrectionsHaveSafeActionableDetails(t *testing.T) {
 	}
 	changed := cloneCatalog(c)
 	changed.Tables[0].ColumnFacts[1].Nullable = true
-	build, err := compareScratchCatalog(c, changed, names, false)
+	build, err := compareScratchCatalog(c, changed, names, false, nil)
 	if err != nil || build.Fidelity != FidelityDifference || !strings.Contains(build.Detail, "isactive") || !strings.Contains(build.Detail, "nullable expected false, observed true") {
 		t.Fatalf("unhelpful readback %+v %v", build, err)
 	}

@@ -146,7 +146,7 @@ func TestNativeBindingsAndSecondaryIndexes(t *testing.T) {
 			if err != nil || dst.Engine == "mysql" && !allowedMySQLProgram(program) {
 				t.Fatal("native binding failed", err)
 			}
-			build, err := compareScratchCatalog(src, dst, names, src.Engine != dst.Engine)
+			build, err := compareScratchCatalog(src, dst, names, src.Engine != dst.Engine, nil)
 			if err != nil || build.Fidelity != FidelityPass {
 				t.Fatal(err, build.Detail)
 			}
@@ -154,7 +154,7 @@ func TestNativeBindingsAndSecondaryIndexes(t *testing.T) {
 				t.Fatal("unbound index admitted")
 			}
 			dst.Tables[0].Objects[0].Desc = nil
-			if build, err := compareScratchCatalog(src, dst, names, src.Engine != dst.Engine); err != nil || build.Fidelity != FidelityDifference {
+			if build, err := compareScratchCatalog(src, dst, names, src.Engine != dst.Engine, nil); err != nil || build.Fidelity != FidelityDifference {
 				t.Fatal("index sort order was not checked", err)
 			}
 		})

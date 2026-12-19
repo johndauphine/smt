@@ -611,7 +611,7 @@ table and column names, and the target types.
 Composition works like this:
 
 - Every fill must pass the grammar, and only the gap's own columns are
-  in scope.
+  in scope. A default has no columns in scope.
 - SMT renders again with the fills. The result must equal the skeleton
   with each placeholder replaced by its fill (`Sites.Compose`), with the
   same statements, and every statement must still pass the program's
@@ -633,8 +633,8 @@ rules exist.
 For the admitted kinds:
 
 - **Source expression.** It must pass the same grammar in the source
-  dialect, against the source table's columns, or it stays a catalog
-  gap.
+  dialect, against the source table's columns (none for a default), or it
+  stays a catalog gap.
 - **Source copy.** The reference source copy places the source
   expression verbatim. That is safe because it passed the grammar.
 - **Structural gate.** It still compares where a default or check
@@ -742,6 +742,74 @@ The tests have three layers:
   grammar defect. It did lead to two fixes before the milestone closed:
   an even argument count for MySQL's `JSON_OBJECT`, and reserving MySQL's
   `SELECT` modifiers.
+
+#### Design: hybrid programs as built
+
+The second milestone is in `experimental/migration`
+(`hybrid_program.go`). `renderHybridProgram(catalog, target, fills)`
+returns a skeleton when `fills` is nil, and a composed program otherwise.
+Nothing outside the package calls it yet; milestone 3 adds the workflow.
+
+- **Admission.** `hybridAdmission` names the sites a hybrid program may
+  leave open, and refuses the catalog at the first fact outside the
+  scope.
+  - A default is admitted on a plain numeric column (no identity, no
+    computed column, no typed shape) when it is outside the numeric
+    literal scope and outside the expression IR, and passes the grammar
+    in the source dialect.
+  - A check is admitted when it is outside the expression IR and passes
+    the grammar in the source dialect. A check inside the IR stays
+    deterministic.
+  - Every catalog finding must be the numeric-scope finding of an
+    admitted default. Any other finding still refuses the catalog.
+- **Skeleton.** The renderer runs in gap mode over the admitted sites.
+  The gaps it records must equal the admitted sites exactly, no more and
+  no fewer, so the structural gate never exempts a site the renderer
+  translated itself. Each gap carries its physical table, its physical
+  column or constraint name, and the physical columns its fragment may
+  use. A skeleton never executes. Column types for the model's request
+  come with the protocol in milestone 3.
+- **Composition.** A composed program needs exactly one fill per gap, and
+  each fill must pass the grammar for its gap. A refused fill returns a
+  `FragmentError` with the gap ID and the refusal code, never the fill's
+  text. SMT then renders again with the fills, and requires three things:
+  - every fill reached its site;
+  - the gaps match the skeleton's;
+  - each statement equals the skeleton's statement with its placeholders
+    replaced, and `Sites.Compose` over the whole script agrees.
+
+  Every statement passes the program's post-render check in both
+  renders. Provenance records each fill's statement, offset and length.
+  Outside those spans, every byte is the skeleton's.
+- **Defaults name no column.** The grammar now gives a default gap no
+  columns in scope, whatever context it receives. PostgreSQL and SQL
+  Server refuse a column reference in a column default, and milestone 1's
+  engine tests could not see that: they prepared each default as a
+  `SELECT` expression. The generator labels a value that uses a column
+  as a computed column instead.
+- **Native scratch.**
+  - The target side accepts a hybrid program only in hybrid mode. It
+    renders the program again from the catalog, names and fills, and
+    re-checks every fill. Bytes, names, gaps, fills and provenance must
+    all match before the lease is taken.
+  - The source side installs the reference copy as SMT-rendered
+    statements. Each admitted source expression sits verbatim inside
+    `DEFAULT (...)` or `CHECK (...)`, and every statement passes the
+    program's lexical scan first.
+  - Read-back compares the default's presence and the check's name and
+    columns at a gap site, but not the expression. Every other site is
+    compared as before.
+
+The hermetic tests cover:
+- the skeleton and its target context on all nine engine pairs;
+- composition on all nine pairs, including restoring the skeleton from
+  the provenance spans;
+- refused fills with their codes, and missing, extra and unknown fills;
+- the admission scope;
+- a hybrid program running byte for byte in native scratch;
+- edited, refused, skeleton and mode-mismatched programs refused before
+  the lease;
+- the hybrid source copy.
 
 ### Phase 4: Gap-focused tests and gates
 
