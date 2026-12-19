@@ -1127,8 +1127,17 @@ increments, re-measuring after each.
 - Literal defaults are compared exactly.
 - This removes `typed_default_or_identity_requires_adapter` and most of
   `default_expression_outside_numeric_scope`.
+- As implemented, the scope is narrower: a typed default outside the IR
+  stays a catalog gap rather than a hybrid gap site, whole-script runs
+  report typed defaults as gaps, and a clock column is masked in every
+  snapshot, supplied values included.
 
-**C. Offset timestamps.**
+**Booleans.** Added after increment B measured the lab schemas: every CRM
+table holds a boolean. A `boolean` value kind covers PostgreSQL
+`boolean`, SQL Server `bit` and MySQL `tinyint(1)`, compared by value,
+with `true` and `false` literal defaults.
+
+**C. Offset timestamps.** (after booleans)
 
 - A new value kind, `offset_timestamp`: ISO 8601 with an explicit
   offset, compared as an instant at the column's fractional scale.

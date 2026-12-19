@@ -230,7 +230,14 @@ func assessFacts(c Catalog) []CatalogGap {
 			if !numericType(col.NativeType) && !typed {
 				add(col.Name, "type_or_collation_outside_compiler_scope")
 			}
-			if typed && (col.HasDefault || col.Identity != nil) {
+			// A typed default inside the expression IR is a literal or clock
+			// SMT renders itself (see typedDefault); any other typed default
+			// or identity still needs an adapter.
+			if typed && col.HasDefault {
+				if _, ok := typedDefault(c.Engine, shape, col.Default); !ok {
+					add(col.Name, "typed_default_or_identity_requires_adapter")
+				}
+			} else if typed && col.Identity != nil {
 				add(col.Name, "typed_default_or_identity_requires_adapter")
 			}
 			if typed && shape.kind == Text && c.Engine == "postgres" && !slices.Contains(c.Settings, Setting{"server_encoding", "UTF8"}) {
@@ -239,7 +246,7 @@ func assessFacts(c Catalog) []CatalogGap {
 			if numericType(col.NativeType) && (col.Precision == nil || col.Scale == nil || *col.Precision < 1 || *col.Scale < 0) {
 				add(col.Name, "numeric_metadata_incomplete")
 			}
-			if col.HasDefault && !numericDefault(col.Default) {
+			if !typed && col.HasDefault && !numericDefault(col.Default) {
 				add(col.Name, "default_expression_outside_numeric_scope")
 			}
 			if col.Computed != "" {

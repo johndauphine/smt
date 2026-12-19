@@ -102,6 +102,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report fields per run. The first sweep's hybrid admission baseline
   is in the feature matrix.
 
+- **Typed defaults in the AI migration typed scope** (phase 5). Literal
+  and clock defaults on typed columns are rendered by SMT through the
+  expression IR in hybrid and deterministic runs. Literal values are
+  compared exactly; clock columns are compared for presence only. The
+  MySQL catalog query now quotes literal defaults on non-numeric columns.
 - **Collation-neutral text in the AI migration typed scope** (phase 5).
   Character columns under allowlisted collations (deterministic
   PostgreSQL collations, the SQL Server Latin1 General families, and the

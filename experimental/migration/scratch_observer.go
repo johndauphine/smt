@@ -376,6 +376,14 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 			fact, _ := columnFact(table, logical)
 			shape, _ := columnTypedShape(s.catalog.Engine, fact)
 			projection := d.QuoteIdentifier(col)
+			if columnClockDefault(s.catalog.Engine, fact) {
+				// A clock default differs between runs and engines: compare
+				// only whether a value is present (see clockMask).
+				projection = "CASE WHEN " + projection + " IS NULL THEN NULL ELSE " + clockMask(shape.kind) + " END"
+				cols = append(cols, projection)
+				kinds = append(kinds, shape.kind)
+				continue
+			}
 			switch shape.kind {
 			case Date, Time, LocalTimestamp:
 				switch s.names.Profile.Engine {

@@ -31,7 +31,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
 // Plan runs whole-script AI migration: the test author freezes a suite, the
 // translator writes complete candidates, and each one is rehearsed in scratch
@@ -207,6 +207,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		r.CatalogGaps = slices.DeleteFunc(r.CatalogGaps, func(g CatalogGap) bool {
 			return g.Reason == "default_expression_outside_numeric_scope" && admitted[hybridSite{gaps.Default, g.Table, g.Object}]
 		})
+	}
+	if !b.Hybrid && (candidate == nil || candidate.author != DeterministicAuthor) {
+		// Typed defaults are rendered by SMT; a whole-script candidate has
+		// no grammar for them.
+		r.CatalogGaps = append(r.CatalogGaps, typedDefaultGaps(catalog)...)
 	}
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}

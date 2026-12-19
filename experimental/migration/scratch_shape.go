@@ -201,9 +201,20 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 			} else {
 				field += " NULL"
 			}
+			shape, typed := columnTypedShape(c.Engine, col)
 			switch {
 			case col.HasDefault && admitted[hybridSite{gaps.Default, name, col.Name}]:
 				field += " DEFAULT (" + strings.TrimSpace(col.Default) + ")"
+			case col.HasDefault && typed:
+				class, ok := typedDefault(c.Engine, shape, col.Default)
+				if !ok {
+					return nil, nil, fmt.Errorf("typed default is outside the literal and clock scope")
+				}
+				value, err := typedDefaultSQL(c.Engine, shape, class)
+				if err != nil {
+					return nil, nil, err
+				}
+				field += " DEFAULT " + value
 			case col.HasDefault:
 				value, err := normalizeDefault(c.Engine, col.Default)
 				if err != nil {
@@ -410,7 +421,14 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			if err != nil {
 				return nil, err
 			}
-			if col.HasDefault && !exempt[hybridSite{gaps.Default, physical, n}] {
+			if domain, typed := columnTypedShape(c.Engine, col); typed && col.HasDefault {
+				// Compare the engine-neutral class; a default outside it is
+				// also a catalog finding, which fails the comparison.
+				v.Default = "unsupported"
+				if class, ok := typedDefault(c.Engine, domain, col.Default); ok {
+					v.Default = class.label
+				}
+			} else if col.HasDefault && !exempt[hybridSite{gaps.Default, physical, n}] {
 				v.Default, err = normalizeDefault(c.Engine, col.Default)
 				if err != nil {
 					return nil, err

@@ -386,8 +386,16 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 		IsIdentity: col.Identity != nil,
 	}
 	if shape, typed := columnTypedShape(source, col); typed {
-		if col.HasDefault || col.Identity != nil {
-			return driver.Column{}, fmt.Errorf("typed columns take no default or identity")
+		if col.Identity != nil {
+			return driver.Column{}, fmt.Errorf("typed columns take no identity")
+		}
+		if col.HasDefault {
+			// assessFacts admits only a literal or clock inside the IR; the
+			// renderer translates it as smt create does.
+			if _, ok := typedDefault(source, shape, col.Default); !ok {
+				return driver.Column{}, fmt.Errorf("typed default is outside the literal and clock scope")
+			}
+			column.DefaultExpression, column.HasDefault = col.Default, true
 		}
 		return programTypedColumn(source, shape, column)
 	}

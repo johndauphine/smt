@@ -91,6 +91,22 @@ eleven apply `UPPER`, `LOWER` or a pattern match to neutral text (five on
 PostgreSQL, three each on MySQL and SQL Server), and MySQL reads one back
 in a form the expression parser does not recognize.
 
+**After increment B (typed defaults).** Literal and clock defaults on
+typed columns are now rendered by SMT (see [typed
+defaults](#typed-defaults)). Admission is still 0 of 18: every remaining
+default finding sits on a column outside the typed scope (`timestamptz`,
+booleans, UUIDs, JSON, `char`), and MySQL `ON UPDATE` clauses remain
+column-feature gaps.
+
+| Source schema | Catalog gaps after increment A | After increment B |
+|---|---|---|
+| CRM, PostgreSQL | 113 | 107 |
+| CRM, MySQL | 117 | 96 |
+| CRM, SQL Server | 96 | 90 |
+| Pagila | 293 | 291 |
+| Sakila | 67 | 67 |
+| Northwind | 39 | 39 |
+
 Bringing the labs up surfaced one product fix. SQL Server 2022 reports
 `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
 by database-level `VIEW DEFINITION`. The metadata read-only check now
@@ -313,6 +329,33 @@ neutral columns, neutral string literals and `NULL`, combined with `AND`,
 and numeric or hexadecimal literals keep the table outside the scope, as
 do PostgreSQL casts to any type other than `text` or `varchar` and any
 predicate the expression parser does not recognize.
+
+## Typed defaults
+
+Hybrid and deterministic runs render two kinds of default on a typed
+column themselves, through the expression IR:
+
+- A literal in the column's domain: neutral-alphabet text, an ISO date,
+  a time or a local timestamp within the column's fractional precision.
+  Its value is compared exactly.
+- A clock: the current local or UTC timestamp on a local timestamp
+  column, the current date on a date column, the current time on a time
+  column. Scratch snapshots read such a column as a constant when it
+  holds a value and as NULL otherwise, so only presence is compared,
+  for supplied values too. The test author is told so.
+
+The scratch read-back compares an engine-neutral class of each typed
+default (`text:pending`, `clock:utc`). Any other typed default, including
+an expression outside the IR, stays the catalog gap
+`typed_default_or_identity_requires_adapter`. Whole-script runs report
+each typed default as `typed_default_requires_hybrid`, because the
+candidate grammar has no typed `DEFAULT` clause.
+
+MySQL reports a literal default unquoted and an expression default with
+`DEFAULT_GENERATED`. SMT's catalog query now quotes literal defaults on
+non-numeric columns, so all three engines report them alike, and no
+longer treats `DEFAULT_GENERATED` alone as a column-feature gap.
+`ON UPDATE` and invisible columns still are.
 
 ## Additional PostgreSQL coverage
 

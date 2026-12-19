@@ -45,7 +45,15 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if col.HasDefault && admitted[hybridSite{gaps.Default, table.Name, col.Name}] {
+			if shape, typed := columnTypedShape(c.Engine, table.ColumnFacts[j]); typed && col.HasDefault {
+				class, ok := typedDefault(c.Engine, shape, col.Default)
+				if !ok {
+					return "", fmt.Errorf("typed default is outside the literal and clock scope")
+				}
+				if col.Default, err = typedDefaultSQL(c.Engine, shape, class); err != nil {
+					return "", err
+				}
+			} else if col.HasDefault && admitted[hybridSite{gaps.Default, table.Name, col.Name}] {
 				col.Default = strings.TrimSpace(col.Default)
 			} else if col.HasDefault {
 				col.Default, err = normalizeDefault(c.Engine, col.Default)
