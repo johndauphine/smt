@@ -24,7 +24,8 @@ func permissionScopes(t *testing.T, query string) (server, database string) {
 
 // TestMSSQLMetadataPrivilegesAcceptSQLServer2022ViewPermissions pins the
 // read-only permissions SQL Server 2022 reports as implied by VIEW
-// DEFINITION and VIEW ANY DEFINITION, each in its own scope. Without them a
+// DEFINITION, VIEW ANY DEFINITION and VIEW DATABASE STATE, each in its
+// own scope. Without them a
 // metadata reader granted database-level VIEW DEFINITION fails the
 // read-only check on SQL Server 2022.
 func TestMSSQLMetadataPrivilegesAcceptSQLServer2022ViewPermissions(t *testing.T) {
@@ -37,7 +38,8 @@ func TestMSSQLMetadataPrivilegesAcceptSQLServer2022ViewPermissions(t *testing.T)
 			t.Errorf("database allowlist unexpectedly allows %s", name)
 		}
 	}
-	for _, name := range []string{"'VIEW SECURITY DEFINITION'", "'VIEW PERFORMANCE DEFINITION'"} {
+	for _, name := range []string{"'VIEW SECURITY DEFINITION'", "'VIEW PERFORMANCE DEFINITION'",
+		"'VIEW DATABASE PERFORMANCE STATE'", "'VIEW DATABASE SECURITY STATE'"} {
 		if !strings.Contains(database, name) {
 			t.Errorf("database allowlist does not allow %s", name)
 		}
@@ -51,7 +53,8 @@ func TestMSSQLMetadataPrivilegesAcceptSQLServer2022ViewPermissions(t *testing.T)
 // allowlist at its reviewed contract: the SQL Server 2022 granular view
 // permissions are accepted only for metadata readers.
 func TestMSSQLScratchPrivilegesUnchangedBySQLServer2022Names(t *testing.T) {
-	for _, name := range []string{"SECURITY DEFINITION", "PERFORMANCE DEFINITION"} {
+	for _, name := range []string{"SECURITY DEFINITION", "PERFORMANCE DEFINITION",
+		"PERFORMANCE STATE", "SECURITY STATE"} {
 		if strings.Contains(mssqlScratchPrivileges, name) {
 			t.Errorf("scratch privilege check unexpectedly allows %s", name)
 		}

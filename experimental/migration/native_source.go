@@ -150,8 +150,10 @@ func SupportedTargetVersion(engine, version string) bool {
 // permissions, and no write, ALTER or CONTROL on the source schema (@p1).
 // SQL Server 2022 splits VIEW DEFINITION into granular permissions and
 // reports the implied VIEW SECURITY DEFINITION and VIEW PERFORMANCE
-// DEFINITION (and their server-level VIEW ANY forms) as effective grants.
-// They are read-only, so the allowlists accept them.
+// DEFINITION (and their server-level VIEW ANY forms) as effective grants,
+// and likewise VIEW DATABASE PERFORMANCE STATE and VIEW DATABASE SECURITY
+// STATE for VIEW DATABASE STATE. They are read-only, so the allowlists
+// accept them.
 const mssqlMetadataPrivileges = `SELECT CONVERT(bit,CASE WHEN IS_SRVROLEMEMBER('sysadmin')=0
 	AND USER_NAME()<>'dbo' AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'SERVER')
 		WHERE permission_name NOT IN ('CONNECT SQL','VIEW ANY DATABASE','VIEW ANY DEFINITION',
@@ -159,7 +161,8 @@ const mssqlMetadataPrivileges = `SELECT CONVERT(bit,CASE WHEN IS_SRVROLEMEMBER('
 	AND NOT EXISTS(SELECT 1 FROM sys.fn_my_permissions(NULL,'DATABASE')
 		WHERE permission_name NOT IN ('CONNECT','VIEW DEFINITION','SELECT','VIEW DATABASE STATE',
 		'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION','VIEW ANY COLUMN MASTER KEY DEFINITION',
-		'VIEW SECURITY DEFINITION','VIEW PERFORMANCE DEFINITION'))
+		'VIEW SECURITY DEFINITION','VIEW PERFORMANCE DEFINITION',
+		'VIEW DATABASE PERFORMANCE STATE','VIEW DATABASE SECURITY STATE'))
 	AND NOT EXISTS(SELECT 1 FROM sys.objects o JOIN sys.schemas s ON o.schema_id=s.schema_id
 		WHERE s.name=@p1 AND (HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','INSERT')=1
 		OR HAS_PERMS_BY_NAME(QUOTENAME(s.name)+'.'+QUOTENAME(o.name),'OBJECT','UPDATE')=1

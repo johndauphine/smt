@@ -130,9 +130,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The AI migration SQL Server metadata read-only check accepts SQL Server
   2022's `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION`
   (and their server-level `VIEW ANY` forms), which `VIEW DEFINITION` and
-  `VIEW ANY DEFINITION` imply. SQL Server 2022 readers granted
-  database-level `VIEW DEFINITION` or server-level `VIEW ANY DEFINITION`
-  previously stopped with `catalog_unavailable`.
+  `VIEW ANY DEFINITION` imply, and `VIEW DATABASE PERFORMANCE STATE` and
+  `VIEW DATABASE SECURITY STATE`, which `VIEW DATABASE STATE` implies.
+  SQL Server 2022 readers granted database-level `VIEW DEFINITION` or
+  `VIEW DATABASE STATE`, or server-level `VIEW ANY DEFINITION`, previously
+  stopped with `catalog_unavailable`.
 
 - **Connected test scenarios no longer fail on link tables**
   ([#260](https://github.com/johndauphine/smt/issues/260)). A positive
