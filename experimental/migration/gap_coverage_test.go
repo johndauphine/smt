@@ -303,3 +303,33 @@ func TestRejectionLimitAndCheckCoverageShapes(t *testing.T) {
 		t.Fatal("a final delete counted as a planned rejection")
 	}
 }
+
+// Review findings: the connected path keeps the earlier proposal when the
+// replacement's scenario fails, and a repeated rejection ID is dropped
+// rather than failing freeze.
+func TestConnectedFallbackAndRepeatedRejectionIDs(t *testing.T) {
+	c, scope, raw := chainProposal(t)
+	b := Bundle{Catalog: c, Hybrid: true, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mssql", Gaps: chainGaps()}}
+	broken := strings.Replace(raw, `"id":{"from":"node7"`, `"id":{"from":"node1"`, 1)
+	calls := 0
+	cases, err := proposeTests(t.Context(), &b, scratchFixtureModel(func(ModelRequest) (string, error) {
+		calls++
+		if calls == 1 {
+			return raw, nil
+		}
+		return broken, nil
+	}), 1)
+	if err != nil || calls != 2 || len(cases) != 1 || !connected(cases[0]) {
+		t.Fatalf("connected fallback: %v after %d calls", err, calls)
+	}
+
+	twice := strings.TrimSuffix(raw, "]}") + "," + rejectionCase("reject_same", 5) + "," + rejectionCase("reject_same", 6) + "]}"
+	b = Bundle{Catalog: c, Report: Report{Required: scope, SourceEngine: c.Engine, TargetEngine: "mssql"}}
+	cases, err = proposeTests(t.Context(), &b, scratchFixtureModel(func(ModelRequest) (string, error) { return twice, nil }), 0)
+	if err != nil || len(cases) != 2 {
+		t.Fatalf("repeated rejection ID: %v, %d cases", err, len(cases))
+	}
+	if _, _, err := freeze(cases, nil, c, scope); err != nil {
+		t.Fatalf("kept cases do not freeze: %v", err)
+	}
+}

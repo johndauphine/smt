@@ -106,6 +106,12 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			}
 			return nil, &RunError{StageProposal, err.Error()}
 		}
+		if fallback != nil && reviewProposal(cases, b.Catalog, r.Required).Issue != "" {
+			// The replacement for an advisory repair is worse than the
+			// proposal it replaces: keep the earlier one.
+			logging.Debug("test proposal: replacement has a static finding; keeping the previous proposal")
+			return fallback, nil
+		}
 		// The final proposal goes through normal freezing and real source
 		// observation even if it may still have a coverage gap.
 		return cases, nil
