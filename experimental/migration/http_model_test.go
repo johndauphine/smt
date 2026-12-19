@@ -368,7 +368,7 @@ func TestHTTPModelAnthropicMessages(t *testing.T) {
 	defer model.CloseIdleConnections()
 	reply, err := model.Generate(t.Context(), modelRequestFixture())
 	if err != nil || calls.Load() != 1 || reply.Content != "CREATE TABLE fixture (id INT);" || reply.Call.ReportedModel != "fixture-2026-01-01" ||
-		reply.Call.Finish != "end_turn" || !reply.Call.Usage.Known || reply.Call.Usage.Output != 8 || strings.Contains(fmt.Sprintf("%+v", reply), "private traces") {
+		reply.Call.Finish != "stop" || !reply.Call.Usage.Known || reply.Call.Usage.Output != 8 || strings.Contains(fmt.Sprintf("%+v", reply), "private traces") {
 		t.Fatalf("unexpected response %+v, %v", reply, err)
 	}
 	local := ProviderRoute{Endpoint: server.URL, Model: "fixture"}
@@ -431,6 +431,62 @@ func TestHTTPModelAnthropicStrictSchemas(t *testing.T) {
 	if got := anthropicSchema(fragmentSchema([]FragmentGap{{ID: "a"}, {ID: "b"}, {ID: "c"}})); !strings.Contains(fmt.Sprint(got), "enum:[a b c]") {
 		t.Fatalf("fragment ids were not kept: %v", got)
 	}
+	// Bounds inside anyOf branches and generic lists are dropped too, so a
+	// future schema edit cannot leak a keyword the API will not compile.
+	synthetic := map[string]any{"anyOf": []map[string]any{
+		{"type": "string", "minLength": 1, "maxLength": 9, "pattern": "^a$"},
+		{"type": "array", "items": map[string]any{"type": "number", "minimum": 0, "maximum": 9, "multipleOf": 2}, "minItems": 3, "maxItems": 4},
+	}, "allOf": []any{map[string]any{"type": "integer", "exclusiveMinimum": 0, "exclusiveMaximum": 9}}}
+	raw, err := json.Marshal(anthropicSchema(synthetic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unsupported := range []string{"minLength", "maxLength", "pattern", "minimum", "maximum", "multipleOf", "exclusive", "maxItems", `"minItems":3`} {
+		if strings.Contains(string(raw), unsupported) {
+			t.Errorf("synthetic schema kept %s: %s", unsupported, raw)
+		}
+	}
+	if !strings.Contains(string(raw), `"minItems":1`) || !strings.Contains(string(raw), `"type":"integer"`) {
+		t.Errorf("synthetic schema lost its structure: %s", raw)
+	}
+}
+
+// TestCallModelAcceptsAnthropicReplies runs Anthropic replies through
+// callModel, the layer every workflow uses, so the decoder's finish labels
+// stay inside the contract callModel enforces.
+func TestCallModelAcceptsAnthropicReplies(t *testing.T) {
+	for _, test := range []struct {
+		stop    string
+		content string
+		finish  string
+		failure ProviderFailure
+	}{
+		{"end_turn", "CREATE TABLE x (id INT);", "stop", ""},
+		{"max_tokens", "CREATE TABLE", "length", ProviderTruncated},
+		{"refusal", "secret", "", ProviderRefused},
+	} {
+		t.Run(test.stop, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"type":"message","role":"assistant","stop_reason":%q,"content":[{"type":"text","text":%q}],"usage":{"input_tokens":3,"output_tokens":4}}`, test.stop, test.content)
+			}))
+			defer server.Close()
+			model, err := NewHTTPModel(HTTPModelOptions{Kind: AnthropicMessages, Route: ProviderRoute{Endpoint: server.URL, Model: "fixture"}, Key: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer model.CloseIdleConnections()
+			report := &Report{}
+			reply, err := callModel(t.Context(), report, model, modelRequestFixture())
+			var got *ProviderError
+			if test.failure == "" && (err != nil || reply.Content != test.content) ||
+				test.failure != "" && (!errors.As(err, &got) || got.Kind != test.failure) {
+				t.Fatalf("callModel returned %+v, %v", reply, err)
+			}
+			if len(report.ModelCalls) != 1 || report.ModelCalls[0].Finish != test.finish || report.ModelCalls[0].Failure != test.failure {
+				t.Fatalf("recorded calls %+v", report.ModelCalls)
+			}
+		})
+	}
 }
 
 // TestHTTPModelAnthropicFailuresAreTyped maps Messages errors and stop
@@ -457,7 +513,7 @@ func TestHTTPModelAnthropicFailuresAreTyped(t *testing.T) {
 		{"context window", 200, message("model_context_window_exceeded", ``), ProviderTruncated},
 		{"tool use", 200, message("tool_use", `{"type":"tool_use","id":"t","name":"x","input":{}}`), ProviderInvalidReply},
 		{"pause", 200, message("pause_turn", ``), ProviderInvalidReply},
-		{"unknown block", 200, message("end_turn", `{"type":"server_tool_use","id":"t"}`), ProviderInvalidReply},
+		{"unknown block", 200, message("end_turn", `{"type":"text","text":"x"},{"type":"server_tool_use","id":"t"}`), ProviderInvalidReply},
 		{"only thinking", 200, message("end_turn", `{"type":"thinking","thinking":""}`), ProviderInvalidReply},
 		{"not a message", 200, `{"type":"error","error":{"type":"api_error"}}`, ProviderInvalidReply},
 		{"usage over limit", 200, `{"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":129}}`, ProviderTruncated},

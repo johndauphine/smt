@@ -522,12 +522,15 @@ func decodeAnthropicResponse(data []byte, limit int) (ModelResponse, error) {
 		// output_tokens includes thinking; the API does not split it out.
 		result.Call.Usage = ModelUsage{Input: reply.Usage.Input, Output: reply.Usage.Output, Known: true}
 	}
-	result.Call.Finish = reply.StopReason
+	// Finish carries the shared labels callModel accepts ("stop",
+	// "length"), never the provider's own stop-reason text.
 	switch reply.StopReason {
 	case "end_turn":
+		result.Call.Finish = "stop"
 	case "refusal":
 		return result, &ProviderError{Kind: ProviderRefused}
 	case "max_tokens", "model_context_window_exceeded":
+		result.Call.Finish = "length"
 		return result, &ProviderError{Kind: ProviderTruncated}
 	default:
 		// tool_use, pause_turn and stop_sequence cannot follow a request

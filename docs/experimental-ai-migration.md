@@ -69,7 +69,9 @@ The Anthropic route sends the key in `x-api-key` and pins API version
 `2026-10-21`. A role's `reasoning` maps to `output_config.effort`: `low`,
 `medium` or `high`. Leave it unset for the model's default. Current Claude
 models cannot turn thinking off, so `reasoning: off` is refused. The
-request's output bound covers thinking and text together.
+request's output bound covers thinking and text together, so raise
+`ai_migration.max_output_tokens` above the 8192 default for Claude roles
+on larger schemas; a reply cut off at the bound is reported as truncated.
 
 ## Use a source SQL file
 
