@@ -98,7 +98,10 @@ default finding sits on a column outside the typed scope (`timestamptz`,
 booleans, UUIDs, JSON, `char`), and MySQL `ON UPDATE` clauses remain
 column-feature gaps.
 
-| Source schema | Catalog gaps after increment A | After increment B |
+Both columns count every catalog gap, of any reason; the earlier table
+counted type and collation gaps only.
+
+| Source schema | All catalog gaps after increment A | After increment B |
 |---|---|---|
 | CRM, PostgreSQL | 113 | 107 |
 | CRM, MySQL | 117 | 96 |
@@ -339,10 +342,18 @@ column themselves, through the expression IR:
   a time or a local timestamp within the column's fractional precision.
   Its value is compared exactly.
 - A clock: the current local or UTC timestamp on a local timestamp
-  column, the current date on a date column, the current time on a time
-  column. Scratch snapshots read such a column as a constant when it
-  holds a value and as NULL otherwise, so only presence is compared,
-  for supplied values too. The test author is told so.
+  column, the current local date on a date column, the current local
+  time on a time column. Scratch snapshots read such a column as a
+  constant when it holds a value and as NULL otherwise, so only presence
+  is compared, for supplied values too. The test author is told so.
+  Clock columns are therefore value-unverified: their declared type and
+  fractional precision are compared through the catalog, but no stored
+  value is. Only the class is compared, not the zone: SQL Server's local
+  clock reads the server's zone, while PostgreSQL and MySQL read the
+  session's, and no run compares them, so `clock:now` on both sides
+  means the same kind of default, not the same instant. The UTC date or
+  time (for example `CONVERT(date, GETUTCDATE())`) stays a gap, because
+  its class could not be told apart from the local one.
 
 The scratch read-back compares an engine-neutral class of each typed
 default (`text:pending`, `clock:utc`). Any other typed default, including

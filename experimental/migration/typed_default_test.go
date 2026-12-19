@@ -3,6 +3,9 @@ package migration
 import (
 	"strings"
 	"testing"
+
+	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/driver"
 )
 
 // TestTypedDefaultClasses pins which typed defaults SMT renders itself, in
@@ -40,6 +43,13 @@ func TestTypedDefaultClasses(t *testing.T) {
 		{"postgres", "gen_random_uuid()", neutral, ""},
 		{"postgres", "NULL::character varying", neutral, ""},
 		{"mysql", "pending", neutral, ""}, // an unquoted word is not a literal
+		// The UTC date or time stays a gap: its label would read like the
+		// local one (review finding B1).
+		{"mssql", "(CONVERT([date],getutcdate()))", date, ""},
+		{"mssql", "(CONVERT([time],getutcdate()))", clock, ""},
+		{"postgres", "((now() AT TIME ZONE 'utc'))::date", date, ""},
+		{"mysql", "cast(utc_timestamp() as date)", date, ""},
+		{"mysql", "utc_date()", date, ""},
 		// Catalog read-backs from the lab engines (PostgreSQL 16, MySQL 8.4,
 		// SQL Server 2022) of the defaults typedDefaultSQL renders.
 		{"postgres", "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)", stamp, "clock:utc"},
@@ -145,6 +155,58 @@ func TestTypedDefaultAdmission(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s: literal outside the neutral alphabet admitted", engine)
+		}
+	}
+}
+
+// TestTypedDefaultRendererRoundTrip follows the path the target actually
+// takes: the program column goes through the deterministic renderer for
+// every source and target pair, and the rendered default must classify on
+// the target with the source's label (review finding S3).
+func TestTypedDefaultRendererRoundTrip(t *testing.T) {
+	stamp := typedShape{kind: LocalTimestamp, timeScale: 6}
+	date := typedShape{kind: Date}
+	cases := []struct {
+		source, raw string
+		shape       typedShape
+	}{
+		{"postgres", "'pending'::character varying", typedShape{kind: Text, length: 20, neutral: true, native: "character varying"}},
+		{"postgres", "now()", stamp},
+		{"postgres", "(now() AT TIME ZONE 'utc')", stamp},
+		{"postgres", "CURRENT_DATE", date},
+		{"postgres", "LOCALTIME", typedShape{kind: Time, timeScale: 0}},
+		{"postgres", "'2000-01-01 12:00:00.5'::timestamp without time zone", stamp},
+		{"mssql", "(getdate())", stamp},
+		{"mssql", "(sysutcdatetime())", stamp},
+		{"mssql", "(CONVERT([date],getdate()))", date},
+		{"mssql", "('2024-02-29')", date},
+		{"mysql", "CURRENT_TIMESTAMP(6)", stamp},
+		{"mysql", "utc_timestamp(6)", stamp},
+		{"mysql", "curdate()", date},
+		{"mysql", "'2000-01-01 12:00:00'", stamp},
+	}
+	for _, c := range cases {
+		source, ok := typedDefault(c.source, c.shape, c.raw)
+		if !ok {
+			t.Fatalf("%s default %q refused", c.source, c.raw)
+		}
+		col, err := programTypedColumn(c.source, c.shape, driver.Column{Name: "c", HasDefault: true, DefaultExpression: c.raw})
+		if err != nil {
+			t.Fatalf("%s %q: program column: %v", c.source, c.raw, err)
+		}
+		for _, target := range []string{"postgres", "mssql", "mysql"} {
+			renderer, err := ddl.NewRenderer(target, "", "fail")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sql, err := renderer.WithSource(c.source).WithStrictExpressions().ColumnDefault(col)
+			if err != nil {
+				t.Fatalf("%s->%s %q: render: %v", c.source, target, c.raw, err)
+			}
+			back, ok := typedDefault(target, c.shape, sql)
+			if !ok || back.label != source.label {
+				t.Errorf("%s->%s: %q rendered %q read back as %q %v, want %q", c.source, target, c.raw, sql, back.label, ok, source.label)
+			}
 		}
 	}
 }

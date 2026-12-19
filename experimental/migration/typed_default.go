@@ -18,8 +18,9 @@ import (
 //     time column. Its value differs between runs and engines, so scratch
 //     snapshots mask it (see clockMask) and only its presence is compared.
 //
-// Any other default on a typed column, including NULL spelled out and
-// every expression outside the IR, stays a catalog gap.
+// Any other default on a typed column, including NULL spelled out, the
+// UTC date or time, and every expression outside the IR, stays a catalog
+// gap.
 type typedDefaultClass struct {
 	// label is the engine-neutral comparison form, such as "text:pending",
 	// "local_timestamp:2000-01-01T00:00:00" or "clock:now".
@@ -47,9 +48,12 @@ func typedDefault(engine string, shape typedShape, raw string) (typedDefaultClas
 	case expr.Call:
 		return clockDefault(shape.kind, v)
 	case expr.Cast:
-		// A clock cast to the column's own date or time class.
+		// A local clock cast to the column's own date or time class. A UTC
+		// clock cast to date or time stays a gap: its label would read
+		// like the local one, and engines spell it differently (MySQL
+		// UTC_DATE()), so the comparison could not verify the UTC part.
 		call, ok := unwrapParen(v.X).(expr.Call)
-		if !ok || (call.Fn != expr.NowDateTime && call.Fn != expr.UtcNow) ||
+		if !ok || call.Fn != expr.NowDateTime ||
 			v.To == expr.CastDate && shape.kind != Date || v.To == expr.CastTime && shape.kind != Time {
 			return typedDefaultClass{}, false
 		}
