@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -233,7 +234,7 @@ func TestConnectedRepairNamesOnlyTheAuthorsStep(t *testing.T) {
 		ref := reference(trial.at)
 		got, ok := connectedRepair(scenario, ref, layout)
 		want := TestFeedback{Issue: connectedRepairIssue, Table: trial.table, Step: trial.step, Operation: trial.op}
-		if !ok || got != want {
+		if !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("step %d (%s): got %+v %v, want %+v", trial.at, ref.Issue, got, ok, want)
 		}
 	}
@@ -333,11 +334,11 @@ func TestPlanRepairsAConnectedScenarioOnce(t *testing.T) {
 			t.Fatalf("repair not offered: %v", err)
 		}
 		want := TestFeedback{Issue: connectedRepairIssue, Table: "node3", Step: 2, Operation: Update}
-		if len(requests) != 2 || requests[1].TestFeedback == nil || *requests[1].TestFeedback != want {
+		if len(requests) != 2 || requests[1].TestFeedback == nil || !reflect.DeepEqual(*requests[1].TestFeedback, want) {
 			t.Fatalf("author requests %d, feedback %+v", len(requests), requests[len(requests)-1].TestFeedback)
 		}
 		r := result.Bundle.Report
-		if r.TestCalls != 2 || len(r.TestRepairs) != 1 || r.TestRepairs[0] != want {
+		if r.TestCalls != 2 || len(r.TestRepairs) != 1 || !reflect.DeepEqual(r.TestRepairs[0], want) {
 			t.Fatalf("report %d calls, repairs %+v", r.TestCalls, r.TestRepairs)
 		}
 		// The suite that reached translation is the repaired one, and the

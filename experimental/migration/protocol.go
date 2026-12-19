@@ -344,7 +344,7 @@ func decodeTestProposal(raw string, structured bool) ([]Case, error) {
 		return nil, err
 	}
 	var cases []json.RawMessage
-	if err := json.Unmarshal(envelope["cases"], &cases); err != nil || len(cases) < 1 || len(cases) > maxCases {
+	if err := json.Unmarshal(envelope["cases"], &cases); err != nil || len(cases) < 1 || len(cases) > maxWireCases {
 		return nil, errors.New("case_count_or_shape")
 	}
 	result := make([]Case, 0, len(cases))

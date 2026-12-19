@@ -73,6 +73,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Connected test proposals may add rejection cases.** Up to eight
+  independent cases whose IDs start with the reserved `reject_` prefix can
+  follow the one case per table, with their own limit, so negative
+  coverage keeps up with large schemas. A proposal reply may now hold 48
+  cases. An independent-case proposal is still held to 40.
+- **Hybrid test authors see the gap list.** `ModelRequest.TestGaps` names
+  each gap by source name, and the author is asked to cover it. A static
+  review can spend a `MaxTestRepairs` repair on an uncovered gap, naming
+  only its ID in `TestFeedback.Gaps`. The HTTP model sends the list only
+  on a test author request.
 - Evidence bundles move to version 5, which adds the hybrid fields and
   records a rejected program statement's position in `Build.Statement`.
   Version 3 and 4 bundles, including deterministic candidates, still

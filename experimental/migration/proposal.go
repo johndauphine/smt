@@ -31,12 +31,18 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
 		if layout := proposalLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
-			scenario, finding := connectCases(cases, layout)
+			connected, finding := connectProposal(cases, layout)
 			if finding.Issue == "" {
-				cases = []Case{scenario}
+				cases = connected
 				finding = reviewProposal(cases, b.Catalog, r.Required)
 			}
 			if finding.Issue == "" {
+				// Gap coverage is advisory: it spends a repair if one is
+				// left, and never stops the run.
+				if gap := gapCoverageFinding(cases, r.Gaps); gap.Issue != "" && len(r.TestRepairs) < repairs {
+					r.TestRepairs = append(r.TestRepairs, gap)
+					continue
+				}
 				return cases, nil
 			}
 			if len(r.TestRepairs) >= repairs {
@@ -45,13 +51,18 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			r.TestRepairs = append(r.TestRepairs, finding)
 			continue
 		}
+		if err == nil && len(cases) > maxCases {
+			// The wire allows rejection cases beyond maxCases only beside a
+			// connected scenario.
+			err = errors.New("case_count_or_shape")
+		}
 		if len(r.TestRepairs) < repairs {
 			var finding TestFeedback
 			if err != nil {
 				// The decoder returns only fixed protocol codes.
 				finding.Issue = err.Error()
-			} else {
-				finding = reviewProposal(cases, b.Catalog, r.Required)
+			} else if finding = reviewProposal(cases, b.Catalog, r.Required); finding.Issue == "" {
+				finding = gapCoverageFinding(cases, r.Gaps)
 			}
 			if finding.Issue != "" {
 				r.TestRepairs = append(r.TestRepairs, finding)
@@ -155,7 +166,7 @@ func proposalSchema(required []Operation) map[string]any {
 	steps := array(schema{"anyOf": actions}, 1)
 	steps["maxItems"] = maxSteps
 	cases := array(object(schema{"id": schema{"type": "string", "pattern": caseIDPattern.String()}, "steps": steps}, "id", "steps"), 1)
-	cases["maxItems"] = maxCases
+	cases["maxItems"] = maxWireCases
 	return object(schema{"cases": cases}, "cases")
 }
 

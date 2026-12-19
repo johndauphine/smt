@@ -111,6 +111,9 @@ type ModelRequest struct {
 	// Gaps is set only for a hybrid translator request: the gaps whose
 	// fragments the reply must hold, one each and no others.
 	Gaps []FragmentGap
+	// TestGaps is set only for a hybrid test author request: the gaps the
+	// suite must cover, by source name.
+	TestGaps []TestGap
 }
 
 // DiscardedSuite is a frozen suite that failed its source reference and
@@ -131,6 +134,8 @@ type TestFeedback struct {
 	Table        string    `json:",omitempty"`
 	Column       string    `json:",omitempty"`
 	Operation    Operation `json:",omitempty"`
+	// Gaps names gap IDs the proposal leaves uncovered, and nothing else.
+	Gaps []string `json:",omitempty"`
 }
 
 type Correction struct {

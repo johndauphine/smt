@@ -158,7 +158,7 @@ func proposalLayout(c Catalog, scope []Operation) []connectedTable {
 func connectedPrompt(layout []connectedTable) string {
 	var b strings.Builder
 	if len(layout) > 0 && layout[0].insertsOnly {
-		return connectedIntro + connectedInserts
+		return connectedIntro + connectedInserts + connectedRejectionInstructions
 	}
 	b.WriteString(connectedIntro + connectedInstructions)
 	for _, t := range layout {
@@ -168,6 +168,7 @@ func connectedPrompt(layout []connectedTable) string {
 			fmt.Fprintf(&b, "%q primary key %q, update columns %q, choose one null probe from %q.\n", t.name, t.keys, t.changeable, t.probes)
 		}
 	}
+	b.WriteString(connectedRejectionInstructions)
 	return b.String()
 }
 

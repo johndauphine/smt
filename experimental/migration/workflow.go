@@ -562,6 +562,12 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Use a small set of complete cases covering direct writes on every table first, then targeted rejection cases that violate just one rule at the final step."
 		}
 		r.RequiredActions = slices.Clone(b.Report.Required)
+		if b.Hybrid {
+			// The author learns each gap by source name, never its fill.
+			if r.TestGaps = testGaps(b.Report.Gaps); len(r.TestGaps) > 0 {
+				r.Instructions += gapCoverageInstructions
+			}
+		}
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += typedAuthorInstructions
 		}

@@ -290,7 +290,24 @@ for one replacement suite. The request names only the failing step's
 table, operation and position (`connected_source_step_failed`), and
 never what the source observed. This repair does not count against
 `MaxTestRepairs`. The report records the replaced suite's digest and
-source issue under `DiscardedSuites`. A second failure stops translation. Read the action and rejection counts
+source issue under `DiscardedSuites`. A second failure stops translation.
+
+A connected proposal may also add up to eight independent rejection cases
+after its one case per table. Their IDs start with `reject_`, a prefix no
+table case may use. Each has at most six steps, inserts its own parents
+and ends with one write that should be rejected. They freeze as ordinary
+cases beside the connected sequence, so rejection coverage does not
+shrink as the schema grows. A table more than five parents deep cannot
+fit its own setup into six steps.
+
+In a hybrid run, the test author's request also lists the gaps by source
+name: ID, kind, table, and the column or check. It never includes a
+fill, a target name or the source expression. A default gap needs an
+insert that omits its column. A check gap needs an accepted write to its
+table and a case that breaks the check. Before freezing, SMT can spend a
+`MaxTestRepairs` repair on a gap the proposal does not plan to cover
+(`gap_coverage_not_planned`, with the gap ID only). This review never
+stops the run. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
