@@ -620,6 +620,19 @@ func (p *scratchParser) columnType() (string, error) {
 			p.decl.bytes = true
 		}
 		return neutralTextKind, p.neutralCollation()
+	case "datetimeoffset":
+		if p.engine != "mssql" {
+			return "", p.invalid("unsupported offset timestamp declaration")
+		}
+		if p.i == len(p.tokens) || p.tokens[p.i].text != "(" {
+			return "", p.invalid("explicit fractional precision required")
+		}
+		return string(OffsetTimestamp), p.optionalTypeLength(0, 6)
+	case "timestamptz":
+		if p.engine != "postgres" {
+			return "", p.invalid("unsupported offset timestamp declaration")
+		}
+		return string(OffsetTimestamp), p.optionalTypeLength(0, 6)
 	case "datetime", "datetime2":
 		if kind == "datetime" && p.engine != "mysql" || kind == "datetime2" && p.engine != "mssql" {
 			return "", p.invalid("unsupported local timestamp declaration")
@@ -688,6 +701,11 @@ func (p *scratchParser) columnType() (string, error) {
 			if err := p.expect("TIME", "ZONE"); err != nil {
 				return "", err
 			}
+		} else if kind == "timestamp" && p.take("WITH") {
+			if err := p.expect("TIME", "ZONE"); err != nil {
+				return "", err
+			}
+			return string(OffsetTimestamp), nil
 		}
 		if kind == "time" {
 			return string(Time), nil

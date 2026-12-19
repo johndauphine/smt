@@ -102,6 +102,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report fields per run. The first sweep's hybrid admission baseline
   is in the feature matrix.
 
+- **Offset timestamps in the AI migration typed scope** (phase 5).
+  PostgreSQL `timestamptz(p)` and SQL Server `datetimeoffset(p)` (p up
+  to 6) are one `offset_timestamp` value kind, compared as an instant in
+  UTC. MySQL targets are refused for such columns. Defaults on offset
+  columns remain catalog gaps.
 - **Booleans in the AI migration typed scope** (phase 5). PostgreSQL
   `boolean`, SQL Server `bit` and MySQL's signed `tinyint(1)` are one
   `boolean` value kind, bound and compared as `true` or `false`, with

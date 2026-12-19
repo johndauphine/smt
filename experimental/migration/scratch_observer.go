@@ -399,6 +399,15 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				default:
 					projection = "CASE " + projection + " WHEN 1 THEN 'true' WHEN 0 THEN 'false' ELSE CAST(" + projection + " AS CHAR) END"
 				}
+			case OffsetTimestamp:
+				// Read the instant as UTC wall-clock time; typedObservation
+				// marks it "Z".
+				switch s.names.Profile.Engine {
+				case "postgres":
+					projection = "CAST((" + projection + " AT TIME ZONE 'UTC') AS pg_catalog.text)"
+				case "mssql":
+					projection = "CONVERT(varchar(33), CAST(SWITCHOFFSET(" + projection + ", '+00:00') AS datetime2(6)), 126)"
+				}
 			case Date, Time, LocalTimestamp:
 				switch s.names.Profile.Engine {
 				case "postgres":
@@ -696,8 +705,12 @@ func typedObservation(kind ValueKind, raw any) (Value, bool) {
 	default:
 		return Value{}, false
 	}
-	if kind == LocalTimestamp && len(text) > 10 && text[10] == ' ' {
+	if (kind == LocalTimestamp || kind == OffsetTimestamp) && len(text) > 10 && text[10] == ' ' {
 		text = text[:10] + "T" + text[11:]
+	}
+	if kind == OffsetTimestamp {
+		// Snapshots project the instant as UTC wall-clock time.
+		text += "Z"
 	}
 	return canonicalTyped(Value{Kind: kind, Text: text}), typedLexical(kind, text)
 }

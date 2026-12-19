@@ -125,6 +125,34 @@ counted type and collation gaps only.
 MySQL sources do not move, because their `tinyint(1)` columns were
 already in the numeric scope.
 
+**After increment C (offset timestamps).** Offset timestamp columns
+joined the typed scope (see [offset timestamps](#offset-timestamps)).
+Admission is still 0 of 18. All catalog gaps:
+
+| Source schema | After booleans | After increment C |
+|---|---|---|
+| CRM, PostgreSQL | 85 | 60 |
+| CRM, MySQL | 96 | 96 |
+| CRM, SQL Server | 79 | 78 |
+| Pagila | 287 | 215 |
+| Sakila | 67 | 67 |
+| Northwind | 38 | 38 |
+
+The largest remaining reasons after increment C:
+
+- **Pagila:** it uses inheritance, partitioned (non-plain) tables and
+  triggers. M4 leaves all three out, so Pagila cannot be admitted in M4.
+- **Northwind:** 16 of its 38 gaps are disabled or untrusted
+  constraints.
+- **The other schemas:**
+  - types still outside the scope: UUIDs, JSON, arrays, `char`, MySQL
+    `enum`/`set`;
+  - non-numeric defaults on columns that are not typed;
+  - typed defaults outside the literal and clock classes (on PostgreSQL,
+    the clock defaults on `timestamptz` columns);
+  - incomplete MySQL `AUTO_INCREMENT` identity definitions;
+  - column features (MySQL `ON UPDATE`, invisible columns).
+
 Bringing the labs up surfaced one product fix. SQL Server 2022 reports
 `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION` as implied
 by database-level `VIEW DEFINITION`. The metadata read-only check now
@@ -401,6 +429,23 @@ so source rows holding 2 to 127 are never seen, and a PostgreSQL
 `boolean` or SQL Server `bit` target could not store them. A reference
 between `tinyint(1)` and a wider integer is now refused, though MySQL
 allows it.
+
+## Offset timestamps
+
+PostgreSQL `timestamptz(p)` and SQL Server `datetimeoffset(p)`, with p
+from 0 to 6, form the `offset_timestamp` value kind. A test value is ISO
+8601 with `Z` or an explicit offset of at most ±14:00, such as
+`{"bind":"offset_timestamp","value":"2024-02-29T23:30:00.5+05:30"}`. It
+is compared as an instant: snapshots read it as UTC wall-clock time, so
+the session time zone does not matter. SQL Server's stored offset is not
+compared.
+
+MySQL has no offset type: its `TIMESTAMP` depends on the session time
+zone. A pair whose target is MySQL is therefore refused for a schema
+holding such a column. Every default on an offset column stays the
+catalog gap `typed_default_or_identity_requires_adapter`: the expression
+renderer maps a PostgreSQL clock default to SQL Server `SYSDATETIME()`,
+local wall-clock time, so the instant could not be verified.
 
 ## Additional PostgreSQL coverage
 

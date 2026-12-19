@@ -310,7 +310,7 @@ func validInput(v Value, catalog Catalog, insertCounts map[string]int) bool {
 	case Int64:
 		_, err := strconv.ParseInt(v.Text, 10, 64)
 		return err == nil && validNumber(v.Text) && v.From == "" && v.Column == ""
-	case Text, Bytes, Date, Time, LocalTimestamp, Boolean:
+	case Text, Bytes, Date, Time, LocalTimestamp, Boolean, OffsetTimestamp:
 		return v.From == "" && v.Column == "" && typedLexical(v.Kind, v.Text)
 	case Reference:
 		table, ok := catalog.table(v.From)

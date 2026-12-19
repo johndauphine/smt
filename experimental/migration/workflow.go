@@ -31,7 +31,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS), local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS) and boolean ("true" or "false") for boolean, bit and tinyint(1) columns. All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS), local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS) boolean ("true" or "false") for boolean, bit and tinyint(1) columns, and offset_timestamp for TIMESTAMP WITH TIME ZONE or DATETIMEOFFSET (YYYY-MM-DDTHH:MM:SS with Z or an explicit offset such as +05:30, at most ±14:00; compared as an instant). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
 // Plan runs whole-script AI migration: the test author freezes a suite, the
 // translator writes complete candidates, and each one is rehearsed in scratch
@@ -626,11 +626,11 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text that is not neutral, binary and local timestamps use exactly these target declarations respectively: "
 			switch r.TargetEngine {
 			case "postgres":
-				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE.`
+				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE. Declare offset timestamps as TIMESTAMP(p) WITH TIME ZONE.`
 			case "mysql":
 				r.Instructions += "LONGTEXT CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation + ", LONGBLOB, DATETIME(p)."
 			case "mssql":
-				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p)."
+				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p). Declare offset timestamps as DATETIMEOFFSET(p)."
 			}
 		}
 		r.TargetNames = slices.Clone(b.TargetNames.Names)

@@ -1152,6 +1152,22 @@ true.
 - MySQL `TIMESTAMP` stays out, because it depends on the session time
   zone. Pairs whose target would hold such a column in MySQL stay refused.
 
+*As implemented:*
+
+- **Precision:** scales 0 to 6 only. SQL Server `datetimeoffset(7)` stays
+  a gap.
+- **Values:** test values carry `Z` or an explicit `±HH:MM` offset of
+  at most ±14:00, and must fall in years 0001 to 9999 in UTC.
+- **Snapshots:** they read the instant as UTC wall-clock time. On
+  PostgreSQL that is `AT TIME ZONE 'UTC'`; on SQL Server it is
+  `SWITCHOFFSET` to `+00:00`. Comparison is therefore independent of the
+  session zone. SQL Server's stored offset is not compared.
+- **Defaults:** every default on an offset column, clocks included, stays
+  a catalog gap. The production expression renderer turns a PostgreSQL
+  `now()` default into SQL Server `SYSDATETIME()`. On a `datetimeoffset`
+  column that is local wall-clock time tagged `+00:00`, so the labels
+  could not verify the instant.
+
 **D. UUIDs.**
 
 - A new value kind, `uuid`: lowercase 8-4-4-4-12, compared by value.

@@ -226,12 +226,14 @@ python3 labs/loopback/smtlab.py down
 
 - Increments A (neutral text), B (typed defaults) and booleans are
   committed and approved by the independent reviewer. Booleans is
-  5a9bc79; later commits on the branch are documentation or increment C.
-- Sweep `increment-booleans`: 0/18 admitted. The gap counts are in the
-  feature matrix.
-- Next: increment C (offset timestamps), then the open decision below,
-  then optionally D (UUIDs), then M5 live runs. Each live batch needs the
-  owner's go-ahead.
+  5a9bc79.
+- Increment C (offset timestamps) is committed after them. Check the
+  branch log for whether its review has been recorded.
+- Sweep `increment-c`: 0/18 admitted. The gap counts and the largest
+  remaining reasons are in the feature matrix. Pagila cannot be admitted
+  within M4, because of inheritance, partitions and triggers.
+- Next: the open decision below, then optionally D (UUIDs), then M5 live
+  runs. Each live batch needs the owner's go-ahead.
 
 ## Resuming M4
 

@@ -81,7 +81,7 @@ func describeValue(v Value) string {
 	switch v.Kind {
 	case Null:
 		return "NULL"
-	case Text, Bytes, Date, Time, LocalTimestamp, Boolean:
+	case Text, Bytes, Date, Time, LocalTimestamp, Boolean, OffsetTimestamp:
 		return string(v.Kind) + " " + v.Text
 	default:
 		return v.Text

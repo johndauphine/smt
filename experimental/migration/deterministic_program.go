@@ -456,6 +456,12 @@ func programTypedColumn(source string, shape typedShape, column driver.Column) (
 		}
 	case Date:
 		column.DataType = "date"
+	case OffsetTimestamp:
+		column.DataType = map[string]string{"mssql": "datetimeoffset", "postgres": "timestamp with time zone"}[source]
+		if column.DataType == "" {
+			return driver.Column{}, fmt.Errorf("offset timestamps have no %s shape", source)
+		}
+		column.DatetimePrecision = &scale
 	case Boolean:
 		// The names smt create's readers report; MySQL marks tinyint(1)
 		// through DisplayWidth.

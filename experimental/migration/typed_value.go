@@ -16,7 +16,7 @@ var postgresTypeNames = []string{"text", "varchar", "bytea", "date", "time", "ti
 
 func boundKind(kind ValueKind) bool {
 	switch kind {
-	case Int64, Text, Bytes, Date, Time, LocalTimestamp, Boolean:
+	case Int64, Text, Bytes, Date, Time, LocalTimestamp, Boolean, OffsetTimestamp:
 		return true
 	default:
 		return false
@@ -37,9 +37,48 @@ func typedLexical(kind ValueKind, text string) bool {
 		return temporalValue(kind, text)
 	case Boolean:
 		return text == "true" || text == "false"
+	case OffsetTimestamp:
+		_, ok := offsetInstant(text)
+		return ok
 	default:
 		return false
 	}
+}
+
+// maxOffsetMinutes is the widest offset both PostgreSQL and SQL Server
+// datetimeoffset accept: ±14:00.
+const maxOffsetMinutes = 14 * 60
+
+// offsetInstant parses an offset timestamp: a local timestamp as
+// temporalValue accepts it, then "Z" or ±HH:MM. The instant must fall in
+// years 0001 to 9999 in UTC, where every engine can hold it.
+func offsetInstant(text string) (time.Time, bool) {
+	base := strings.TrimSuffix(text, "Z")
+	if base == text {
+		if len(text) < 6 {
+			return time.Time{}, false
+		}
+		base = text[:len(text)-6]
+		offset := text[len(text)-6:]
+		if offset[0] != '+' && offset[0] != '-' || offset[3] != ':' {
+			return time.Time{}, false
+		}
+		h, herr := strconv.Atoi(offset[1:3])
+		m, merr := strconv.Atoi(offset[4:6])
+		if herr != nil || merr != nil || !ddlDigit(offset[1]) || !ddlDigit(offset[2]) ||
+			!ddlDigit(offset[4]) || !ddlDigit(offset[5]) || m > 59 || h*60+m > maxOffsetMinutes {
+			return time.Time{}, false
+		}
+	}
+	if !temporalValue(LocalTimestamp, base) {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return time.Time{}, false
+	}
+	utc := parsed.UTC()
+	return utc, utc.Year() >= 1 && utc.Year() <= 9999
 }
 
 func temporalValue(kind ValueKind, value string) bool {
@@ -342,6 +381,9 @@ func binaryTypedShape(engine string, col ColumnFact) (typedShape, bool) {
 			}
 			if col.TimeScale != nil && *col.TimeScale >= 0 && *col.TimeScale <= 6 {
 				n := *col.TimeScale
+				if engine == "mssql" && typ == "datetimeoffset" {
+					return typedShape{kind: OffsetTimestamp, timeScale: n}, true
+				}
 				if engine == "mssql" && typ == "datetime2" ||
 					engine == "mysql" && (typ == fmt.Sprintf("datetime(%d)", n) || n == 0 && typ == "datetime") {
 					return typedShape{kind: LocalTimestamp, timeScale: n}, true
@@ -384,6 +426,10 @@ func binaryTypedShape(engine string, col ColumnFact) (typedShape, bool) {
 	case "date":
 		if !mod && col.Collation == "" {
 			return typedShape{kind: Date}, true
+		}
+	case "timestamp with time zone":
+		if col.Collation == "" && col.TimeScale != nil && *col.TimeScale >= 0 && *col.TimeScale <= 6 {
+			return typedShape{kind: OffsetTimestamp, timeScale: *col.TimeScale}, true
 		}
 	case "time without time zone", "timestamp without time zone":
 		if col.Collation == "" && col.TimeScale != nil && *col.TimeScale >= 0 && *col.TimeScale <= 6 {
@@ -458,6 +504,14 @@ func scratchTypeSQL(engine string, col ColumnFact) (string, error) {
 			return fmt.Sprintf("DATETIME(%d)", shape.timeScale), nil
 		}
 		return fmt.Sprintf("TIMESTAMP(%d) WITHOUT TIME ZONE", shape.timeScale), nil
+	case OffsetTimestamp:
+		switch engine {
+		case "mssql":
+			return fmt.Sprintf("DATETIMEOFFSET(%d)", shape.timeScale), nil
+		case "postgres":
+			return fmt.Sprintf("TIMESTAMP(%d) WITH TIME ZONE", shape.timeScale), nil
+		}
+		return "", fmt.Errorf("offset timestamps have no %s shape", engine)
 	default:
 		panic("unexpected typed domain")
 	}
@@ -490,7 +544,9 @@ func nativeValue(value Value) (any, error) {
 	switch value.Kind {
 	case Int64:
 		return (Parameter{Value: value}).NativeInt64()
-	case Text, Date, Time, LocalTimestamp:
+	case Text, Date, Time, LocalTimestamp, OffsetTimestamp:
+		// Engines parse an offset timestamp's explicit offset, so the
+		// instant does not depend on the session time zone.
 		if typedLexical(value.Kind, value.Text) {
 			return value.Text, nil
 		}
@@ -509,6 +565,13 @@ func nativeValue(value Value) (any, error) {
 }
 
 func canonicalTyped(value Value) Value {
+	if value.Kind == OffsetTimestamp {
+		// Compare as an instant: UTC, trailing fractional zeros trimmed.
+		if instant, ok := offsetInstant(value.Text); ok {
+			value.Text = instant.Format("2006-01-02T15:04:05.999999") + "Z"
+		}
+		return value
+	}
 	if value.Kind == Time || value.Kind == LocalTimestamp {
 		if base, frac, ok := strings.Cut(value.Text, "."); ok {
 			frac = strings.TrimRight(frac, "0")
@@ -530,6 +593,8 @@ func temporalCast(placeholder string, kind ValueKind) string {
 		native = "time without time zone"
 	case LocalTimestamp:
 		native = "timestamp without time zone"
+	case OffsetTimestamp:
+		native = "timestamp with time zone"
 	default:
 		return placeholder
 	}
@@ -543,6 +608,13 @@ func typedPairAllowed(c Catalog, target string) bool {
 		return true
 	}
 	for _, t := range c.Tables {
+		// MySQL has no offset timestamp: its TIMESTAMP reads back in the
+		// session time zone. A pair that would hold one there is refused.
+		for _, col := range t.ColumnFacts {
+			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == OffsetTimestamp && target == "mysql" {
+				return false
+			}
+		}
 		// Neutral text shares its length unit and comparison semantics on
 		// every engine, but keys and rows still meet byte limits. A
 		// cross-engine key may hold no unbounded neutral column, and must fit
