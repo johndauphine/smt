@@ -311,18 +311,18 @@ the same day, which found the check-predicate injection described below.
   `req.SourceCatalog` that passed `assessFacts`. Callers, including the
   CLI, only choose the deterministic author. They never pass a plan, SQL
   or names.
-- **One pure renderer, no side effects, no AI.** Rendering goes through a
-  new pure function in `internal/ddl`. It turns tables into ordered,
-  classified statements with no I/O, state writes, artifacts, review,
-  diagnosis or `--apply-suggested` expressions. `renderDDLPlan` is
-  refactored to call the same function, so `smt create` and scratch share
-  one pipeline. The review, diagnosis and `--apply-suggested` hooks stay
-  in `renderDDLPlan`, wrapped around the pure function per object.
-  `schema.sql` and manifest goldens must be byte-identical for all nine
-  pairs and each create flag combination, with statement order and
-  `RendererVersion` unchanged. The
-  function returns the object names it emitted, including the inline
-  primary key, so names are never recomputed separately.
+- **One renderer, no side effects, no AI.** The program calls the same
+  `ddl.Renderer` methods that `smt create` calls (`CreateTableWithFidelity`,
+  `CreateIndexDDL`, `CreateForeignKeyDDL` and
+  `CreateCheckConstraintDDL`), in the same order: tables, then indexes,
+  foreign keys and checks. `renderDDLPlan` only wraps those methods with
+  source loading, state writes, artifacts, review, diagnosis and
+  `--apply-suggested`, so it needs no refactor, and none of those hooks
+  can reach a program. Render options are constants: unknown types are
+  refused, the fidelity profile is `legacy` and the source dialect is the
+  catalog's engine. The program records the object names it emitted,
+  including the inline primary key, so names are never recomputed
+  separately.
 - **Hostile source text.** The catalog is not trusted input. `Verify`'s
   reader is caller-implemented, and a replay catalog comes from the
   caller's bundle. The second review showed that a check predicate such as
@@ -332,9 +332,12 @@ the same day, which found the check-predicate injection described below.
   every direction, must parse into an `expr` tree with no `Raw` node. The
   string-rewrite fallback is refused outright, as are schema-qualified
   function calls and sequence references. After rendering, each statement
-  must start with the keyword its kind expects and contain no `;` outside
-  literals and quoted identifiers. The render path is fuzzed with hostile
-  catalogs. Identifiers are quoted with escaping by the renderer.
+  must start with the exact unqualified prefix its kind produces for its
+  own table and object, and contain no `;`, comment or backslash outside
+  literals and quoted identifiers. Backslashes are refused everywhere,
+  because their meaning inside literals differs between engines and
+  settings. The render path is fuzzed with hostile catalogs. Identifiers
+  are quoted with escaping by the renderer.
 - **Closed type shapes.** The catalog-to-table conversion maps each column
   from a closed set of type shapes per engine (name, length, precision,
   scale, fractional seconds). It never copies `NativeType` text into the
