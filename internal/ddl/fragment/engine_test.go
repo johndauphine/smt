@@ -384,6 +384,7 @@ func TestEngineReservedWords(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read keywords: %v", err)
 			}
+			defer rows.Close()
 			var bare []string
 			for rows.Next() {
 				var word string
@@ -400,6 +401,7 @@ func TestEngineReservedWords(t *testing.T) {
 				}
 			}
 			if err := rows.Err(); err != nil {
+				_ = rows.Close()
 				t.Fatalf("read keywords: %v", err)
 			}
 			_ = rows.Close()

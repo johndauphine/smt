@@ -94,6 +94,23 @@ func FuzzCheck(f *testing.F) {
 						t.Fatalf("%s %s: accepted byte 0x%02x outside literals", target, kind, bare[i])
 					}
 				}
+				// The wrapper invariant: parentheses outside literals
+				// balance and never close one SMT opened.
+				depth := 0
+				for i := 0; i < len(bare); i++ {
+					switch bare[i] {
+					case '(':
+						depth++
+					case ')':
+						depth--
+					}
+					if depth < 0 {
+						t.Fatalf("%s %s: accepted text closes an outer parenthesis", target, kind)
+					}
+				}
+				if depth != 0 {
+					t.Fatalf("%s %s: accepted text leaves a parenthesis open", target, kind)
+				}
 				if target != "postgres" && strings.Contains(bare, "||") {
 					t.Fatalf("%s %s: accepted ||", target, kind)
 				}

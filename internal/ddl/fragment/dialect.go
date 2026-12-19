@@ -24,6 +24,12 @@ type dialect struct {
 	foldLower bool
 	// notParen requires NOT's operand to be parenthesised (MySQL).
 	notParen bool
+	// sqlcmdVars refuses "$(" inside literals and quoted identifiers,
+	// which sqlcmd would expand (SQL Server).
+	sqlcmdVars bool
+	// noFilter refuses index-filter gaps: the target has no partial
+	// indexes (MySQL).
+	noFilter bool
 	// columnShape is the shape of a column reference and of NULL: either
 	// shape where the target has a boolean type, a value on SQL Server,
 	// where a predicate can never be a bare column.
@@ -140,7 +146,7 @@ func words(list string) map[string]bool { return set(strings.Fields(list)...) }
 // pgReserved is PostgreSQL 16's pg_get_keywords() with catcode R, T or C
 // (every keyword that is not fully unreserved), plus the SQL/JSON words
 // later releases reserve.
-const pgReserved = `ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC AUTHORIZATION BETWEEN BIGINT BINARY BIT BOOLEAN BOTH CASE CAST CHAR CHARACTER CHECK COALESCE COLLATE COLLATION COLUMN CONCURRENTLY CONSTRAINT CREATE CROSS CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEC DECIMAL DEFAULT DEFERRABLE DESC DISTINCT DO ELSE END EXCEPT EXISTS EXTRACT FALSE FETCH FLOAT FOR FOREIGN FREEZE FROM FULL GRANT GREATEST GROUP GROUPING HAVING ILIKE IN INITIALLY INNER INOUT INT INTEGER INTERSECT INTERVAL INTO IS ISNULL JOIN JSON_ARRAY JSON_ARRAYAGG JSON_OBJECT JSON_OBJECTAGG LATERAL LEADING LEAST LEFT LIKE LIMIT LOCALTIME LOCALTIMESTAMP NATIONAL NATURAL NCHAR NONE NORMALIZE NOT NOTNULL NULL NULLIF NUMERIC OFFSET ON ONLY OR ORDER OUT OUTER OVERLAPS OVERLAY PLACING POSITION PRECISION PRIMARY REAL REFERENCES RETURNING RIGHT ROW SELECT SESSION_USER SETOF SIMILAR SMALLINT SOME SUBSTRING SYMMETRIC SYSTEM_USER TABLE TABLESAMPLE THEN TIME TIMESTAMP TO TRAILING TREAT TRIM TRUE UNION UNIQUE USER USING VALUES VARCHAR VARIADIC VERBOSE WHEN WHERE WINDOW WITH XMLATTRIBUTES XMLCONCAT XMLELEMENT XMLEXISTS XMLFOREST XMLNAMESPACES XMLPARSE XMLPI XMLROOT XMLSERIALIZE XMLTABLE JSON JSON_EXISTS JSON_QUERY JSON_SCALAR JSON_SERIALIZE JSON_TABLE JSON_VALUE MERGE_ACTION SYSTEM_USER`
+const pgReserved = `ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC AUTHORIZATION BETWEEN BIGINT BINARY BIT BOOLEAN BOTH CASE CAST CHAR CHARACTER CHECK COALESCE COLLATE COLLATION COLUMN CONCURRENTLY CONSTRAINT CREATE CROSS CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEC DECIMAL DEFAULT DEFERRABLE DESC DISTINCT DO ELSE END EXCEPT EXISTS EXTRACT FALSE FETCH FLOAT FOR FOREIGN FREEZE FROM FULL GRANT GREATEST GROUP GROUPING HAVING ILIKE IN INITIALLY INNER INOUT INT INTEGER INTERSECT INTERVAL INTO IS ISNULL JOIN JSON_ARRAY JSON_ARRAYAGG JSON_OBJECT JSON_OBJECTAGG LATERAL LEADING LEAST LEFT LIKE LIMIT LOCALTIME LOCALTIMESTAMP NATIONAL NATURAL NCHAR NONE NORMALIZE NOT NOTNULL NULL NULLIF NUMERIC OFFSET ON ONLY OR ORDER OUT OUTER OVERLAPS OVERLAY PLACING POSITION PRECISION PRIMARY REAL REFERENCES RETURNING RIGHT ROW SELECT SESSION_USER SETOF SIMILAR SMALLINT SOME SUBSTRING SYMMETRIC SYSTEM_USER TABLE TABLESAMPLE THEN TIME TIMESTAMP TO TRAILING TREAT TRIM TRUE UNION UNIQUE USER USING VALUES VARCHAR VARIADIC VERBOSE WHEN WHERE WINDOW WITH XMLATTRIBUTES XMLCONCAT XMLELEMENT XMLEXISTS XMLFOREST XMLNAMESPACES XMLPARSE XMLPI XMLROOT XMLSERIALIZE XMLTABLE JSON JSON_EXISTS JSON_QUERY JSON_SCALAR JSON_SERIALIZE JSON_TABLE JSON_VALUE MERGE_ACTION`
 
 // mssqlReserved is SQL Server's documented reserved keyword list. Client
 // commands such as sqlcmd's GO need no entry: they act only at the start of
@@ -192,7 +198,6 @@ var dialects = map[string]*dialect{
 			"RTRIM": {min: 1, max: 2}, "SUBSTR": {min: 2, max: 3},
 			"LEFT": {min: 2, max: 2}, "RIGHT": {min: 2, max: 2},
 			"REPLACE": {min: 3, max: 3}, "CONCAT": {min: 1, max: maxArgs},
-			"LPAD": {min: 2, max: 3}, "RPAD": {min: 2, max: 3},
 			"STRPOS": {min: 2, max: 2}, "MD5": {min: 1, max: 1},
 			"NOW": {min: 0, max: 0}, "CLOCK_TIMESTAMP": {min: 0, max: 0},
 			"STATEMENT_TIMESTAMP":   {min: 0, max: 0},
@@ -222,6 +227,7 @@ var dialects = map[string]*dialect{
 	"mssql": {
 		name:      "mssql",
 		quoteOpen: '[', quoteClose: ']',
+		sqlcmdVars:  true,
 		columnShape: shapeValue,
 		niladic:     map[string]bool{"CURRENT_TIMESTAMP": false},
 		reserved:    words(mssqlReserved),
@@ -238,8 +244,7 @@ var dialects = map[string]*dialect{
 			"SUBSTRING": {min: 3, max: 3}, "LEFT": {min: 2, max: 2},
 			"RIGHT": {min: 2, max: 2}, "REPLACE": {min: 3, max: 3},
 			"CONCAT": {min: 2, max: maxArgs}, "CHARINDEX": {min: 2, max: 3},
-			"REPLICATE": {min: 2, max: 2},
-			"GETDATE":   {min: 0, max: 0}, "GETUTCDATE": {min: 0, max: 0},
+			"GETDATE": {min: 0, max: 0}, "GETUTCDATE": {min: 0, max: 0},
 			"SYSDATETIME": {min: 0, max: 0}, "SYSUTCDATETIME": {min: 0, max: 0},
 			"SYSDATETIMEOFFSET": {min: 0, max: 0}, "NEWID": {min: 0, max: 0},
 			"DATEADD":  {min: 3, max: 3, unit: mssqlUnits},
@@ -266,6 +271,7 @@ var dialects = map[string]*dialect{
 	"mysql": {
 		name:      "mysql",
 		quoteOpen: '`', quoteClose: '`',
+		noFilter:    true,
 		booleans:    true,
 		notParen:    true,
 		columnShape: shapeAny,
@@ -290,8 +296,7 @@ var dialects = map[string]*dialect{
 			"SUBSTRING": {min: 2, max: 3}, "SUBSTR": {min: 2, max: 3},
 			"LEFT": {min: 2, max: 2}, "RIGHT": {min: 2, max: 2},
 			"REPLACE": {min: 3, max: 3}, "CONCAT": {min: 1, max: maxArgs},
-			"CONCAT_WS": {min: 2, max: maxArgs}, "LPAD": {min: 3, max: 3},
-			"RPAD": {min: 3, max: 3}, "LOCATE": {min: 2, max: 3},
+			"CONCAT_WS": {min: 2, max: maxArgs}, "LOCATE": {min: 2, max: 3},
 			"NOW":           {max: 1, precision: true},
 			"CURTIME":       {max: 1, precision: true},
 			"UTC_TIMESTAMP": {max: 1, precision: true},

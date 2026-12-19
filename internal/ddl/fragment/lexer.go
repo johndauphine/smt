@@ -65,7 +65,7 @@ func lex(d *dialect, text string) ([]token, *Refusal) {
 		case c == '#':
 			return nil, refuse(CodeComment, i)
 		case c == '\'':
-			end, err := lexString(text, i)
+			end, err := lexString(d, text, i)
 			if err != nil {
 				return nil, err
 			}
@@ -98,7 +98,7 @@ func lex(d *dialect, text string) ([]token, *Refusal) {
 			toks = append(toks, token{kind: tWord, text: text[i:end], off: i, end: end})
 			i = end
 		case c == d.quoteOpen:
-			name, end, err := lexQuoted(text, i, d.quoteOpen, d.quoteClose)
+			name, end, err := lexQuoted(d, text, i)
 			if err != nil {
 				return nil, err
 			}
@@ -139,7 +139,7 @@ func isWordPart(c byte) bool { return isWordStart(c) || c >= '0' && c <= '9' }
 // refused because MySQL treats them as escapes unless NO_BACKSLASH_ESCAPES
 // is set, so their meaning depends on session state. Control characters
 // are refused; other UTF-8 text is allowed inside the literal.
-func lexString(text string, i int) (int, *Refusal) {
+func lexString(d *dialect, text string, i int) (int, *Refusal) {
 	j := i + 1
 	for j < len(text) {
 		c := text[j]
@@ -154,6 +154,10 @@ func lexString(text string, i int) (int, *Refusal) {
 			}
 			return j + 1, nil
 		case c == '\\' || c < 0x20 || c == 0x7f:
+			return 0, refuse(CodeLiteral, j)
+		case d.sqlcmdVars && c == '$' && j+1 < len(text) && text[j+1] == '(':
+			// sqlcmd expands $(VAR) even inside literals, environment
+			// variables included, when a saved script is run through it.
 			return 0, refuse(CodeLiteral, j)
 		}
 		j++
@@ -192,7 +196,8 @@ func lexNumber(text string, i int) (int, *Refusal) {
 // lexQuoted scans a quoted identifier in the target's own quotes. A
 // doubled closing quote is the only escape. The decoded name must be
 // non-empty, at most maxWord bytes and free of control characters.
-func lexQuoted(text string, i int, open, close byte) (string, int, *Refusal) {
+func lexQuoted(d *dialect, text string, i int) (string, int, *Refusal) {
+	open, close := d.quoteOpen, d.quoteClose
 	var b strings.Builder
 	j := i + 1
 	for j < len(text) {
@@ -210,6 +215,8 @@ func lexQuoted(text string, i int, open, close byte) (string, int, *Refusal) {
 			}
 			return name, j + 1, nil
 		case c < 0x20 || c == 0x7f:
+			return "", 0, refuse(CodeIdentifier, j)
+		case d.sqlcmdVars && c == '$' && j+1 < len(text) && text[j+1] == '(':
 			return "", 0, refuse(CodeIdentifier, j)
 		case c == open && open != close:
 			// "[a[b]" is legal SQL Server, but nothing needs it.
@@ -233,7 +240,9 @@ func lexQuoted(text string, i int, open, close byte) (string, int, *Refusal) {
 // a run are refused as comments.
 func lexOperator(d *dialect, text string, i int) (string, int, *Refusal) {
 	end := i
-	for end < len(text) && strings.IndexByte(operatorChars, text[end]) >= 0 {
+	// A run ends at the target's own identifier quote: MySQL's backtick is
+	// also an operator character, and `a`*`b` must still lex.
+	for end < len(text) && text[end] != d.quoteOpen && strings.IndexByte(operatorChars, text[end]) >= 0 {
 		end++
 	}
 	run := text[i:end]

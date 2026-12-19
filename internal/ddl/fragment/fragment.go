@@ -25,7 +25,7 @@
 //   - Names refer only to the gap table's own columns. Bare names match
 //     exactly, after lower-casing on PostgreSQL. A bare word the target
 //     reserves is never a column; a column with such a name is quoted.
-//   - Functions come from a per-target allowlist with fixed arities, and
+//   - Functions come from a per-target allowlist with bounded arities, and
 //     the "(" must follow the name directly, since MySQL parses "NOW ()"
 //     differently. Quoted or qualified function names are refused.
 //   - Types come from a per-target allowlist with bounded arguments.
@@ -40,7 +40,6 @@ package fragment
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -101,7 +100,7 @@ const (
 // Codes is the registry of refusal codes: each code's meaning and the
 // remedy a model or operator can apply.
 var Codes = map[Code]string{
-	CodeContext:    "The gap context is invalid (unknown target or kind, or no columns). Remedy: an SMT bug; report it.",
+	CodeContext:    "The gap context is invalid (unknown target or kind, an index filter on a target without partial indexes, or no columns). Remedy: an SMT bug; report it.",
 	CodeEmpty:      "The fragment is empty or only whitespace. Remedy: return one expression or type.",
 	CodeTooLong:    "The fragment exceeds 4 KiB. Remedy: return a shorter expression.",
 	CodeEncoding:   "The fragment is not valid UTF-8. Remedy: return plain UTF-8 text.",
@@ -145,8 +144,14 @@ func Check(text string, c Context) error {
 
 func check(text string, c Context) *Refusal {
 	d, ok := dialects[c.Target]
-	if !ok || !c.Kind.Valid() || c.Kind != gaps.Type && !validColumns(c.Columns) {
+	if !ok || !c.Kind.Valid() || (c.Kind == gaps.IndexFilter && d.noFilter) {
 		return refuse(CodeContext, 0)
+	}
+	var columns map[string]bool
+	if c.Kind != gaps.Type {
+		if columns, ok = columnSet(c.Columns); !ok {
+			return refuse(CodeContext, 0)
+		}
 	}
 	switch {
 	case strings.TrimSpace(text) == "":
@@ -163,7 +168,7 @@ func check(text string, c Context) *Refusal {
 	if len(toks) > MaxTokens+1 { // the end-of-text token is not counted
 		return refuse(CodeLimit, toks[MaxTokens].off)
 	}
-	p := &parser{d: d, toks: toks, columns: c.Columns}
+	p := &parser{d: d, toks: toks, columns: columns}
 	switch c.Kind {
 	case gaps.Type:
 		err = p.typeName(false)
@@ -186,19 +191,20 @@ func check(text string, c Context) *Refusal {
 	return err
 }
 
-// validColumns requires a non-empty list of distinct, non-empty names
-// without NUL bytes. Names are compared as the target would compare them
-// when a fragment is resolved, so duplicates are refused here.
-func validColumns(columns []string) bool {
+// columnSet builds the set of the gap table's column names. It requires a
+// non-empty list of distinct, non-empty, valid UTF-8 names without NUL
+// bytes. Fragments match these names exactly (after lower-casing a bare
+// PostgreSQL word), so exact duplicates are a malformed context.
+func columnSet(columns []string) (map[string]bool, bool) {
 	if len(columns) == 0 {
-		return false
+		return nil, false
 	}
-	seen := make([]string, 0, len(columns))
+	set := make(map[string]bool, len(columns))
 	for _, col := range columns {
-		if col == "" || strings.ContainsRune(col, 0) || !utf8.ValidString(col) || slices.Contains(seen, col) {
-			return false
+		if col == "" || strings.ContainsRune(col, 0) || !utf8.ValidString(col) || set[col] {
+			return nil, false
 		}
-		seen = append(seen, col)
+		set[col] = true
 	}
-	return true
+	return set, true
 }

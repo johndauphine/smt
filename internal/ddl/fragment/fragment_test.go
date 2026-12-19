@@ -101,6 +101,13 @@ var acceptedCases = []fragmentCase{
 	{"mysql", gaps.Check, "(`amount` >= 0)", ""},
 	{"mysql", gaps.Check, "status IN ('a', 'b') AND qty BETWEEN 0 AND 5", ""},
 	{"mysql", gaps.Check, "NOT (amount < 0)", ""},
+	{"mysql", gaps.Check, "NOT (amount < 0) AND (NOT (qty > 1) OR flag)", ""},
+	{"mysql", gaps.Computed, "`amount`*`qty`", ""},
+	{"mysql", gaps.Check, "`amount`>=`qty`", ""},
+	{"mysql", gaps.Computed, "-`amount`", ""},
+	{"mssql", gaps.Default, "'$5 (cash)'", ""},
+	{"mssql", gaps.Check, "NOT NOT amount < 0", ""},
+	{"mssql", gaps.Default, "+ + 1", ""},
 	{"mysql", gaps.Check, "flag", ""},
 
 	// Type declarations.
@@ -277,6 +284,19 @@ var refusedCases = []fragmentCase{
 	{"postgres", gaps.Default, "1 AS x", CodeSyntax},
 	{"postgres", gaps.Default, "abs(1,)", CodeSyntax},
 	{"mysql", gaps.Check, "NOT amount < 0", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (amount) < 0", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (amount) IS NULL", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (qty) BETWEEN 1 AND 2", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (qty) IN (1, 2)", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (name) LIKE 'a%'", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (qty) + 1 > 0", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (flag) = TRUE", CodeSyntax},
+	{"mysql", gaps.Check, "NOT (qty + 1)", CodeShape},
+	{"mysql", gaps.IndexFilter, "qty > 0", CodeContext},
+	{"mssql", gaps.Default, "'$(SMT_MASTER_KEY)'", CodeLiteral},
+	{"mssql", gaps.Default, "[$(X)]", CodeIdentifier},
+	{"postgres", gaps.Default, "lpad('x', 1000000000, 'y')", CodeFunction},
+	{"mssql", gaps.Default, "REPLICATE('x', 2)", CodeFunction},
 	{"postgres", gaps.Default, "INTERVAL 1 day", CodeSyntax},
 
 	// Shape.

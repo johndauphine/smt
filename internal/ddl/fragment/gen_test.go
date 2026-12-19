@@ -33,6 +33,9 @@ func (g *generator) fragment() (gaps.Kind, string) {
 	case 2:
 		return gaps.Check, g.predicate(genDepth)
 	case 3:
+		if g.target == "mysql" { // no partial indexes
+			return gaps.Check, g.predicate(genDepth)
+		}
 		return gaps.IndexFilter, g.predicate(genDepth)
 	default:
 		return gaps.Type, g.pick(g.typeNames())

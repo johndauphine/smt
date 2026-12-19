@@ -27,7 +27,7 @@ type parser struct {
 	toks    []token
 	pos     int
 	depth   int
-	columns []string
+	columns map[string]bool
 }
 
 func (p *parser) peek() token { return p.toks[p.pos] }
@@ -162,16 +162,34 @@ func (p *parser) not() (shape, *Refusal) {
 		return p.predicate()
 	}
 	p.next()
-	if p.d.notParen && !p.isOp("(") {
-		// MySQL's HIGH_NOT_PRECEDENCE mode changes what an unparenthesised
-		// NOT applies to, so its operand must be parenthesised.
-		return 0, refuse(CodeSyntax, p.peek().off)
-	}
 	if err := p.enter(); err != nil {
 		return 0, err
 	}
 	defer p.leave()
 	off := p.peek().off
+	if p.d.notParen {
+		// MySQL's HIGH_NOT_PRECEDENCE mode changes what an unparenthesised
+		// NOT applies to, so NOT takes exactly one parenthesised predicate
+		// and nothing may extend it: "NOT (a) < 0" is refused.
+		if err := p.expectOp("("); err != nil {
+			return 0, err
+		}
+		s, err := p.expr()
+		if err != nil {
+			return 0, err
+		}
+		if err := p.need(s, shapeBool, off); err != nil {
+			return 0, err
+		}
+		if err := p.expectOp(")"); err != nil {
+			return 0, err
+		}
+		if t := p.peek(); t.kind == tOp && t.text != ")" && t.text != "," || p.isWord("IS") ||
+			p.isWord("IN") || p.isWord("BETWEEN") || p.isWord("LIKE") || p.isWord("NOT") {
+			return 0, refuse(CodeSyntax, t.off)
+		}
+		return shapeBool, nil
+	}
 	s, err := p.not()
 	if err != nil {
 		return 0, err
@@ -375,7 +393,7 @@ func (p *parser) primary() (shape, *Refusal) {
 			return 0, refuse(CodeFunction, t.off)
 		}
 		p.next()
-		if !slices.Contains(p.columns, t.text) {
+		if !p.columns[t.text] {
 			return 0, refuse(CodeColumn, t.off)
 		}
 		return p.d.columnShape, nil
@@ -460,7 +478,7 @@ func (p *parser) word() (shape, *Refusal) {
 	if p.d.foldLower {
 		name = strings.ToLower(name)
 	}
-	if !slices.Contains(p.columns, name) {
+	if !p.columns[name] {
 		return 0, refuse(CodeColumn, t.off)
 	}
 	return p.d.columnShape, nil

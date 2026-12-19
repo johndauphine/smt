@@ -583,11 +583,13 @@ gap's own table. The grammar is positive and closed.
   - control characters, and non-ASCII outside literals;
   - MySQL's `||`.
 - **Columns** must be the gap table's own columns.
-- **Functions** come from a per-target allowlist with fixed arities: pure
+- **Functions** come from a per-target allowlist with bounded arities: pure
   numeric, string and date functions, the target's clock and UUID
   generators, `COALESCE`, `NULLIF` and `CASE`. Nothing with side
-  effects, session state, file or network access, sequences or
-  subqueries is allowed.
+  effects, file or network access, sequences or subqueries is allowed,
+  and nothing reads or changes session or server state by name. Some
+  results still depend on session settings, such as the time zone,
+  `DATEFIRST` or `lc_time`; the behavioural suite judges those.
 - **Types** come from a per-target allowlist with bounded arguments. That
   covers `CAST` targets and type gaps.
 - **Limits:** 4 KiB, 512 tokens and nesting depth 32.
@@ -682,7 +684,7 @@ Context{Target, Kind, Columns})` returns nil or a `*Refusal` with a fixed
 code and a byte offset. The `Codes` registry gives each code's meaning
 and a remedy, so a refusal can go back to a model as is.
 
-The build refines the design in five places:
+The build refines the design in six places:
 
 - **One line.** Line breaks are refused, along with every other control
   character outside a literal. A fragment can never start a line of a
@@ -706,9 +708,16 @@ The build refines the design in five places:
   - A function name must be followed directly by `(`, since MySQL parses
     `NOW ()` differently.
   - Quoted and qualified function names are refused.
-  - MySQL's `NOT` must take a parenthesised operand, because
-    `HIGH_NOT_PRECEDENCE` changes what an unparenthesised `NOT` applies
-    to.
+  - MySQL's `NOT` takes exactly one parenthesised predicate, and nothing
+    may extend it: `NOT (a) < 0` is refused. `HIGH_NOT_PRECEDENCE`
+    changes what an unparenthesised `NOT` applies to.
+- **Client tools and targets.**
+  - On SQL Server, `$(` is refused inside literals and quoted
+    identifiers, because sqlcmd expands `$(VAR)` there.
+  - MySQL has no partial indexes, so an index-filter gap on MySQL is a
+    context error.
+  - Padding and repeat functions (`LPAD`, `RPAD`, `REPLICATE`) are left
+    out of the allowlists, because a single call can allocate gigabytes.
 - **Shapes.** The grammar tells predicates from values. A check or
   filter must be a predicate, and a default or computed column must be a
   value. A predicate is never a function argument, a `CASE` result or a
