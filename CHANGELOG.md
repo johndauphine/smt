@@ -122,6 +122,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Debug logs (`--verbosity debug`) now record why a scratch database
   could not open and the provider's error text; both can name lab
   connection identities.
+- **Unique constraints compare equal to unique indexes** (phase 5, owner
+  decision). The deterministic renderer has no unique-constraint
+  statement and writes each one as a unique index of the same name, which
+  the AI migration scratch comparison had reported as a schema difference
+  on every SQL Server CRM run. The comparison now pairs them on table and
+  columns; a plain index, or other columns, still differs.
 - **Reduced lab fixtures** (phase 5). `labs/loopback/smtlab.py reduce`
   builds copies of the lab fixtures with exactly what SMT refuses
   removed, logging each change, for the live model runs.

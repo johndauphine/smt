@@ -466,10 +466,24 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				kind = "index"
 			}
 			name, ok := project(kind, t.Name, obj.Name)
+			objectKind := string(obj.Kind)
+			if obj.Kind == UniqueObject || obj.Kind == UniqueIndexObject {
+				// Owner decision (phase 5): a unique constraint and a unique
+				// index on the same table and columns compare as equivalent.
+				// The deterministic renderer has no unique-constraint
+				// statement, so it writes every unique constraint as a unique
+				// index of the same name; uniqueness is enforced the same
+				// way. The name may be bound under either kind.
+				objectKind = "unique"
+				if !ok {
+					other := map[string]string{"constraint": "index", "index": "constraint"}[kind]
+					name, ok = project(other, t.Name, obj.Name)
+				}
+			}
 			if !ok {
 				return nil, fmt.Errorf("scratch side object has no name binding: %s %q on %q", obj.Kind, obj.Name, t.Name)
 			}
-			v := comparisonObject{Name: name, Kind: string(obj.Kind), OnUpdate: obj.OnUpdate, OnDelete: obj.OnDelete,
+			v := comparisonObject{Name: name, Kind: objectKind, OnUpdate: obj.OnUpdate, OnDelete: obj.OnDelete,
 				Enabled: obj.Enabled, Trusted: obj.Trusted, Deferred: obj.Deferrable}
 			if !paired {
 				v.Clustered = c.Engine == "mssql" && obj.Definition == "CLUSTERED"
