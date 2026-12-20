@@ -97,6 +97,14 @@ func (o *Orchestrator) renderDDLPlan(ctx context.Context, runID string) (schemad
 	if err := driver.CheckIdentifierCollisions(renderer.targetType, o.tables); err != nil {
 		return schemadiff.Plan{}, err
 	}
+	// SQL Server refuses foreign keys that form a cascading cycle or a
+	// second cascade path between two tables. Refuse up front with the keys
+	// named rather than fail mid-apply with error 1750.
+	if o.config.Migration.CreateForeignKeys {
+		if err := driver.CheckSQLServerCascadePaths(renderer.targetType, o.tables); err != nil {
+			return schemadiff.Plan{}, err
+		}
+	}
 
 	plan := schemadiff.Plan{}
 	if ddl, err := renderer.ddlRenderer.CreateSchemaDDL(); err != nil {

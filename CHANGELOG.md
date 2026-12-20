@@ -187,6 +187,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- SQL Server targets: `smt create` and the experimental migration program
+  now refuse a schema whose foreign keys SQL Server rejects (a cascading
+  cycle, a cascading self-reference, or two ON DELETE or two ON UPDATE
+  cascade paths between the same tables), naming the keys, before any DDL
+  runs. Previously the apply failed midway with error 1750 (for example
+  Sakila, where `film` references `language` twice with ON UPDATE CASCADE).
 - **SQL Server foreign keys with `RESTRICT`.** The deterministic renderer
   passed `ON DELETE RESTRICT` / `ON UPDATE RESTRICT` through to SQL Server,
   which has no such keyword and rejects the statement. It now writes

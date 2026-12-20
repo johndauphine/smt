@@ -163,6 +163,11 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	if err := driver.CheckIdentifierCollisions(targetEngine, tables); err != nil {
 		return deterministicProgram{}, err
 	}
+	// SQL Server refuses cascading cycles and multiple cascade paths; stop
+	// with the foreign keys named instead of a late scratch build failure.
+	if err := driver.CheckSQLServerCascadePaths(targetEngine, tables); err != nil {
+		return deterministicProgram{}, err
+	}
 
 	// An empty schema renders every name unqualified. The leased session
 	// pins the namespace, so the bytes never embed one.
