@@ -330,6 +330,9 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 				return driver.Table{}, nil, fmt.Errorf("more than one primary key")
 			}
 			t.PrimaryKey = slices.Clone(object.Columns)
+			// SQL Server catalogs record key storage as the definition. The
+			// renderer keeps it only when the source is SQL Server too.
+			t.PrimaryKeyNonClustered = object.Definition == "NONCLUSTERED"
 			for _, name := range object.Columns {
 				if i := slices.IndexFunc(t.Columns, func(c driver.Column) bool { return c.Name == name }); i >= 0 {
 					t.PKColumns = append(t.PKColumns, t.Columns[i])
@@ -340,9 +343,10 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 			// path and no descending key parts. Both differences are reported
 			// by the scratch comparison, not hidden here.
 			t.Indexes = append(t.Indexes, driver.Index{
-				Name:     object.Name,
-				Columns:  slices.Clone(object.Columns),
-				IsUnique: object.Kind != IndexObject,
+				Name:        object.Name,
+				Columns:     slices.Clone(object.Columns),
+				IsUnique:    object.Kind != IndexObject,
+				IsClustered: object.Definition == "CLUSTERED",
 			})
 			kind := "index"
 			if object.Kind == UniqueObject {

@@ -11,18 +11,21 @@ import (
 
 // Table represents a database table with its metadata.
 type Table struct {
-	Schema           string            `json:"schema"`
-	Name             string            `json:"name"`
-	Columns          []Column          `json:"columns"`
-	PrimaryKey       []string          `json:"primary_key"`
-	PKColumns        []Column          `json:"pk_columns"` // Full column metadata for PKs
-	RowCount         int64             `json:"row_count"`
-	EstimatedRowSize int64             `json:"estimated_row_size"` // Average bytes per row from system stats
-	DateColumn       string            `json:"date_column,omitempty"`
-	DateColumnType   string            `json:"date_column_type,omitempty"`
-	Indexes          []Index           `json:"indexes"`
-	ForeignKeys      []ForeignKey      `json:"foreign_keys"`
-	CheckConstraints []CheckConstraint `json:"check_constraints"`
+	Schema     string   `json:"schema"`
+	Name       string   `json:"name"`
+	Columns    []Column `json:"columns"`
+	PrimaryKey []string `json:"primary_key"`
+	// PrimaryKeyNonClustered is true when a SQL Server primary key is
+	// NONCLUSTERED. Other engines leave it false.
+	PrimaryKeyNonClustered bool              `json:"primary_key_nonclustered,omitempty"`
+	PKColumns              []Column          `json:"pk_columns"` // Full column metadata for PKs
+	RowCount               int64             `json:"row_count"`
+	EstimatedRowSize       int64             `json:"estimated_row_size"` // Average bytes per row from system stats
+	DateColumn             string            `json:"date_column,omitempty"`
+	DateColumnType         string            `json:"date_column_type,omitempty"`
+	Indexes                []Index           `json:"indexes"`
+	ForeignKeys            []ForeignKey      `json:"foreign_keys"`
+	CheckConstraints       []CheckConstraint `json:"check_constraints"`
 }
 
 // FullName returns the fully qualified table name (schema.table).

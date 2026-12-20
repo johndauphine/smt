@@ -187,6 +187,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **SQL Server foreign keys with `RESTRICT`.** The deterministic renderer
+  passed `ON DELETE RESTRICT` / `ON UPDATE RESTRICT` through to SQL Server,
+  which has no such keyword and rejects the statement. It now writes
+  `NO ACTION`, which SQL Server enforces the same way. MySQL and PostgreSQL
+  targets keep `RESTRICT`. Found by live hybrid runs on Sakila.
+- **SQL Server key storage, SQL Server to SQL Server.** The SQL Server reader
+  now records a `NONCLUSTERED` primary key (`Table.PrimaryKeyNonClustered`),
+  and the renderer keeps `PRIMARY KEY NONCLUSTERED` and `CREATE CLUSTERED
+  INDEX` when both source and target are SQL Server. Other sources are
+  unchanged. Found by live hybrid runs on Northwind. `RendererVersion` is 22.
+- **Experimental scratch comparison of unsigned integers.** Across engines,
+  an unsigned source integer now matches a target column that holds its
+  whole range (MySQL `INT UNSIGNED` as `bigint`, `BIGINT UNSIGNED` as
+  `numeric(20,0)`), the widening the renderer makes on purpose. A column
+  that cannot hold the range, and every same-engine run, still differ.
+
 - The AI migration SQL Server metadata read-only check accepts SQL Server
   2022's `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION`
   (and their server-level `VIEW ANY` forms), which `VIEW DEFINITION` and

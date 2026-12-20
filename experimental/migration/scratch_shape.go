@@ -609,6 +609,9 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, a
 		logging.Debug("target read-back shape: %v", err)
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
+	if paired && source.Profile.Engine != actual.Profile.Engine {
+		acceptUnsignedWidening(want, got)
+	}
 	if jsonDigest(want) != jsonDigest(got) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil
 	}
@@ -634,4 +637,58 @@ func exemptSites(admitted map[hybridSite]bool, names NameMap) map[hybridSite]boo
 		}
 	}
 	return out
+}
+
+// unsignedDigits is the number of decimal digits in the largest value of an
+// unsigned integer of each width: 255, 65535, 16777215, 4294967295 and
+// 18446744073709551615.
+var unsignedDigits = map[int]int{8: 3, 16: 5, 24: 8, 32: 10, 64: 20}
+
+// acceptUnsignedWidening applies the owner's equivalence decision for
+// cross-engine runs: SMT's renderer deliberately widens an unsigned integer
+// on a target without unsigned types (MySQL INT UNSIGNED becomes bigint,
+// BIGINT UNSIGNED becomes numeric(20,0), SQL Server tinyint becomes
+// PostgreSQL smallint). Where the observed column can hold every value of
+// the expected unsigned type, the expected numeric shape is replaced by the
+// observed one, so the widening is not reported as a difference. A column
+// that cannot hold the whole range (an unsigned bigint identity rendered as
+// bigint, say) keeps its expected shape and still differs.
+//
+// The rule accepts that the target admits negative values the source
+// rejected; that is the documented cost of the widening. It applies only
+// between different engines: a same-engine run must keep the exact type.
+// Tables and columns are matched by position and name, as shapeDifference
+// reports them; any mismatch leaves the shapes untouched.
+func acceptUnsignedWidening(want, got []comparisonTable) {
+	if len(want) != len(got) {
+		return
+	}
+	for i := range want {
+		if want[i].Name != got[i].Name || len(want[i].Columns) != len(got[i].Columns) {
+			continue
+		}
+		for j := range want[i].Columns {
+			w, g := &want[i].Columns[j], got[i].Columns[j]
+			if w.Name != g.Name || !w.Unsigned || w.TypedDeclaration != "" || g.TypedDeclaration != "" {
+				continue
+			}
+			digits, ok := unsignedDigits[w.Bits]
+			if !ok {
+				continue
+			}
+			holds := false
+			switch {
+			case g.Bits > 0 && g.Unsigned:
+				holds = g.Bits >= w.Bits
+			case g.Bits > 0:
+				holds = g.Bits > w.Bits
+			default:
+				holds = g.Scale == 0 && g.Precision >= digits
+			}
+			if holds {
+				logging.Debug("column %q.%q: unsigned %d-bit source accepted as widened target", want[i].Name, w.Name, w.Bits)
+				w.Bits, w.Precision, w.Scale, w.Unsigned = g.Bits, g.Precision, g.Scale, g.Unsigned
+			}
+		}
+	}
 }
