@@ -10,8 +10,8 @@ authoritative.
 ## Where the work is
 
 - **Branch:** `claude/stoic-cray-q6kf9o`. All phase 5 work goes on this
-  branch and ships as **one pull request for the whole phase**. No phase 5
-  PR is open yet.
+  branch and ships as **one pull request for the whole phase**, now open
+  for review.
 - **Latest state:** see [Checkpoint](#checkpoint-increment-c-approved) for
   the current head and what was verified there. The branch is pushed.
 - **Phases 0 to 4** are merged to `main` (PRs #268, #269, #272, #274,
@@ -23,13 +23,16 @@ authoritative.
 | M2 | Anthropic Messages transport for the migration HTTP model | Done, reviewed |
 | M3 | Loopback lab kit, public schema fixtures, sweep runner, admission baseline | Done, reviewed |
 | M4 | Widen the hybrid compiler and admission scope, then re-measure | **Done**: A, B, booleans and C approved; M5 uses reduced schemas |
-| M5 | Live model runs and the per-direction feature matrix | **Next**: reduced schemas ready (10 of 18 directions) |
+| M5 | Live model runs and the per-direction feature matrix | **Done**: batches 1–6 recorded in the matrix |
 
 Phase 5 is done when the
 [feature matrix](experimental-ai-feature-matrix.md) records, per
 direction: gaps found, gaps verified, gaps unverified with reasons, and
-translator calls. That needs runs with at least two models, one of them
-local, several times each.
+translator calls. That needs runs with at least two models, several
+times each. The owner dropped the original local-model requirement after
+three local models wrote test sets SMT rejects; the matrix records them.
+Both qualifying models are cloud models (Claude Opus 5.5 and OpenAI
+gpt-6.3-astra), each filling both roles.
 
 ## What M3 found
 
