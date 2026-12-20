@@ -684,7 +684,7 @@ func callModel(ctx context.Context, report *Report, model Model, request ModelRe
 
 func checkedProviderFailure(failure ProviderFailure) ProviderFailure {
 	switch failure {
-	case ProviderPolicy, ProviderCredential, ProviderRateLimited, ProviderBilling, ProviderUnavailable,
+	case ProviderPolicy, ProviderCredential, ProviderRateLimited, ProviderBilling, ProviderModelAccess, ProviderContextLength, ProviderUnavailable,
 		ProviderCancelled, ProviderTimeout, ProviderTruncated, ProviderRefused, ProviderInvalidReply:
 		return failure
 	default:

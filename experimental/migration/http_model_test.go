@@ -510,7 +510,7 @@ func TestHTTPModelAnthropicFailuresAreTyped(t *testing.T) {
 		{"invalid request", 400, `{"type":"error","error":{"type":"invalid_request_error"}}`, ProviderPolicy},
 		{"refusal", 200, message("refusal", `{"type":"text","text":"secret"}`), ProviderRefused},
 		{"max tokens", 200, message("max_tokens", `{"type":"text","text":"{\"cases\":"}`), ProviderTruncated},
-		{"context window", 200, message("model_context_window_exceeded", ``), ProviderTruncated},
+		{"context window", 200, message("model_context_window_exceeded", ``), ProviderContextLength},
 		{"tool use", 200, message("tool_use", `{"type":"tool_use","id":"t","name":"x","input":{}}`), ProviderInvalidReply},
 		{"pause", 200, message("pause_turn", ``), ProviderInvalidReply},
 		{"unknown block", 200, message("end_turn", `{"type":"text","text":"x"},{"type":"server_tool_use","id":"t"}`), ProviderInvalidReply},
@@ -535,5 +535,43 @@ func TestHTTPModelAnthropicFailuresAreTyped(t *testing.T) {
 				t.Fatalf("unexpected reply %+v, %v", reply, err)
 			}
 		})
+	}
+}
+
+func TestProviderStopCodes(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   ProviderFailure
+	}{
+		{400, `{"error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. secret"}}`, ProviderBilling},
+		{404, `{"error":{"code":"model_not_found","message":"secret"}}`, "model_access"},
+		{403, `{"error":{"code":"model_access_denied"}}`, "model_access"},
+		{404, `{"error":{"type":"not_found_error","message":"model: secret"}}`, "model_access"},
+		{400, `{"error":{"code":"context_length_exceeded"}}`, "context_length"},
+		{422, `{"error":{"type":"context_window_exceeded"}}`, "context_length"},
+		{400, `{"error":"Trying to keep the first 9100 tokens when context overflows. secret"}`, "context_length"},
+		{400, `{"error":{"message":"This model's maximum context length is 1024 tokens. secret"}}`, "context_length"},
+		{400, `{"error":{"message":"unsupported argument","type":"invalid_request_error"}}`, ProviderPolicy},
+		{400, `{"error":{"message":"model_not_found is text supplied in the prompt"}}`, ProviderPolicy},
+		{401, `{"error":{"code":"model_not_found"}}`, ProviderCredential},
+		{404, `{"error":{"message":"route missing"}}`, ProviderUnavailable},
+		{429, `{"error":{"code":"insufficient_quota"}}`, ProviderBilling},
+		{429, `{"error":{"message":"context length"}}`, ProviderRateLimited},
+		{400, `{"error":{"code":"model_not_found"}`, ProviderPolicy},
+	} {
+		err := statusFailure(tc.status, []byte(tc.body))
+		var cause *ProviderError
+		if !errors.As(err, &cause) || cause.Status != tc.status || cause.Kind != tc.want ||
+			checkedProviderFailure(cause.Kind) != tc.want || strings.Contains(err.Error(), "secret") {
+			t.Errorf("HTTP %d %s: got %v, want %s", tc.status, tc.body, err, tc.want)
+			continue
+		}
+		for _, role := range []Role{TestAuthor, Translator} {
+			var stop *RunError
+			if !errors.As(providerRunError(t.Context(), role, err), &stop) || stop.Code != string(role)+"_"+string(tc.want) {
+				t.Errorf("%s: wrong stop %v", role, stop)
+			}
+		}
 	}
 }

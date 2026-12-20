@@ -24,6 +24,7 @@ func TestLocalModelTimeoutBound(t *testing.T) {
 		{"local exactly 30 minutes", local, 30 * time.Minute, false},
 		{"local 31 minutes", local, 31 * time.Minute, true},
 		{"IPv6 loopback 20 minutes", withEndpoint(local, "http://[::1]:1234/v1"), 20 * time.Minute, false},
+		{"hostname has no loopback exemption", withEndpoint(local, "http://localhost:1234/v1"), 20 * time.Minute, true},
 		{"cloud 3 minutes", cloud, 3 * time.Minute, false},
 		{"cloud 4 minutes", cloud, 4 * time.Minute, true},
 	}
