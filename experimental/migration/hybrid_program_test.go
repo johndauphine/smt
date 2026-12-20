@@ -75,6 +75,66 @@ func TestHybridFixtureIsOutsideTheIR(t *testing.T) {
 	}
 }
 
+func TestMySQLHybridUsesOnlyBuilderPrivileges(t *testing.T) {
+	profile := EngineProfile{Engine: "mysql", Namespace: "lab"}
+	for _, source := range programEngines {
+		for _, withGaps := range []bool{false, true} {
+			c := commerceCatalog(source, "lab")
+			if withGaps {
+				c = hybridCommerce(source, nil)
+			}
+			skeleton, err := renderHybridProgram(c, profile, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := renderHybridProgram(c, profile, hybridFills(skeleton))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sql := p.script()
+			if strings.Contains(sql, "ALTER TABLE") || strings.Count(sql, " FOREIGN KEY (") != 3 ||
+				strings.Count(sql, " CHECK (") != 1 || strings.Count(sql, " ON DELETE CASCADE ON UPDATE CASCADE") != 3 ||
+				strings.Count(sql, "CREATE UNIQUE INDEX") != 1 || len(p.statements) != 5 {
+				t.Fatalf("%s to mysql (gaps %t): lost constraints or requires ALTER:\n%s", source, withGaps, sql)
+			}
+			// The fixture lists order_items before orders. Parent tables and
+			// their unique indexes must already exist when a child is built.
+			var created []string
+			for _, s := range p.statements {
+				if s.kind == programTable {
+					created = append(created, s.table)
+				} else if s.kind != programIndex || len(created) == 0 || created[len(created)-1] != s.table {
+					t.Fatalf("unexpected statement or index order: %+v", s)
+				}
+			}
+			if !slices.Equal(created, p.order) || slices.Index(created, "orders") >= slices.Index(created, "order_items") {
+				t.Fatalf("creation order %v, want %v", created, p.order)
+			}
+			if again, err := p.rerender(c, profile); err != nil || !sameProgram(again, p) {
+				t.Fatalf("MySQL rerender changed: %v", err)
+			}
+		}
+		ordinary, err := renderCommerce(t, source, "mysql", nil)
+		if err != nil || strings.Count(ordinary.script(), "ALTER TABLE") != 4 {
+			t.Fatalf("deterministic verification must retain ordinary renderer output: %v", err)
+		}
+	}
+}
+
+func TestMySQLHybridRefusesCyclesBeforeBuilding(t *testing.T) {
+	c := hybridCommerce("mysql", func(c *Catalog) {
+		customers := &c.Tables[tableIndex(c, "customers")]
+		customers.Objects = append(customers.Objects, CatalogObject{
+			Kind: ForeignObject, Name: "fk_customer_order", Columns: []string{"customer_id", "account_no"},
+			RefColumns: []string{"customer_id", "order_id"}, RefSchema: "lab", RefTable: "orders",
+			OnUpdate: "NO ACTION", OnDelete: "NO ACTION", Enabled: true, Trusted: true,
+		})
+	})
+	if p, err := renderHybridProgram(c, EngineProfile{Engine: "mysql", Namespace: "lab"}, nil); err == nil || p.script() != "" {
+		t.Fatal("a cycle must not produce a partial script or deferred ALTER")
+	}
+}
+
 func TestHybridSkeletonHoldsTheGaps(t *testing.T) {
 	for _, source := range programEngines {
 		for _, target := range programEngines {

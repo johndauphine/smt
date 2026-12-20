@@ -216,7 +216,8 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	lookup := func(kind, table, logical string) string { return programName(names, kind, table, logical) }
 
 	// Statement order follows `smt create`: every table, then indexes,
-	// foreign keys and checks, each in catalog order.
+	// foreign keys and checks, each in catalog order. Hybrid layout runs
+	// only after all statements have passed their own kind-specific checks.
 	for i := range tables {
 		t := &tables[i]
 		sql, assessment, err := renderer.CreateTableWithFidelity(t, fidelity.Legacy)
@@ -279,6 +280,12 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		}
 	}
 
+	if layout := hybridLayouts[targetEngine]; mode.sites != nil && layout != nil {
+		p.statements, err = layout(renderer, p)
+		if err != nil {
+			return deterministicProgram{}, err
+		}
+	}
 	if script := p.script(); len(script) > maxScriptBytes {
 		return deterministicProgram{}, fmt.Errorf("program is %d bytes, above the limit of %d", len(script), maxScriptBytes)
 	}

@@ -96,6 +96,11 @@ source schema is the new intended baseline.
 Renderer version 21 introduces the opt-in fidelity path. Existing legacy SQL is
 preserved; the version distinguishes binaries that understand the new policy.
 
+Version 22 preserves SQL Server key storage and widens signed tiny integers
+on SQL Server. Version 23 preserves SQL Server `tinyint` on MySQL as
+`TINYINT UNSIGNED`. It also changes MySQL hybrid scratch program layout.
+Regenerate renderer-bound evidence with the new binary before relying on it.
+
 ## Experimental migration evidence
 
 The experimental AI workflow keeps a separate, versioned bundle. Its selection,

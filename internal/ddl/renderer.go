@@ -82,7 +82,9 @@ import (
 // Server runs keep NONCLUSTERED primary keys and CLUSTERED indexes. A
 // signed tinyint from a non-SQL Server source (e.g. MySQL) renders as
 // SMALLINT on SQL Server.
-const RendererVersion = "22"
+// "23": preserve SQL Server tinyint values 128 through 255 on MySQL.
+// MySQL hybrid scratch programs render constraints inline.
+const RendererVersion = "23"
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
 // cannot represent as Nullable(T). Rewriting it to Array(Nullable(T)) would
@@ -360,7 +362,7 @@ func (r Renderer) createTableDDL(t *driver.Table) (string, map[string]string, er
 	b.WriteString(strings.Join(lines, ",\n"))
 	b.WriteString("\n)")
 	if r.target == "mysql" {
-		b.WriteString(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+		b.WriteString(mysqlTableSuffix)
 	}
 	if r.target == "clickhouse" {
 		b.WriteString(" ENGINE = MergeTree ORDER BY ")
@@ -1296,10 +1298,8 @@ func (r Renderer) validateClickHousePrimaryKey(t *driver.Table) error {
 func (r Renderer) canonicalColumnType(col driver.Column, dt, target string) (string, error) {
 	ct := canonical.ToCanonical(dt, driver.MetaOf(col), r.source)
 	typ, warnings, err := canonical.FromCanonicalWithWarnings(ct, target, canonical.RenderOpts{IsIdentity: col.IsIdentity})
-	if err == nil && driver.SQLServerSignedTinyInt(ct, r.source, target) {
-		// SQL Server tinyint holds 0..255 only; a signed 8-bit source needs
-		// SMALLINT to keep its negative values. Shared with the comparator.
-		typ = "SMALLINT"
+	if err == nil {
+		typ = driver.SQLServerTinyIntDDL(ct, r.source, target, typ)
 	}
 	switch {
 	case errors.Is(err, canonical.ErrUnknownType):

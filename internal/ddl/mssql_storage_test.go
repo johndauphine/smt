@@ -91,3 +91,21 @@ func TestSignedTinyIntOnSQLServer(t *testing.T) {
 		}
 	}
 }
+
+// TestSQLServerTinyIntDomain checks the rendered declaration, not only
+// the canonical type, which deliberately does not infer a source's sign.
+func TestSQLServerTinyIntDomain(t *testing.T) {
+	for _, tc := range []struct{ target, want string }{
+		{"mysql", "TINYINT UNSIGNED"}, {"postgres", "SMALLINT"}, {"mssql", "TINYINT"},
+	} {
+		r, err := NewRenderer(tc.target, "app", "fail")
+		if err != nil {
+			t.Fatal(err)
+		}
+		table := driver.Table{Name: "t", Columns: []driver.Column{{Name: "n", DataType: "tinyint", Precision: 3}}}
+		ddl, types, err := r.WithSource("mssql").CreateTableDDL(&table)
+		if err != nil || strings.ToUpper(types["n"]) != tc.want || !strings.Contains(strings.ToUpper(ddl), tc.want) {
+			t.Errorf("%s: got %s, %s (%v), want %s", tc.target, ddl, types["n"], err, tc.want)
+		}
+	}
+}
