@@ -84,7 +84,9 @@ import (
 // SMALLINT on SQL Server.
 // "23": preserve SQL Server tinyint values 128 through 255 on MySQL.
 // MySQL hybrid scratch programs render constraints inline.
-const RendererVersion = "23"
+// "24": preserve offsets on foreign clocks for datetimeoffset. Hybrid
+// scratch programs also retain native legacy types and identity options.
+const RendererVersion = "24"
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
 // cannot represent as Nullable(T). Rewriting it to Array(Nullable(T)) would
@@ -433,6 +435,10 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 		return "", "", err
 	}
 
+	if col.IsComputed && r.gapTarget() && col.Generation != nil {
+		def, err := col.Generation.Definition(r.target, r.quote(colName), colType, col.ComputedPersisted, col.IsNullable, func(n string) string { return r.quote(r.normalize(n)) })
+		return def, colType, err
+	}
 	if col.IsComputed && r.gapTarget() {
 		if strings.TrimSpace(col.ComputedExpression) == "" {
 			return "", "", fmt.Errorf("computed column %s has no expression", col.Name)
@@ -480,8 +486,15 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 	if col.IsIdentity {
 		switch r.target {
 		case "mssql":
-			b.WriteString(" IDENTITY(1,1)")
+			if id := col.IdentityOptions; id != nil {
+				fmt.Fprintf(&b, " IDENTITY(%d,%d)", id.Start, id.Increment)
+			} else {
+				b.WriteString(" IDENTITY(1,1)")
+			}
 		case "mysql":
+			if id := col.IdentityOptions; id != nil && (id.Start != 1 || id.Increment != 1) {
+				return "", "", fmt.Errorf("MySQL requires a unit identity seed and increment")
+			}
 			b.WriteString(" AUTO_INCREMENT")
 		}
 	}
@@ -1219,6 +1232,14 @@ func (r Renderer) SetColumnDefaultDDL(tableName string, col driver.Column) (stri
 }
 
 func (r Renderer) mssqlColumnType(col driver.Column, dt string) (string, error) {
+	// The hybrid source copy and same-engine target must agree on
+	// legacy storage and rounding. Keep normal plan mapping unchanged.
+	if r.gapTarget() && r.source == "mssql" {
+		switch dt {
+		case "datetime", "smalldatetime", "money", "smallmoney", "text", "ntext", "image":
+			return strings.ToUpper(dt), nil
+		}
+	}
 	return r.canonicalColumnType(col, dt, "mssql")
 }
 

@@ -68,8 +68,11 @@ func shapeDifference(want, got []comparisonTable) string {
 			if col.Nullable != seen.Nullable {
 				add(fmt.Sprintf("%s nullable expected %t, observed %t", at, col.Nullable, seen.Nullable))
 			}
-			if col.HasDefault != seen.HasDefault || col.Default != seen.Default {
+			if col.HasDefault != seen.HasDefault || col.Default != seen.Default || col.OnUpdateClock != seen.OnUpdateClock {
 				add(at + " default differs")
+			}
+			if col.Generated != seen.Generated || col.Stored != seen.Stored {
+				add(at + " generated expression or storage differs")
 			}
 			if col.Identity != seen.Identity {
 				add(at + " identity mode, seed, increment or options differ")

@@ -18,7 +18,7 @@ var postgresCatalogQueries = catalogQueries{
 	THEN 'pg_catalog.C' WHEN coll.collisdeterministic THEN 'other:'||coll.collname ELSE 'nondeterministic:'||coll.collname END,CASE WHEN a.attgenerated<>'' THEN COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'') ELSE '' END,
 	a.attgenerated='s', CASE a.attidentity WHEN 'a' THEN 'always' WHEN 'd' THEN 'by_default' END,
 	ic.identity_start,ic.identity_increment,ic.identity_minimum,ic.identity_maximum,seq.seqcache::text,
-	COALESCE(ic.identity_cycle='YES',false)
+	COALESCE(ic.identity_cycle='YES',false),false
 	FROM pg_catalog.pg_attribute a
 	JOIN pg_catalog.pg_class t ON t.oid=a.attrelid
 	JOIN pg_catalog.pg_type typ ON typ.oid=a.atttypid
@@ -85,7 +85,7 @@ var mssqlCatalogQueries = catalogQueries{
 	CASE WHEN ty.name IN ('time','datetime2','datetimeoffset') THEN CONVERT(bigint,c.scale) END,
 	c.is_nullable,CONVERT(bit,CASE WHEN ty.name='tinyint' THEN 1 ELSE 0 END),d.definition,COALESCE(c.collation_name,''),
 	COALESCE(cc.definition,''),COALESCE(cc.is_persisted,0),CASE WHEN c.is_identity=1 THEN 'identity' END,
-	CONVERT(varchar(64),i.seed_value),CONVERT(varchar(64),i.increment_value),NULL,NULL,NULL,CONVERT(bit,0)
+	CONVERT(varchar(64),i.seed_value),CONVERT(varchar(64),i.increment_value),NULL,NULL,NULL,CONVERT(bit,0),CONVERT(bit,0)
 	FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.columns c ON c.object_id=t.object_id
 	JOIN sys.types ty ON ty.user_type_id=c.user_type_id
 	LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
@@ -132,19 +132,27 @@ var mssqlCatalogQueries = catalogQueries{
 	AND k.index_id=i.index_id AND (k.is_included_column=1 OR k.partition_ordinal>0))) ORDER BY 1,2`,
 }
 
+const freshMySQLStats = "SET SESSION information_schema_stats_expiry = 0"
+
 var mysqlCatalogQueries = catalogQueries{
 	minimumMajor: 8,
-	settingNames: []string{"sql_mode", "collation_database", "charset_database", "lower_case_table_names", "time_zone", "foreign_key_checks"},
+	settingNames: []string{"sql_mode", "collation_database", "charset_database", "lower_case_table_names", "time_zone", "foreign_key_checks", "auto_increment_increment", "auto_increment_offset"},
 	environment: `SELECT @@version,CONCAT('[',@@sql_mode,']'),@@collation_database,@@character_set_database,
-	CAST(@@lower_case_table_names AS CHAR),@@session.time_zone,CAST(@@session.foreign_key_checks AS CHAR)`,
+	CAST(@@lower_case_table_names AS CHAR),@@session.time_zone,CAST(@@session.foreign_key_checks AS CHAR),
+	CAST(@@session.auto_increment_increment AS CHAR),CAST(@@session.auto_increment_offset AS CHAR)`,
 	tables: `SELECT TABLE_NAME FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME`,
 	columns: `SELECT COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,CHARACTER_MAXIMUM_LENGTH,NUMERIC_PRECISION,NUMERIC_SCALE,DATETIME_PRECISION,
 	IS_NULLABLE='YES',LOWER(COLUMN_TYPE) LIKE '% unsigned%',
 	CASE WHEN COLUMN_DEFAULT IS NULL OR EXTRA LIKE '%DEFAULT_GENERATED%' OR DATA_TYPE IN ('tinyint','smallint','mediumint','int','bigint','decimal')
 	THEN COLUMN_DEFAULT ELSE QUOTE(COLUMN_DEFAULT) END,COALESCE(COLLATION_NAME,''),
 	COALESCE(GENERATION_EXPRESSION,''),EXTRA LIKE '%STORED GENERATED%',
-	CASE WHEN EXTRA LIKE '%auto_increment%' THEN 'by_default' END,NULL,NULL,NULL,NULL,NULL,0
-	FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? ORDER BY ORDINAL_POSITION`,
+	CASE WHEN EXTRA LIKE '%auto_increment%' THEN 'by_default' END,
+	CASE WHEN EXTRA LIKE '%auto_increment%' AND @@session.auto_increment_offset=1 AND
+	@@session.information_schema_stats_expiry=0 AND EXISTS (SELECT 1 FROM information_schema.TABLES t
+	WHERE BINARY t.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY t.TABLE_NAME=BINARY c.TABLE_NAME AND t.ENGINE='InnoDB' AND COALESCE(t.AUTO_INCREMENT,1)=1) THEN '1' END,
+	CASE WHEN EXTRA LIKE '%auto_increment%' THEN CAST(@@session.auto_increment_increment AS CHAR) END,NULL,NULL,NULL,0,
+	LOWER(EXTRA) LIKE '%on update%'
+	FROM information_schema.COLUMNS c WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? ORDER BY ORDINAL_POSITION`,
 	objects: `WITH scope AS (SELECT ? AS schema_name,? AS table_name), object_constraints AS (
 	SELECT tc.CONSTRAINT_NAME AS name,
 	CASE tc.CONSTRAINT_TYPE WHEN 'PRIMARY KEY' THEN 'primary' WHEN 'UNIQUE' THEN 'unique'
@@ -170,7 +178,9 @@ var mysqlCatalogQueries = catalogQueries{
 	ON BINARY tr.EVENT_OBJECT_SCHEMA=BINARY s.schema_name AND BINARY tr.EVENT_OBJECT_TABLE=BINARY s.table_name
 	UNION ALL SELECT c.COLUMN_NAME,'column_features_require_adapter' FROM scope s JOIN information_schema.COLUMNS c
 	ON BINARY c.TABLE_SCHEMA=BINARY s.schema_name AND BINARY c.TABLE_NAME=BINARY s.table_name
-	WHERE c.EXTRA LIKE '%on update%' OR c.EXTRA LIKE '%INVISIBLE%'
+	WHERE c.EXTRA LIKE '%INVISIBLE%' OR (LOWER(c.EXTRA) LIKE '%on update%' AND
+	LOWER(c.EXTRA) <> CONCAT('default_generated on update current_timestamp',
+	IF(c.DATETIME_PRECISION=0,'',CONCAT('(',c.DATETIME_PRECISION,')'))))
 	UNION ALL SELECT i.INDEX_NAME,'index_features_require_adapter' FROM scope s JOIN information_schema.STATISTICS i
 	ON BINARY i.TABLE_SCHEMA=BINARY s.schema_name AND BINARY i.TABLE_NAME=BINARY s.table_name
 	WHERE i.SUB_PART IS NOT NULL OR i.INDEX_TYPE<>'BTREE' OR i.EXPRESSION IS NOT NULL OR i.IS_VISIBLE<>'YES'

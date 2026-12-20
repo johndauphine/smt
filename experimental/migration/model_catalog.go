@@ -139,7 +139,8 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("column %q.%q: %w", table.Name, col.Name, err)
 			}
-			if shape, ok := columnTypedShape(c.Engine, *col); !ok || shape.kind != Text {
+			shape, typed := columnTypedShape(c.Engine, *col)
+			if !typed || shape.kind != Text {
 				col.Collation = ""
 			} else if shape.neutral {
 				// The models see one marker, explained in their instructions,
@@ -147,7 +148,7 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 				col.Collation = "neutral"
 			}
 			col.NativeType = native
-			if shape, typed := columnTypedShape(c.Engine, table.ColumnFacts[j]); typed && col.HasDefault {
+			if typed && col.HasDefault {
 				class, ok := typedDefault(c.Engine, shape, col.Default)
 				if !ok {
 					return "", fmt.Errorf("column %q.%q: typed default is outside the literal and clock scope", table.Name, col.Name)
@@ -163,7 +164,13 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 					return "", fmt.Errorf("column %q.%q: %w", table.Name, col.Name, err)
 				}
 			}
-			col.Computed = ""
+			if col.Computed != "" {
+				g, err := generatedExpression(c.Engine, c.Tables[i], c.Tables[i].ColumnFacts[j])
+				if err != nil {
+					return "", err
+				}
+				col.Computed = g.SQL(dialectFor(c.Engine).QuoteIdentifier)
+			}
 		}
 		for j := range table.Objects {
 			o := &table.Objects[j]

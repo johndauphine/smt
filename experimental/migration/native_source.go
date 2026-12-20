@@ -95,6 +95,11 @@ func (s *nativeMetadataSource) ReadCatalog(ctx context.Context) (Catalog, error)
 		var mode string
 		query := "SELECT pg_catalog.current_setting('default_transaction_read_only')"
 		if t.Resource.Engine == "mysql" {
+			// InnoDB reports NULL for the untouched default counter. A
+			// cached value could hide a custom seed or an advanced counter.
+			if _, err := pinned.ExecContext(ctx, freshMySQLStats); err != nil {
+				return Catalog{}, fmt.Errorf("could not request current MySQL catalog statistics")
+			}
 			query = "SELECT CAST(@@session.transaction_read_only AS CHAR)"
 		}
 		if err := pinned.QueryRowContext(ctx, query).Scan(&mode); err != nil || (mode != "on" && mode != "1") {

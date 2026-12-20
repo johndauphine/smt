@@ -456,10 +456,14 @@ func renderCall(v Call, o Opts) (string, error) {
 			return "CURRENT_TIMESTAMP", nil
 		case MSSQL:
 			// Native spellings keep their identity (GETDATE vs SYSDATETIME
-			// differ in precision); foreign now-forms become SYSDATETIME().
+			// differ in precision). Foreign clocks preserve the offset on
+			// offset-aware columns.
 			switch strings.ToLower(v.Raw) {
 			case "getdate", "sysdatetime", "sysdatetimeoffset":
 				return strings.ToUpper(v.Raw) + "()", nil
+			}
+			if o.Col.TZAware {
+				return "SYSDATETIMEOFFSET()", nil
 			}
 			return "SYSDATETIME()", nil
 		case MySQL:

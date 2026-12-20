@@ -82,6 +82,10 @@ func identitySQL(engine string, id *IdentityFact) (string, error) {
 		return "", fmt.Errorf("unsupported identity options")
 	}
 	switch engine {
+	case "mysql":
+		if id.Mode == "by_default" && id.Seed == "1" && id.Increment == "1" && id.Min == "" && id.Max == "" && id.Cache == "" {
+			return " AUTO_INCREMENT", nil
+		}
 	case "mssql":
 		if id.Mode == "identity" {
 			return " IDENTITY(" + id.Seed + "," + id.Increment + ")", nil
@@ -177,12 +181,28 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 			if err != nil {
 				return nil, nil, err
 			}
+			if col.Computed != "" {
+				if !hybrid {
+					return nil, nil, fmt.Errorf("generated columns require hybrid mode")
+				}
+				g, err := generatedExpression(c.Engine, table, col)
+				if err != nil {
+					return nil, nil, err
+				}
+				bind := func(n string) string { return quote("column", name, n) }
+				field, err := g.Definition(c.Engine, bind(col.Name), kind, col.StoredComputed, col.Nullable, bind)
+				if err != nil {
+					return nil, nil, err
+				}
+				fields = append(fields, field)
+				continue
+			}
 			identity, err := identitySQL(c.Engine, col.Identity)
 			if err != nil {
 				return nil, nil, err
 			}
 			field := quote("column", name, col.Name) + " " + kind + identity
-			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text {
+			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text && shape.special == "" {
 				switch c.Engine {
 				case "mssql":
 					field += " COLLATE " + sqlServerTextCollation
@@ -218,6 +238,9 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 					return nil, nil, err
 				}
 				field += " DEFAULT " + value
+				if col.OnUpdateClock {
+					field += " ON UPDATE " + shape.currentTimestamp()
+				}
 			case col.HasDefault:
 				value, err := normalizeDefault(c.Engine, col.Default)
 				if err != nil {
@@ -374,6 +397,9 @@ func normalizeDefault(engine, raw string) (string, error) {
 type comparisonColumn struct {
 	Name, Default          string
 	TypedDeclaration       string `json:",omitempty"`
+	Generated              string `json:",omitempty"`
+	Stored                 bool   `json:",omitempty"`
+	OnUpdateClock          bool   `json:",omitempty"`
 	Nullable, HasDefault   bool
 	Bits, Precision, Scale int
 	Unsigned               bool
@@ -418,7 +444,23 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			}
 			var shape numericShape
 			var err error
-			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault}
+			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault, OnUpdateClock: col.OnUpdateClock}
+			if col.Computed != "" {
+				g, err := generatedExpression(c.Engine, t, col)
+				if err != nil {
+					return nil, err
+				}
+				bound := true
+				v.Generated = g.SQL(func(name string) string {
+					physical, found := project("column", t.Name, name)
+					bound = bound && found
+					return strconv.Quote(physical)
+				})
+				if !bound {
+					return nil, fmt.Errorf("unbound generated expression")
+				}
+				v.Stored = col.StoredComputed
+			}
 			if domain, typed := columnTypedShape(c.Engine, col); typed {
 				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
 				if paired {
@@ -426,6 +468,9 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 					// precision. Collations outside the binary shapes and the
 					// neutral allowlist never become typed shapes.
 					v.TypedDeclaration = fmt.Sprintf("%s(%d,%d)", domain.kind, domain.length, domain.timeScale)
+					if domain.special != "" {
+						v.TypedDeclaration = domain.special + ":" + v.TypedDeclaration
+					}
 				}
 			} else {
 				shape, err = numericColumnShape(c.Engine, col)
@@ -440,6 +485,13 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				v.Default = "unsupported"
 				if class, ok := typedDefault(c.Engine, domain, col.Default); ok {
 					v.Default = class.label
+					if !paired && c.Engine == "mssql" && class.clock {
+						native, err := typedDefaultSQL(c.Engine, domain, class)
+						if err != nil {
+							return nil, err
+						}
+						v.Default += ":" + native
+					}
 				}
 			} else if col.HasDefault && !exempt[hybridSite{gaps.Default, physical, n}] {
 				v.Default, err = normalizeDefault(c.Engine, col.Default)
@@ -590,6 +642,7 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, a
 		if finding.Reason == "default_expression_outside_numeric_scope" && exempt[hybridSite{gaps.Default, finding.Table, finding.Object}] {
 			continue
 		}
+		logging.Debug("unsupported scratch metadata %q on %q.%q", finding.Reason, finding.Table, finding.Object)
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target catalog contains unsupported metadata"}, nil
 	}
 	if !paired && (source.Profile.Version != actual.Profile.Version || !slices.Equal(source.Settings, actual.Settings)) {

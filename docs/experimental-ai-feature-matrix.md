@@ -18,8 +18,9 @@ PostgreSQL 16.13. Results cover these fixtures and pinned lab settings.
 | MySQL → PostgreSQL | MySQL identity view | Unavailable | Passed | Passed |
 | MySQL → MySQL | MySQL identity view | Unavailable | Passed | Passed |
 
-MySQL auto-increment carries seed and session semantics outside the admitted
-catalog. The MySQL qualification scenarios use explicit parent IDs. MySQL
+The original MySQL qualification scenarios used explicit parent IDs.
+See [hybrid column support](#hybrid-column-support) for the newer
+auto-increment scope. MySQL
 requires administrator-owned replacement-proof cleanup evidence. PostgreSQL
 and SQL Server currently combine the advisory lease with stable native object
 IDs. Their IDs are checked before each drop. Those checks and drop statements
@@ -608,31 +609,58 @@ finished but wrote test sets that break SMT's insert-only contract.
 
 ## Full CRM hybrid admission
 
-On 20 December 2026, the compiled CLI inspected all 15 tables in each
-of the nine unreduced CRM directions in the loopback lab. Omitted
-generation mode with configured roles and explicit `--generation hybrid`
-gave identical results. All nine stopped at `catalog_outside_hybrid_scope`.
-The [admission sweep](../labs/loopback/README.md#full-crm-admission)
-used closed model routes. The saved reports confirm zero test-author
-calls and zero translator calls. No suite or translation was attempted.
+On 20 December 2026 the compiled CLI inspected all 15 unchanged CRM
+tables for every source and target. Automatic generation with configured
+roles and explicit `--generation hybrid` agreed on the tables, findings,
+calls and outcome in all nine directions. Each run stopped at
+`catalog_outside_hybrid_scope`. The [admission sweep](../labs/loopback/README.md#full-crm-admission)
+kept both model routes closed.
 
-| Source → each of the three targets | Type or collation | Default outside numeric scope | Typed default or identity | Incomplete identity | Other column features | Computed | Text predicate | Total |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| PostgreSQL | 20 | 14 | 18 | 0 | 0 | 3 | 5 | 60 |
-| SQL Server | 48 | 25 | 0 | 0 | 0 | 2 | 3 | 78 |
-| MySQL | 45 | 26 | 0 | 13 | 5 | 3 | 4 | 96 |
+| Source to each of the three targets | Earlier findings | Current findings | Remaining checks |
+|---|---:|---:|---|
+| SQL Server | 78 | 3 | Uppercase company and department codes, lowercase product category slugs |
+| MySQL | 96 | 4 | The same three case checks and the customer identity check |
+| PostgreSQL | 60 | 5 | The three case checks and customer and employee email patterns |
 
-Counts are catalog findings per direction. Multiple findings may refer
-to one column, and some defaults may become eligible renderer gaps after
-the other issues are resolved. First-attempt passes and recoveries were
-both zero, with nine preflight blocks. Renderer gap verification and
-model-free replay were never reached. Keep the separate
+The counts are catalog findings per direction. All remaining findings are
+`text_predicate_outside_neutral_scope`. MySQL's customer check is a
+conditional constraint on customer type and names. It does not involve
+an auto-increment column.
+
+**Hybrid results** were zero first-attempt passes, zero recoveries and
+nine preflight blocks. There were zero calls in either role. No suite
+was frozen and no target translation, gap evaluation or replay ran.
+Type compatibility for a particular target is checked later, so resolving
+the text checks alone cannot establish portability. Keep the separate
 [full CRM benchmark](live-acceptance.md#full-15-table-crm-acceptance).
 
-Examples include SQL Server `created_at` columns of type `datetime2`, MySQL
-auto-increment metadata, PostgreSQL array columns, computed line totals
-and the PostgreSQL customer and employee email predicates. A smaller
-fixture or a different translator cannot prove the full schema.
+### Hybrid column support
+
+The following scope applies to live catalogs with hybrid scratch
+generation. The whole-script SQL grammar is unchanged.
+
+| Area | What SMT checks |
+|---|---|
+| Exact storage | SQL Server and MySQL bounded binary types, MySQL blob tiers, native floating-point widths, and SQL Server legacy text, image, date/time and monetary types retain their native declarations on the same engine. The money snapshot keeps all four decimal places. |
+| Structured data | MySQL JSON, ordered ENUM and SET labels, PostgreSQL JSONB, one-dimensional text and bigint array values, PostgreSQL UUIDs and SQL Server unique identifiers. Text array elements use lowercase ASCII alphanumerics excluding `null`. |
+| Text | Fixed CHAR codes through 255 characters use exact-width uppercase ASCII letters and digits. Varying neutral strings through 8,000 characters are available on the same engine, with a 4,000-character limit on NVARCHAR and portable declarations. |
+| Temporal | Local time on all engines, MySQL TIMESTAMP with native current-time defaults and matching automatic updates, and SQL Server temporal precision through seven fractional digits. |
+| Defaults | Empty PostgreSQL JSON objects and arrays, fixed codes, enum or set labels, native UUID generators and offset-aware clocks. Random UUID columns require explicit values in every insert. Clock snapshots compare presence. |
+| Identity | Hybrid generation carries SQL Server seed and increment and PostgreSQL mode, start, increment, bounds and cache. MySQL requires fresh InnoDB counter metadata and unit session offset and step. Advanced or custom counters and cycling sequences are refused. |
+| Computed | Bound exact numeric arithmetic, including a conditional NULL branch, and two non-null text columns joined by one space on PostgreSQL and MySQL. Read-back checks the expression tree and storage mode. Generated columns cannot be assigned in test writes. |
+
+These domains are deliberately limited. A matching engine is required
+for the new native storage shapes except PostgreSQL and SQL Server UUIDs.
+Seven fractional digits cannot be transferred to a six-digit target.
+Existing collation rules, text predicate checks and per-engine key and row
+budgets still apply. Model fragments cannot supply generated expressions.
+
+A separate synthetic ledger exercised one scripted insert per engine
+through native hybrid scratch, including read-back and model-free replay.
+All three same-engine runs verified. This diagnostic included a calculated
+total of `37.5`, a fixed currency default, and engine-specific values
+including SQL Server `922337203685477.5807` and `12:12:12.1234567`.
+It establishes no full CRM, update, delete or cross-engine verdict.
 
 ### Separate deterministic and MySQL checks
 
@@ -662,10 +690,10 @@ dates and local timestamps; test values stay inside that range.
 
 MySQL has no offset type: its `TIMESTAMP` depends on the session time
 zone. A pair whose target is MySQL is therefore refused for a schema
-holding such a column. Every default on an offset column stays the
-catalog gap `typed_default_or_identity_requires_adapter`: the expression
-renderer maps a PostgreSQL clock default to SQL Server `SYSDATETIME()`,
-local wall-clock time, so the instant could not be verified.
+holding such a column. SQL Server self-pairs also retain precision 7.
+PostgreSQL `CURRENT_TIMESTAMP` and `now()` on an offset column map to
+SQL Server `SYSDATETIMEOFFSET()`. SMT checks the native clock class on
+read-back. Explicit clock casts or precision changes are refused.
 
 ## Additional PostgreSQL coverage
 

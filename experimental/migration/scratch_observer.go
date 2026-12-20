@@ -385,6 +385,17 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				continue
 			}
 			switch shape.kind {
+			case Number:
+				if shape.special == "money" || shape.special == "smallmoney" {
+					// SQL Server style 2 preserves all four decimal places.
+					projection = "CONVERT(varchar(32), " + projection + ", 2)"
+				}
+			case Text:
+				if shape.special != "" && s.names.Profile.Engine == "postgres" {
+					projection = "CAST(" + projection + " AS pg_catalog.text)"
+				} else if shape.special == "uuid" && s.names.Profile.Engine == "mssql" {
+					projection = "LOWER(CONVERT(char(36), " + projection + "))"
+				}
 			case Boolean:
 				// Read a boolean by value. Any other integer a MySQL
 				// tinyint(1) holds reads as itself and fails the lexical
@@ -406,7 +417,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				case "postgres":
 					projection = "CAST((" + projection + " AT TIME ZONE 'UTC') AS pg_catalog.text)"
 				case "mssql":
-					projection = "CONVERT(varchar(33), CAST(SWITCHOFFSET(" + projection + ", '+00:00') AS datetime2(6)), 126)"
+					projection = "CONVERT(varchar(33), CAST(SWITCHOFFSET(" + projection + ", '+00:00') AS datetime2(7)), 126)"
 				}
 			case Date, Time, LocalTimestamp:
 				switch s.names.Profile.Engine {
@@ -697,6 +708,9 @@ func matchesNativeObject(table, name string, r nativeRejection, column bool) boo
 }
 
 func typedObservation(kind ValueKind, raw any) (Value, bool) {
+	if kind == Number {
+		return observedNativeNumber(raw)
+	}
 	var text string
 	switch v := raw.(type) {
 	case []byte:

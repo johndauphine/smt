@@ -328,10 +328,30 @@ var (
 func convertProgramTable(source string, table Table, admitted map[hybridSite]bool) (driver.Table, []string, error) {
 	t := driver.Table{Name: table.Name}
 	var indexKinds []string
-	for _, col := range table.ColumnFacts {
+	for i, col := range table.ColumnFacts {
+		var generated *expr.Generated
+		if admitted != nil && col.Computed != "" {
+			var err error
+			generated, err = generatedExpression(source, table, col)
+			if err != nil {
+				return driver.Table{}, nil, err
+			}
+			col.Computed = ""
+			col.StoredComputed = false
+		}
 		column, err := programColumn(source, col, admitted[hybridSite{gaps.Default, table.Name, col.Name}])
 		if err != nil {
 			return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+		}
+		if admitted != nil && col.Identity != nil {
+			column.IdentityOptions, err = identityOptions(source, col)
+			if err != nil {
+				return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+			}
+		}
+		if generated != nil {
+			column.IsComputed, column.Generation = true, generated
+			column.ComputedPersisted = table.ColumnFacts[i].StoredComputed
 		}
 		t.Columns = append(t.Columns, column)
 	}
@@ -413,6 +433,12 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 			}
 			column.DefaultExpression, column.HasDefault = col.Default, true
 		}
+		if col.OnUpdateClock {
+			if shape.special != "timestamp" || !col.HasDefault {
+				return driver.Column{}, fmt.Errorf("unsupported clock on update")
+			}
+			column.OnUpdateExpression = shape.currentTimestamp()
+		}
 		return programTypedColumn(source, shape, column)
 	}
 	if err := programNumericColumn(source, col, &column); err != nil {
@@ -437,6 +463,17 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 // produce for that column.
 func programTypedColumn(source string, shape typedShape, column driver.Column) (driver.Column, error) {
 	scale := int(shape.timeScale)
+	if shape.special != "" {
+		column.DataType = shape.specialName(source)
+		if shape.members != "" {
+			column.EnumValues = strings.Split(shape.members, ",")
+		}
+		column.MaxLength = int(shape.length)
+		if shape.special == "timestamp" {
+			column.DatetimePrecision = &scale
+		}
+		return column, nil
+	}
 	if shape.kind == Text && shape.neutral {
 		// Neutral text keeps its own type and length, as smt create's readers
 		// report them: characters for bounded types, -1 for SQL Server MAX and
@@ -486,10 +523,10 @@ func programTypedColumn(source string, shape typedShape, column driver.Column) (
 			column.DisplayWidth = 1
 		}
 	case Time:
-		if source != "postgres" {
-			return driver.Column{}, fmt.Errorf("time columns are a postgres shape only")
+		column.DataType, column.DatetimePrecision = "time", &scale
+		if source == "postgres" {
+			column.DataType = "time without time zone"
 		}
-		column.DataType, column.DatetimePrecision = "time without time zone", &scale
 	case LocalTimestamp:
 		column.DataType = map[string]string{"mssql": "datetime2", "mysql": "datetime", "postgres": "timestamp without time zone"}[source]
 		column.DatetimePrecision = &scale
@@ -511,7 +548,7 @@ func programNumericColumn(source string, col ColumnFact, column *driver.Column) 
 	var base string
 	switch source {
 	case "mssql":
-		if !mssqlNumericNative.MatchString(native) || col.Unsigned {
+		if !mssqlNumericNative.MatchString(native) || col.Unsigned && native != "tinyint" {
 			return fmt.Errorf("numeric type outside the closed shapes")
 		}
 		base = native

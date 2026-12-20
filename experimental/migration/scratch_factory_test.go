@@ -127,6 +127,8 @@ func (c *scratchTestConn) ExecContext(_ context.Context, query string, args []dr
 	}
 	if c.builder && d.lock {
 		switch {
+		case query == freshMySQLStats && d.trust.Resource.Engine == "mysql":
+			return driver.RowsAffected(0), nil
 		case d.rejectFirstCreate != nil && strings.HasPrefix(query, "CREATE TABLE ") && len(d.created) == 0:
 			d.lockLost = d.lockLostOnReject
 			return nil, d.rejectFirstCreate
@@ -420,9 +422,9 @@ func (d *fakeScratchDB) metadataRows(q catalogQueries, query string, tab Table) 
 				}
 			}
 			rows = append(rows, []driver.Value{col.Name, int64(col.Ordinal), col.NativeType, nil, *col.Precision, *col.Scale, nil, col.Nullable,
-				col.Unsigned, def, "", "", false, mode, seed, inc, min, max, cache, false})
+				col.Unsigned, def, "", "", false, mode, seed, inc, min, max, cache, false, col.OnUpdateClock})
 		}
-		return metadataResult(20, rows...), nil
+		return metadataResult(21, rows...), nil
 	case q.objects:
 		var rows [][]driver.Value
 		for _, obj := range tab.Objects {

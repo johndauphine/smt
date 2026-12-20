@@ -39,9 +39,12 @@ func (s *nativeScratchSession) rangeReason(steps []Action, params []Parameter, a
 			}
 			physical, bound := s.names.lookup("column", action.Table, key)
 			col, ok := columnFact(table, physical)
-			// These typed domains cannot produce a numeric overflow. Keep
-			// probing the numeric assignments in a mixed write.
-			if _, typed := columnTypedShape(engine, col); bound && ok && typed {
+			// A native number (for example money) can itself overflow.
+			// Do not attribute a mixed failure to a different assignment.
+			if shape, typed := columnTypedShape(engine, col); bound && ok && typed {
+				if shape.kind == Number {
+					return nil, nil
+				}
 				continue
 			}
 			typ, err := numericTypeSQL(engine, col)

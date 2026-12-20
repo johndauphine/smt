@@ -186,6 +186,7 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 		return nil, "", dependencyError(ctx, stage, "scratch_unavailable")
 	}
 	if req.Side == SourceSide && build.Fidelity != FidelityPass {
+		logging.Debug("source catalog differs: %s", build.Detail)
 		return nil, "", &RunError{StageReference, "source_copy_not_faithful"}
 	}
 	if build.Fidelity != FidelityPass && build.Fidelity != FidelityDifference && build.Fidelity != BuildRejected {

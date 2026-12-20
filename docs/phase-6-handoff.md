@@ -35,8 +35,12 @@ note:
 - The [full CRM admission check](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
   saw 15 tables in each direction. The configured default and explicit
   hybrid selection agreed. All nine stopped before the first model
-  call. The largest category of findings concerns types and collations.
-  Resolve admission before requesting a paid batch.
+  call. After the [column adapters](experimental-ai-feature-matrix.md#hybrid-column-support),
+  the remaining findings per source are text predicates only. SQL Server
+  has three, MySQL four and PostgreSQL five. Next, check case-sensitive
+  comparisons, MySQL's customer check and PostgreSQL email patterns.
+  Preserve the original predicates and test both valid and invalid values.
+  Reassess pair compatibility after admission and before a paid batch.
 - The ordinary deterministic CRM matrix passed all nine directions.
   Column checks covered criteria 1–6 across 176 columns. The separate
   boundary probe stored 0, 127, 128 and 255 on MySQL. These results

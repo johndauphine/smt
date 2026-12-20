@@ -327,7 +327,7 @@ func compileFor(c Case, bindings NameMap, catalog Catalog) ([]CompiledStep, erro
 					table, _ := catalog.table(a.Table)
 					col, _ := columnFact(table, columnName)
 					if shape, ok := columnTypedShape(catalog.Engine, col); ok {
-						placeholder = temporalCast(placeholder, shape.kind)
+						placeholder = shape.postgresBind(placeholder)
 					}
 				}
 				return placeholder, nil

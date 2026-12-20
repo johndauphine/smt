@@ -13,7 +13,7 @@ All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
 coverage. Whole-script mode passed a live
 [15-table survey schema](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
 in all nine directions. The [full CRM hybrid admission check](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
-stopped before any model call in all nine directions.
+stopped on text predicates before any model call in all nine directions.
 
 ## Configure ordinary create
 
@@ -192,6 +192,12 @@ smt -c migration.yaml create --generation hybrid \
   can block admission. `catalog_outside_hybrid_scope` lists catalog
   findings, which can include potential default gaps. The renderer only
   counts gaps after admission. See the [feature matrix](experimental-ai-feature-matrix.md).
+- See [hybrid column support](experimental-ai-feature-matrix.md#hybrid-column-support)
+  for native type, default, identity and generated expression limits.
+  SMT checks the source declaration and the scratch read-back. Use an
+  explicit UUID on every insert into a column with a random UUID default.
+  Omit computed columns from inserts and updates. Some domains, including
+  PostgreSQL arrays and MySQL ENUM and SET, require the same engine.
 - SQL Server targets refuse cycles or multiple paths for the same cascading
   action. MySQL hybrid builds use parent-first order with inline foreign
   keys and checks. Cycles are refused. Keep the attested privileges below.

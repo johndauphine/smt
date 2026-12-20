@@ -286,6 +286,23 @@ func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) 
 				return false
 			}
 		}
+		// Independent UUID generators choose different values in each
+		// database. Bind a concrete UUID rather than hiding it in snapshots.
+		if action.Op == Insert {
+			for _, col := range table.ColumnFacts {
+				if col.HasDefault {
+					shape, _ := columnTypedShape(catalog.Engine, col)
+					if _, ok := action.Values[col.Name]; (shape.special == "uuid" || shape.special == "uuid_char") && !ok {
+						return false
+					}
+				}
+			}
+		}
+		for name := range action.Values {
+			if col, ok := columnFact(table, name); ok && col.Computed != "" {
+				return false
+			}
+		}
 		for _, fields := range []map[string]Value{action.Values, action.Where} {
 			for column, value := range fields {
 				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) || !actionValueAllowed(catalog.Engine, table, column, value) ||
