@@ -3,6 +3,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -360,7 +361,9 @@ func (r *Reader) loadPrimaryKey(ctx context.Context, t *driver.Table) error {
 			JOIN sys.schemas s ON s.schema_id = tb.schema_id
 			WHERE i.is_primary_key = 1 AND s.name = @schema AND tb.name = @table
 		`, sql.Named("schema", t.Schema), sql.Named("table", t.Name)).Scan(&typeDesc)
-		if err != nil {
+		// No visible row means the storage cannot be read; keep the
+		// CLUSTERED default rather than fail the whole extraction.
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("reading primary key storage: %w", err)
 		}
 		t.PrimaryKeyNonClustered = typeDesc == "NONCLUSTERED"
