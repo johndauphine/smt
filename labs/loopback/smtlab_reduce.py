@@ -555,7 +555,7 @@ def reduce_fixture(base: Fixture, smt: Path, secrets: Path) -> dict:
         grant_reader(copy)
     else:
         raise RuntimeError(f"{copy.name}/{copy.engine}: gaps remain after {MAX_ROUNDS} rounds; "
-                           f"see {HOME / 'reduce' / (copy.name + "-" + copy.engine)}")
+                           f"see {HOME / 'reduce' / (copy.name + '-' + copy.engine)}")
     record = {"fixture": f"{base.engine}/{base.name}", "copy": copy.database, "rounds": round_no,
               "changes": reducer.log}
     path = smtlab.private_dir(HOME / "reduced") / f"{copy.name}-{copy.engine}.json"
