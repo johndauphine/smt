@@ -244,7 +244,17 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 				}
 				check, err := parseCatalogCheck(c.Engine, table, obj.Definition)
 				if err != nil {
-					return nil, nil, err
+					// Closed predicates outside the numeric term grammar
+					// (text lists, booleans) are rebuilt from the IR with
+					// the bound scratch names; anything else still refuses.
+					text, ok := irCheckSQL(c.Engine, table, obj.Definition, func(col string) (string, bool) {
+						return quote("column", name, col), true
+					})
+					if !ok {
+						return nil, nil, err
+					}
+					object += "CHECK (" + text + ")"
+					break
 				}
 				var parts []string
 				for _, term := range check {
@@ -499,7 +509,18 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			if obj.Kind == CheckObject && !exempt[hybridSite{gaps.Check, physical, name}] {
 				terms, err := parseCatalogCheck(c.Engine, t, obj.Definition)
 				if err != nil {
-					return nil, err
+					// The same IR fallback as the copy, compared on its
+					// rendering with projected names on both sides.
+					text, ok := irCheckSQL(c.Engine, t, obj.Definition, func(col string) (string, bool) {
+						return project("column", t.Name, col)
+					})
+					if !ok {
+						return nil, err
+					}
+					v.Checks = append(v.Checks, "expr:"+text)
+					slices.Sort(v.Checks)
+					table.Objects = append(table.Objects, v)
+					continue
 				}
 				for _, term := range terms {
 					n, ok := project("column", t.Name, term.column)

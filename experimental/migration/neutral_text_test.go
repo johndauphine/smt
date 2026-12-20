@@ -503,6 +503,42 @@ func TestNeutralCheckDescription(t *testing.T) {
 		if !strings.Contains(text, "'open'") || !strings.Contains(text, "'closed'") {
 			t.Errorf("%s: description lacks the predicate: %s", engine, text)
 		}
+		// The scratch copy of the source rebuilds the same check from the IR
+		// (a scratch_unavailable stop in the live CRM runs before), and
+		// read-back compares it on that rendering.
+		profile := c.Profile
+		profile.Namespace = ""
+		names, err := FreezeNames(c, profile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements, _, err := renderSourceStatements(c, names, true)
+		if err != nil {
+			t.Fatalf("%s: source copy refused the check: %v", engine, err)
+		}
+		var sql strings.Builder
+		for _, s := range statements {
+			sql.WriteString(s.sql)
+		}
+		if !strings.Contains(sql.String(), "'open'") || !strings.Contains(sql.String(), "'closed'") {
+			t.Errorf("%s: source copy lacks the predicate:\n%s", engine, sql.String())
+		}
+		identity := func(_, _, name string) (string, bool) { return name, true }
+		shape, err := comparisonShape(c, identity, false, nil)
+		if err != nil {
+			t.Fatalf("%s: read-back shape refused the check: %v", engine, err)
+		}
+		found := false
+		for _, table := range shape {
+			for _, object := range table.Objects {
+				for _, check := range object.Checks {
+					found = found || strings.HasPrefix(check, "expr:") && strings.Contains(check, "'open'")
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: read-back shape lacks the IR check: %+v", engine, shape)
+		}
 		// A predicate that does not parse closed still refuses disclosure.
 		c.Tables[0].Objects[len(c.Tables[0].Objects)-1].Definition = quoted + " IN (SELECT 1)"
 		c.Description = describeCatalog(c)

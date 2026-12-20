@@ -30,6 +30,16 @@ func hybridDescription(c Catalog) (string, error) {
 // expression IR in its own dialect. It refuses any predicate that does not
 // parse closed, so no unparsed source text reaches the model.
 func irCheckDescription(engine string, table Table, definition string) (string, bool) {
+	quote := dialectFor(engine).QuoteIdentifier
+	return irCheckSQL(engine, table, definition, func(name string) (string, bool) { return quote(name), true })
+}
+
+// irCheckSQL renders a CHECK definition that the numeric term grammar
+// (parseCatalogCheck) refuses through the expression IR, in the engine's
+// own dialect. It refuses unless the predicate parses closed and every
+// column it names is a column of the table. column renders each such
+// column, so a caller can write bound scratch names or projected names.
+func irCheckSQL(engine string, table Table, definition string, column func(string) (string, bool)) (string, bool) {
 	definition = strings.TrimSpace(definition)
 	if len(definition) > 5 && strings.EqualFold(definition[:5], "CHECK") {
 		definition = definition[5:]
@@ -44,9 +54,23 @@ func irCheckDescription(engine string, table Table, definition string) (string, 
 		shape, _ := columnTypedShape(engine, col)
 		columns[strings.ToLower(col.Name)] = expr.ColInfo{Boolean: shape.kind == Boolean, Textual: shape.kind == Text}
 	}
-	text, err := expr.Render(n, expr.Opts{Target: dialect, Source: dialect, Kind: "check", Columns: columns,
-		QuoteIdent: dialectFor(engine).QuoteIdentifier})
-	return text, err == nil
+	unknown := false
+	quote := func(name string) string {
+		for _, col := range table.ColumnFacts {
+			if strings.EqualFold(col.Name, name) {
+				if text, ok := column(col.Name); ok {
+					return text
+				}
+				break
+			}
+		}
+		// A reference outside the table, or one with no binding, refuses
+		// the whole predicate rather than passing its text through.
+		unknown = true
+		return ""
+	}
+	text, err := expr.Render(n, expr.Opts{Target: dialect, Source: dialect, Kind: "check", Columns: columns, QuoteIdent: quote})
+	return text, err == nil && !unknown
 }
 
 func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
