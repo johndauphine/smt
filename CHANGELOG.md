@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Hybrid scratch verification supports additional native and projected
+  column types, identities, defaults, computed expressions and text checks.
+  SMT independently tests supported email constraints with malformed values.
+- Set `ai_migration.required_operations` to `[insert, update, delete]` for
+  direct write coverage. The [full CRM hybrid suite](docs/experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+  passed all nine directions on all 15 tables. The loopback lab accepts
+  `sweep --full-crm --all-writes` to reproduce this scope. Insert-only
+  remains the default.
 - The loopback lab supports `sweep --full-crm --admission-only` to check
   all nine full CRM directions with model routes closed. Its summary now
   includes the table count and calls by role when a report is available.
@@ -44,9 +52,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside SMT's own fixed wrapper. Gaps cover a DEFAULT or CHECK outside the
   expression IR, computed columns, filtered indexes and plain columns of
   an unknown type. Output with no gaps is byte-identical to strict mode,
-  and `RendererVersion` is unchanged. This is phase 2 of the
-  [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md). Nothing
-  calls it yet.
+  as described in phase 2 of the
+  [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md).
 - **Fragment grammar** (package `internal/ddl/fragment`) for PostgreSQL,
   SQL Server and MySQL targets. `fragment.Check` accepts a model-authored
   fragment only if the whole text is one allowed value, predicate or type
@@ -54,9 +61,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   target's allowlisted functions and types. Refusals carry a fixed code
   and never the fragment's text. The grammar is fuzzed and, where test
   databases are configured, checked against real engines. This is the
-  first milestone of phase 3 of the plan. Nothing calls it yet. A
-  default gap may name no column, since PostgreSQL and SQL Server refuse
-  a column reference in a column default.
+  first milestone of phase 3 of the plan. A default gap may name no
+  column, since PostgreSQL and SQL Server refuse a column reference in
+  a column default.
 - **Hybrid programs** in `experimental/migration`, the second milestone
   of phase 3. SMT can leave numeric-column defaults and checks that are
   outside the expression IR to model-authored fragments. Every other

@@ -71,7 +71,7 @@ func sharedScopeLimits(c Catalog, target string, ops []Operation) []string {
 		out = []string{"Verification covers only the frozen inserts. Updates, deletes, explicit identities, native range and length limits, case, accent and padding rules and uniqueness outside the tested alphabet are unverified.",
 			"Test dates and timestamps use 2001–2036 and at most six fractional digits. Clock defaults compare presence. UUID inputs are fixed. Computed rounding and floating-point equivalence extend only to the tested values."}
 	} else {
-		if !validScope(ops) || len(untested(ops)) != 0 || len(proposalLayout(c, ops)) == 0 {
+		if !validScope(ops) || len(untested(ops)) != 0 || !sharedSelectorsAllowed(c, target, proposalLayout(c, ops)) {
 			return nil
 		}
 		out = []string{"Verification covers the frozen inserts, direct updates and child-first deletes. Explicit identities, native capacity limits, general collation and uniqueness rules, and unexercised cascade paths remain unverified.",

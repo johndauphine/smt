@@ -17,16 +17,22 @@ func reviewSharedCases(cases []Case, c Catalog, target EngineProfile) TestFeedba
 		for j, step := range test.Steps {
 			t, _ := c.table(step.Table)
 			for _, f := range t.ColumnFacts {
-				v, supplied := step.Values[f.Name]
-				if !supplied {
+				v, assigned := step.Values[f.Name]
+				predicate, selected := step.Where[f.Name]
+				if !assigned && !selected {
 					continue
 				}
 				s, _ := columnTypedShape(c.Engine, f)
-				if target.SharedInserts && step.Op != Insert || f.Identity != nil || !sharedValueFits(s, v, target.Engine) {
+				// Generated identities can select their own row. Only an
+				// assignment would override the generator.
+				badValue := assigned && (f.Identity != nil || !sharedValueFits(s, v, target.Engine))
+				badKey := selected && !sharedValueFits(s, predicate, target.Engine)
+				if target.SharedInserts && step.Op != Insert || badValue || badKey {
+					issue := "outside_shared_insert_domain"
 					if target.SharedWrites {
-						return TestFeedback{Issue: "outside_shared_write_domain", Table: t.Name, Column: f.Name, Operation: step.Op, CasePosition: i + 1, Step: j + 1}
+						issue = "outside_shared_write_domain"
 					}
-					return TestFeedback{Issue: "outside_shared_insert_domain", Table: t.Name, Column: f.Name, Operation: step.Op, CasePosition: i + 1, Step: j + 1}
+					return TestFeedback{Issue: issue, Table: t.Name, Column: f.Name, Operation: step.Op, CasePosition: i + 1, Step: j + 1}
 				}
 			}
 		}
@@ -72,7 +78,7 @@ func sharedValueFits(s typedShape, v Value, engine string) bool {
 // Canonicalize object member order and whitespace for comparison only.
 // Retain numeric lexemes, array order and strings. No float64 round-trip.
 func canonicalDocument(raw string) (string, bool) {
-	if !json.Valid([]byte(raw)) {
+	if !json.Valid([]byte(raw)) || !validJSONUnicode(raw) {
 		return "", false
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))

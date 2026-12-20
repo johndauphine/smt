@@ -806,12 +806,14 @@ func integerHolds(w, g comparisonColumn) bool {
 	if w.Unsigned {
 		digits, ok = unsignedDigits[w.Bits]
 	}
-	if !ok {
+	// Signed inputs need a negative range even when the target has
+	// enough decimal digits to hold every positive value.
+	if !ok || g.Unsigned && !w.Unsigned {
 		return false
 	}
 	switch {
 	case g.Bits > 0 && g.Unsigned:
-		return w.Unsigned && g.Bits >= w.Bits
+		return g.Bits >= w.Bits
 	case g.Bits > 0:
 		return g.Bits > w.Bits
 	default:

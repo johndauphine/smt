@@ -24,6 +24,26 @@ func ownGeneratedSelector(engine string, t Table, column string, v Value) bool {
 	})
 }
 
+// Every connected update and delete uses the row's own key. Decide before
+// calling the author whether the compiler can bind each component. In
+// particular a MySQL projection of an offset timestamp needs a concrete
+// instant at compile time, which an inserted-row reference cannot provide.
+func sharedSelectorsAllowed(c Catalog, target string, layout []connectedTable) bool {
+	for _, plan := range layout {
+		t, _ := c.table(plan.name)
+		for _, key := range plan.keys {
+			ref := Value{Kind: Reference, From: t.Name, Column: key}
+			f, _ := columnFact(t, key)
+			shape, _ := columnTypedShape(c.Engine, f)
+			if !sharedValueFits(shape, ref, target) ||
+				!referenceTypeAllowed(c, t, key, ref) && !ownGeneratedSelector(c.Engine, t, key, ref) {
+				return false
+			}
+		}
+	}
+	return len(layout) > 0
+}
+
 func hasAutomaticClocks(c Catalog) bool {
 	for _, table := range c.Tables {
 		for _, col := range table.ColumnFacts {

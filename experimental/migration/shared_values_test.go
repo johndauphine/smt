@@ -58,6 +58,43 @@ func TestSharedDocumentEvidence(t *testing.T) {
 	}
 }
 
+func TestSharedDocumentUnicode(t *testing.T) {
+	shape := typedShape{kind: Text, special: "jsonb"}
+	for _, raw := range []string{`{"x":"\ud800"}`, `{"x":"\udfff"}`, `{"\ud800":"x"}`, `["a\ud800\u0062"]`, "[\"\xff\"]"} {
+		if _, ok := canonicalDocument(raw); ok || shape.accepts(raw) {
+			t.Errorf("accepted a lossy JSON document %q", raw)
+		}
+	}
+	for _, raw := range []string{`{"x":"\ud83d\ude00"}`, `{"x":"\\ud800"}`, `{"x":"\ufffd"}`} {
+		if _, ok := canonicalDocument(raw); !ok || !shape.accepts(raw) {
+			t.Errorf("rejected a valid document %q", raw)
+		}
+	}
+}
+
+func TestSharedWriteSelectorDomain(t *testing.T) {
+	c, scope, scenario := writeScenario(t)
+	p := EngineProfile{Engine: "mysql", SharedWrites: true}
+	// Shared MySQL timestamps require adapting an instant to a UTC
+	// wall-clock value. A row reference is only resolved after compilation.
+	col := &c.Tables[0].ColumnFacts[0]
+	col.NativeType, col.TimeScale = "timestamp with time zone", pointer(6)
+	col.Precision, col.Scale = nil, nil
+	scenario.Steps[7].Values["id"] = Value{Kind: OffsetTimestamp, Text: "2026-04-07T14:00:00Z"}
+	if !validCase(scenario, c, scope) {
+		t.Fatal("bad reference fixture")
+	}
+	if targetPairAllowed(c, p, scope) {
+		t.Error("admitted a shared write key without a target binding")
+	}
+	if !targetPairAllowed(c, EngineProfile{Engine: "mysql", SharedInserts: true}, scope[:1]) {
+		t.Error("blocked a supported insert-only key")
+	}
+	if f := reviewSharedCases([]Case{scenario}, c, p); f.Issue != "outside_shared_write_domain" || f.Operation != Update || f.Column != "id" {
+		t.Fatalf("missing selector finding %+v", f)
+	}
+}
+
 func TestSharedTimeAndIdentityFeedback(t *testing.T) {
 	s := typedShape{kind: OffsetTimestamp, timeScale: 7}
 	instant := Value{Kind: OffsetTimestamp, Text: "2025-01-02T01:00:00.123456+02:00"}

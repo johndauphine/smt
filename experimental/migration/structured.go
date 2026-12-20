@@ -166,7 +166,7 @@ func (s typedShape) accepts(text string) bool {
 	case "uuid", "uuid_char":
 		return uuidText.MatchString(text)
 	case "json", "jsonb":
-		return json.Valid([]byte(text))
+		return json.Valid([]byte(text)) && validJSONUnicode(text)
 	case "text[]", "bigint[]":
 		return arrayValue(s.special, text)
 	case "binary":

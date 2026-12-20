@@ -511,16 +511,26 @@ func checkJSONValue(decoder *json.Decoder, depth int) error {
 // evidence must preserve the caller's exact Unicode sequence.
 func decodeBoundText(raw []byte, out *string) bool {
 	data := strings.TrimSpace(string(raw))
-	if !strings.HasPrefix(data, `"`) || json.Unmarshal(raw, out) != nil {
+	return strings.HasPrefix(data, `"`) && json.Unmarshal(raw, out) == nil && validJSONUnicode(data)
+}
+
+// validJSONUnicode checks syntactically valid JSON before a decoded value
+// is used for comparison. A backslash in JSON can occur only in a string,
+// so this also covers object keys and nested strings in document bindings.
+func validJSONUnicode(data string) bool {
+	if !utf8.ValidString(data) {
 		return false
 	}
-	for i := 1; i+1 < len(data); i++ {
+	for i := 0; i+1 < len(data); i++ {
 		if data[i] != 92 {
 			continue
 		}
 		i++
 		if data[i] != 'u' {
 			continue
+		}
+		if i+5 > len(data) {
+			return false
 		}
 		first, _ := strconv.ParseUint(data[i+1:i+5], 16, 16)
 		i += 4

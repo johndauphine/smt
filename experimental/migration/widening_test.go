@@ -29,6 +29,8 @@ func TestAcceptUnsignedWidening(t *testing.T) {
 		{"signed tinyint to SQL Server tinyint", comparisonColumn{Bits: 8}, comparisonColumn{Bits: 8, Unsigned: true}, false},
 		{"signed int to int unsigned", comparisonColumn{Bits: 32}, comparisonColumn{Bits: 32, Unsigned: true}, false},
 		{"signed bigint to numeric(19,0)", comparisonColumn{Bits: 64}, comparisonColumn{Precision: 19}, true},
+		{"signed int to unsigned decimal(20,0)", comparisonColumn{Bits: 32}, comparisonColumn{Precision: 20, Unsigned: true}, false},
+		{"unsigned int to unsigned decimal(20,0)", comparisonColumn{Bits: 32, Unsigned: true}, comparisonColumn{Precision: 20, Unsigned: true}, true},
 		{"bigint to int", comparisonColumn{Bits: 64}, comparisonColumn{Bits: 32}, false},
 		{"tinytext to unbounded text", comparisonColumn{TypedDeclaration: textDecl(255)}, comparisonColumn{TypedDeclaration: textDecl(-1)}, true},
 		{"varchar(50) to varchar(80)", comparisonColumn{TypedDeclaration: textDecl(50)}, comparisonColumn{TypedDeclaration: textDecl(80)}, true},

@@ -669,6 +669,12 @@ each fragment. Fresh model-free replays matched all nine selected programs,
 source observations and verdicts. Offline reporting authenticated every
 bundle against its original digest. No lease remained after the sweep.
 
+A subsequent review tightened signed range checks, JSON Unicode validation
+and selector preflight. The revised CLI authenticated all nine original
+bundles and reproduced the selected SQL and observations in nine fresh
+scratch replays with zero model calls. It rejected all 81 in-memory
+variations with missing or inconsistent evidence.
+
 The six cross-engine directions use the [shared write domain](#shared-write-domain).
 Both MySQL cross-engine suites explicitly changed five automatic timestamp
 columns each. Automatic refresh, unexercised cascades and collation behaviour
@@ -781,7 +787,7 @@ catalog fingerprint and compares the effects after every attempted write.
 | Time | Test dates use 2001 through 2036 and at most six fractional digits, within each column's precision. Legacy SQL Server datetimes use whole minutes. Compare instants in UTC, including MySQL TIMESTAMP in a pinned UTC session. Stored offsets are outside the comparison. Clock defaults compare presence. MySQL automatic updates receive no update verdict. |
 | Generated values | Unit identity sequences use the target generator. Explicit identity writes stay outside this scope. MySQL unsigned BIGINT identity values must fit signed BIGINT on PostgreSQL. Bind fixed UUIDs. A virtual expression may be stored. Check operands, arithmetic, result precision and scale, and the actual generated values. |
 | Storage | Preserve money as exact decimals, compare observed floating-point values without a tolerance, and use target large text or binary storage for legacy types. Native capacity limits and general rounding behaviour remain unverified. |
-| Documents and labels | Compare JSON values independent of object key order and spacing, preserving number spellings and array order. PostgreSQL one-dimensional text and bigint arrays use JSON on MySQL and text on SQL Server. MySQL ENUM and SET tests use declared labels stored in target text. Invalid labels require separate qualification. |
+| Documents and labels | Compare JSON values independent of object key order and spacing, preserving number spellings and array order. Reject malformed Unicode in keys and values. PostgreSQL one-dimensional text and bigint arrays use JSON on MySQL and text on SQL Server. MySQL ENUM and SET tests use declared labels stored in target text. Invalid labels require separate qualification. |
 | Names and indexes | Fold MySQL identifiers consistently and reject collisions. Allow an additional MySQL nonunique ascending support index only when its name and ordered columns match a foreign key and it is absent from the explicit index bindings. |
 
 An insert-only pass applies to the frozen inserts and rejection cases.
@@ -798,6 +804,10 @@ the report and rechecks it when authenticating saved evidence.
    for every subsequent selector, including all composite parts. A MySQL
    unsigned BIGINT generator with unit seed and increment can select its
    own row. A key outside signed 64-bit binding range stops verification.
+   The compiler must be able to bind every key component. For example,
+   a MySQL target needs a concrete instant to project an offset timestamp
+   into UTC. A reference to an inserted key cannot supply that value
+   before execution, so that key blocks the shared write scope.
 2. Update one row per table. At least one assigned column must change.
    Explicit clock changes use two fixed values and compare exactly.
    Implicit clocks compare presence. Cross-engine MySQL `ON UPDATE`

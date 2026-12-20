@@ -41,7 +41,7 @@ more specific final stop. Provider error messages can contain private material.
 | `catalog_capability_gap`, `catalog_outside_hybrid_scope` | Unsupported source facts. Use the catalog findings below. Changing the translator cannot resolve these preflight stops. |
 | `source_name_binding_invalid`, `target_name_binding_invalid` | Names collide or cannot be bound. Check target folding, naming rules and object references. |
 | `target_compiler_engine_mismatch`, `target_compiler_version_unverified`, `draft_target_version_unsupported` | The target dialect or version does not match a supported profile. Check the actual engine and pinned version. |
-| `typed_catalog_target_adapter_unavailable`, `routine_execution_capability_unavailable` | The target lacks a required typed or routine capability. Use a supported schema and engine. |
+| `typed_catalog_target_adapter_unavailable`, `routine_execution_capability_unavailable` | The target lacks a required typed or routine capability. For connected writes, check that every primary key can be bound on both engines. See the [shared write limits](experimental-ai-feature-matrix.md#shared-write-domain). |
 | `source_ddl_refused`, `source_ddl_rejected` | Input SQL failed validation or scratch execution. Check the supported source-file syntax and source version. |
 | `ddl_input_requires_native_source_rehearsal`, `source_ddl_cleanup_unconfirmed` | Use native source scratch. If cleanup is uncertain, retain the lease and arrange administrator inspection. |
 | `hybrid_requires_rehearsal`, `hybrid_source_ddl_unavailable` | Hybrid needs live metadata and rehearsal. Select `--generation ai` for a draft or file input. |
