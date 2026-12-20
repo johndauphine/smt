@@ -553,9 +553,16 @@ Owner decisions made during these batches:
 - **SQL Server multiple cascade paths are refused** with the foreign keys
   named, before any DDL runs (owner choice: "refuse with clear error").
 
+All runs use the [reduced copies](#reduced-schemas), not a fresh full
+CRM run. The two models' results come from different builds: the Claude
+batches (2–4) ran before the fixes below and were not rerun, by owner
+decision; the OpenAI batch ran on the fixed build. They are not a
+same-build comparison.
+
 ### OpenAI gpt-6.3-astra, both roles (current build)
 
-Three runs per direction.
+Three runs per direction, on 4 of the 10 reduced directions that reach
+the test author.
 
 | Direction | Verified first attempt / recovered / failed | Gaps found / verified / unverified | Translator calls per run |
 |---|---|---|---|

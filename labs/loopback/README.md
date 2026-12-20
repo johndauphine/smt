@@ -93,7 +93,8 @@ sweep over runs whose roles name `claude-migration` or `openai-migration`
 sends source DDL (no data) to Anthropic or OpenAI and refuses to start
 without `--allow-remote`. SMT reads their keys from `ANTHROPIC_API_KEY`
 and `OPENAI_API_KEY` at call time; `trust --claude-model` and
-`--openai-model` choose the models.
+`--openai-model` choose the models. The recorded milestone 5 runs used
+`--openai-model gpt-6.3-astra`; the kit's default is `gpt-5`.
 
 `trust --local-timeout` sets how long SMT waits for one local model
 request: up to 1800 seconds, the default. Cloud requests keep SMT's

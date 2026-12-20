@@ -32,7 +32,9 @@ translator calls. That needs runs with at least two models, several
 times each. The owner dropped the original local-model requirement after
 three local models wrote test sets SMT rejects; the matrix records them.
 Both qualifying models are cloud models (Claude Opus 5.5 and OpenAI
-gpt-6.3-astra), each filling both roles.
+gpt-6.3-astra), each filling both roles. Scope: reduced schemas only; the
+current build has OpenAI results for 4 of the 10 reduced directions, and
+the Claude results come from earlier builds.
 
 ## What M3 found
 
