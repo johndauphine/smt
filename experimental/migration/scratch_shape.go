@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/johndauphine/smt/internal/ddl/gaps"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 type numericShape struct {
@@ -465,7 +467,7 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			}
 			name, ok := project(kind, t.Name, obj.Name)
 			if !ok {
-				return nil, fmt.Errorf("scratch side object has no name binding")
+				return nil, fmt.Errorf("scratch side object has no name binding: %s %q on %q", obj.Kind, obj.Name, t.Name)
 			}
 			v := comparisonObject{Name: name, Kind: string(obj.Kind), OnUpdate: obj.OnUpdate, OnDelete: obj.OnDelete,
 				Enabled: obj.Enabled, Trusted: obj.Trusted, Deferred: obj.Deferrable}
@@ -580,6 +582,7 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, a
 		return physical, ok
 	}, paired, exempt)
 	if err != nil {
+		logging.Debug("target read-back shape: %v", err)
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
 	if jsonDigest(want) != jsonDigest(got) {

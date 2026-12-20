@@ -122,6 +122,9 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 		a.Cases = append(a.Cases, entry)
 	}
 	if a.Build.Fidelity == FidelityDifference {
+		// The reason code alone cannot tell a candidate fault from a
+		// comparison limit; the detail names the differing objects.
+		logging.Debug("target catalog differs: %s", a.Build.Detail)
 		a.Stage, a.Issue = StageStructure, "target_catalog_differs"
 	} else {
 		a.Stage = StageBehavior
