@@ -428,7 +428,7 @@ a true sentinel flag. Pin that decimal value as `SentinelID`. The view must
 report `SQL SECURITY DEFINER` and be read-only. Keep the view, sentinel, and
 definer outside the scratch roles' control. Give both roles only `SELECT`
 and `SHOW VIEW` on that specific view, plus the read-only slot marker grant.
-Give the builder `SELECT, CREATE, DROP, REFERENCES, LOCK TABLES` on the scratch
+Give the builder `SELECT, CREATE, DROP, REFERENCES, INDEX, LOCK TABLES` on the scratch
 database and the writer `SELECT, INSERT, UPDATE, DELETE` there. Keep global
 `PROCESS` on the separately administered definer. No peer principal or
 administrator session may write or rebuild tables while SMT owns the slot.

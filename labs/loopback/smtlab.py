@@ -584,7 +584,7 @@ def provision_mysql_lab(server: Server, markers: dict[str, str]) -> dict[str, di
             "s int PATH '$.s')) j UNION ALL SELECT NULL, NULL, NULL FROM DUAL WHERE FALSE;\n"
             f"CREATE USER '{builder}'@'%' IDENTIFIED BY '{b_pw}';\n"
             f"CREATE USER '{writer}'@'%' IDENTIFIED BY '{w_pw}';\n"
-            f"GRANT SELECT, CREATE, DROP, REFERENCES, LOCK TABLES ON `{slot}`.* TO '{builder}'@'%';\n"
+            f"GRANT SELECT, CREATE, DROP, REFERENCES, INDEX, LOCK TABLES ON `{slot}`.* TO '{builder}'@'%';\n"
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON `{slot}`.* TO '{writer}'@'%';\n"
             f"GRANT SELECT ON smtguard.lab_slot TO '{builder}'@'%', '{writer}'@'%';\n"
             f"GRANT SELECT, SHOW VIEW ON smtguard.`{view}` TO '{builder}'@'%', '{writer}'@'%';"))

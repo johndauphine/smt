@@ -202,6 +202,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whole range (MySQL `INT UNSIGNED` as `bigint`, `BIGINT UNSIGNED` as
   `numeric(20,0)`), the widening the renderer makes on purpose. A column
   that cannot hold the range, and every same-engine run, still differ.
+- **Experimental MySQL scratch builder role includes `INDEX`.** The
+  attested builder role is now `SELECT, CREATE, DROP, REFERENCES, INDEX,
+  LOCK TABLES`; without `INDEX` a deterministic program's separate
+  `CREATE INDEX` failed with error 1142. The role is still exact, so
+  existing MySQL scratch slots need the grant added. Whole-script
+  candidates remain limited to inline indexes.
 
 - The AI migration SQL Server metadata read-only check accepts SQL Server
   2022's `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION`

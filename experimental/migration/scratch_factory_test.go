@@ -294,7 +294,7 @@ func (c *scratchTestConn) QueryContext(_ context.Context, query string, args []d
 	case "SHOW GRANTS FOR CURRENT_USER":
 		privs := "SELECT, INSERT, UPDATE, DELETE"
 		if c.builder {
-			privs = "SELECT, CREATE, DROP, REFERENCES, LOCK TABLES"
+			privs = "SELECT, CREATE, DROP, REFERENCES, INDEX, LOCK TABLES"
 		}
 		if d.broadGrants {
 			privs = "ALL PRIVILEGES"
@@ -634,6 +634,10 @@ func TestNativeScratchTransportAndMySQLGrantBounds(t *testing.T) {
 	}
 	builder := slices.Clone(allowed)
 	builder[2] = "GRANT SELECT, CREATE, DROP, REFERENCES, LOCK TABLES ON `scratchwest`.*" + account
+	if allowedMySQLGrants(builder, "scratchwest", true) {
+		t.Fatal("builder without INDEX was accepted; the attested role is exact")
+	}
+	builder[2] = "GRANT SELECT, CREATE, DROP, REFERENCES, INDEX, LOCK TABLES ON `scratchwest`.*" + account
 	if !allowedMySQLGrants(builder, "scratchwest", true) ||
 		allowedMySQLGrants(builder, "scratchwest", false) ||
 		allowedMySQLGrants(append(builder, "GRANT ALTER ON `scratchwest`.*"+account), "scratchwest", true) {
