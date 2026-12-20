@@ -2,6 +2,7 @@ package migration
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -610,7 +611,7 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, a
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
 	if paired && source.Profile.Engine != actual.Profile.Engine {
-		acceptUnsignedWidening(want, got)
+		acceptWidening(want, got)
 	}
 	if jsonDigest(want) != jsonDigest(got) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil
@@ -639,27 +640,32 @@ func exemptSites(admitted map[hybridSite]bool, names NameMap) map[hybridSite]boo
 	return out
 }
 
-// unsignedDigits is the number of decimal digits in the largest value of an
-// unsigned integer of each width: 255, 65535, 16777215, 4294967295 and
-// 18446744073709551615.
-var unsignedDigits = map[int]int{8: 3, 16: 5, 24: 8, 32: 10, 64: 20}
+// unsignedDigits and signedDigits are the decimal digits of the largest
+// magnitude an integer of each width holds: 255 or 127, 65535 or 32768,
+// 16777215 or 8388608, 4294967295 or 2147483648, and
+// 18446744073709551615 or 9223372036854775808.
+var (
+	unsignedDigits = map[int]int{8: 3, 16: 5, 24: 8, 32: 10, 64: 20}
+	signedDigits   = map[int]int{8: 3, 16: 5, 24: 7, 32: 10, 64: 19}
+)
 
-// acceptUnsignedWidening applies the owner's equivalence decision for
-// cross-engine runs: SMT's renderer deliberately widens an unsigned integer
-// on a target without unsigned types (MySQL INT UNSIGNED becomes bigint,
-// BIGINT UNSIGNED becomes numeric(20,0), SQL Server tinyint becomes
-// PostgreSQL smallint). Where the observed column can hold every value of
-// the expected unsigned type, the expected numeric shape is replaced by the
-// observed one, so the widening is not reported as a difference. A column
-// that cannot hold the whole range (an unsigned bigint identity rendered as
-// bigint, say) keeps its expected shape and still differs.
+// acceptWidening applies the owner's equivalence decision for cross-engine
+// runs: where SMT's renderer deliberately writes a wider target column, and
+// the observed column holds every value of the expected one, the expected
+// shape is replaced by the observed one so the widening is not reported as
+// a difference. It covers integers (MySQL INT UNSIGNED as bigint, BIGINT
+// UNSIGNED as numeric(20,0), signed TINYINT as smallint) and text (MySQL
+// TINYTEXT as an unbounded or longer text column). A column that cannot
+// hold the whole range or length keeps its expected shape and still
+// differs.
 //
-// The rule accepts that the target admits negative values the source
-// rejected; that is the documented cost of the widening. It applies only
-// between different engines: a same-engine run must keep the exact type.
-// Tables and columns are matched by position and name, as shapeDifference
-// reports them; any mismatch leaves the shapes untouched.
-func acceptUnsignedWidening(want, got []comparisonTable) {
+// The rule accepts that the target admits values the source rejected,
+// such as negative numbers or longer strings; the behaviour suite still
+// reports a case that probes them. It applies only between different
+// engines: a same-engine run must keep the exact type. Tables and columns
+// are matched by position and name, as shapeDifference reports them; any
+// mismatch leaves the shapes untouched.
+func acceptWidening(want, got []comparisonTable) {
 	if len(want) != len(got) {
 		return
 	}
@@ -669,26 +675,61 @@ func acceptUnsignedWidening(want, got []comparisonTable) {
 		}
 		for j := range want[i].Columns {
 			w, g := &want[i].Columns[j], got[i].Columns[j]
-			if w.Name != g.Name || !w.Unsigned || w.TypedDeclaration != "" || g.TypedDeclaration != "" {
+			if w.Name != g.Name || *w == g {
 				continue
 			}
-			digits, ok := unsignedDigits[w.Bits]
-			if !ok {
+			if w.TypedDeclaration != "" || g.TypedDeclaration != "" {
+				if textHolds(w.TypedDeclaration, g.TypedDeclaration) {
+					logging.Debug("column %q.%q: text accepted as widened target", want[i].Name, w.Name)
+					w.TypedDeclaration = g.TypedDeclaration
+				}
 				continue
 			}
-			holds := false
-			switch {
-			case g.Bits > 0 && g.Unsigned:
-				holds = g.Bits >= w.Bits
-			case g.Bits > 0:
-				holds = g.Bits > w.Bits
-			default:
-				holds = g.Scale == 0 && g.Precision >= digits
-			}
-			if holds {
-				logging.Debug("column %q.%q: unsigned %d-bit source accepted as widened target", want[i].Name, w.Name, w.Bits)
+			if integerHolds(*w, g) {
+				logging.Debug("column %q.%q: %d-bit integer accepted as widened target", want[i].Name, w.Name, w.Bits)
 				w.Bits, w.Precision, w.Scale, w.Unsigned = g.Bits, g.Precision, g.Scale, g.Unsigned
 			}
 		}
 	}
+}
+
+// integerHolds reports whether the observed numeric shape holds every value
+// of the expected integer: a wider signed integer, an equal or wider
+// unsigned one for an unsigned source, or a scale-zero decimal with enough
+// digits.
+func integerHolds(w, g comparisonColumn) bool {
+	digits, ok := signedDigits[w.Bits]
+	if w.Unsigned {
+		digits, ok = unsignedDigits[w.Bits]
+	}
+	if !ok {
+		return false
+	}
+	switch {
+	case g.Bits > 0 && g.Unsigned:
+		return w.Unsigned && g.Bits >= w.Bits
+	case g.Bits > 0:
+		return g.Bits > w.Bits
+	default:
+		return g.Scale == 0 && g.Precision >= digits
+	}
+}
+
+// pairedTyped parses the paired typed declaration "kind(length,timeScale)".
+var pairedTyped = regexp.MustCompile(`^([A-Za-z]+)\((-?[0-9]+),([0-9]+)\)$`)
+
+// textHolds reports whether an observed text domain holds every value of
+// the expected bounded one: unbounded, or at least as long, with the same
+// kind and scale. Other typed kinds must match exactly.
+func textHolds(want, got string) bool {
+	w, g := pairedTyped.FindStringSubmatch(want), pairedTyped.FindStringSubmatch(got)
+	if w == nil || g == nil || w[1] != fmt.Sprint(Text) || g[1] != w[1] || w[3] != g[3] {
+		return false
+	}
+	wl, err1 := strconv.Atoi(w[2])
+	gl, err2 := strconv.Atoi(g[2])
+	if err1 != nil || err2 != nil || wl < 1 {
+		return false
+	}
+	return gl == -1 || gl >= wl
 }

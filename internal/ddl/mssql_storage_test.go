@@ -62,3 +62,32 @@ func TestSQLServerKeyStorageSameEngineOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestSignedTinyIntOnSQLServer pins that a signed MySQL TINYINT, which SQL
+// Server's 0..255 TINYINT cannot hold, renders as SMALLINT, while an
+// unsigned one and a SQL Server source keep TINYINT.
+func TestSignedTinyIntOnSQLServer(t *testing.T) {
+	base, err := NewRenderer("mssql", "dbo", "fail")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	cases := []struct {
+		source   string
+		unsigned bool
+		want     string
+	}{
+		{"mysql", false, "SMALLINT"},
+		{"mysql", true, "TINYINT"},
+		{"mssql", false, "TINYINT"},
+	}
+	for _, tc := range cases {
+		table := driver.Table{Name: "t", Columns: []driver.Column{{Name: "b", DataType: "tinyint", IsUnsigned: tc.unsigned}}}
+		_, types, err := base.WithSource(tc.source).CreateTableDDL(&table)
+		if err != nil {
+			t.Fatalf("%+v: CreateTableDDL: %v", tc, err)
+		}
+		if types["b"] != tc.want {
+			t.Errorf("%+v: got %q, want %q", tc, types["b"], tc.want)
+		}
+	}
+}

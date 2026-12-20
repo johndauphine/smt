@@ -197,11 +197,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the renderer keeps `PRIMARY KEY NONCLUSTERED` and `CREATE CLUSTERED
   INDEX` when both source and target are SQL Server. Other sources are
   unchanged. Found by live hybrid runs on Northwind. `RendererVersion` is 22.
-- **Experimental scratch comparison of unsigned integers.** Across engines,
-  an unsigned source integer now matches a target column that holds its
-  whole range (MySQL `INT UNSIGNED` as `bigint`, `BIGINT UNSIGNED` as
-  `numeric(20,0)`), the widening the renderer makes on purpose. A column
-  that cannot hold the range, and every same-engine run, still differ.
+- **Experimental scratch comparison of widened columns.** Across engines, a
+  source column now matches a target column that holds every one of its
+  values: wider integers (MySQL `INT UNSIGNED` as `bigint`, `BIGINT
+  UNSIGNED` as `numeric(20,0)`, signed `TINYINT` as `smallint`) and longer
+  or unbounded text (`TINYTEXT` as `text`), the widenings the renderer
+  makes on purpose. A narrower column, and every same-engine run, still
+  differ.
+- **Signed `TINYINT` on SQL Server.** A signed MySQL or PostgreSQL-sourced
+  `tinyint` rendered as SQL Server `TINYINT` (0..255), losing negative
+  values. It now renders as `SMALLINT`. SQL Server and unknown sources keep
+  `TINYINT`.
 - **Experimental MySQL scratch builder role includes `INDEX`.** The
   attested builder role is now `SELECT, CREATE, DROP, REFERENCES, INDEX,
   LOCK TABLES`; without `INDEX` a deterministic program's separate
