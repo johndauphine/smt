@@ -12,10 +12,23 @@ The intended deployment database stays outside this workflow.
 All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
 coverage. Whole-script mode passed a live
 [15-table survey schema](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
-in all nine directions. The [full CRM hybrid batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
-verified insert behaviour and replay on all three same-engine pairs.
-Six cross-engine pairs stopped before generation on type and collation
-compatibility.
+in all nine directions. The [full CRM hybrid results](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+show nine first-attempt passes on all 15 tables and nine matching
+model-free replays. Updates and deletes remain outside that insert suite.
+
+### Cross-engine insert verification
+
+When the native pair rules prevent a translation, an insert-only hybrid
+run can use the [shared insert domain](experimental-ai-feature-matrix.md#shared-insert-domain).
+Look for `Shared insert scope` in the CLI and `Limitations` in the report.
+Read these with the verdict. The verified claim covers the successful
+inserts and matched rejections in the frozen suite. Explicit identities,
+other collation behaviour, updates and deletes need separate qualification.
+
+SMT requests a replacement test proposal for values outside the shared
+domain, subject to the configured repair budget. An unsupported mapping,
+a change in a constraint or a failed read-back still prevents verification.
+Replay checks the saved scope, limitations, actions and selection.
 
 ## Configure ordinary create
 

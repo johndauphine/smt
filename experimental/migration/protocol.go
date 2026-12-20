@@ -90,7 +90,7 @@ func (c Catalog) table(name string) (Table, bool) {
 }
 
 func validCatalog(c Catalog, engine string) bool {
-	if c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
+	if c.Profile.SharedInserts || c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
 		return false
 	}
 	if c.Version != 0 && (c.Version != CatalogVersion || c.Profile.Engine != c.Engine ||

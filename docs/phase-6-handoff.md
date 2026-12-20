@@ -1,8 +1,9 @@
 # Phase 6 handoff: hybrid AI migration product readiness
 
 Phase 6 of the [hybrid AI migration plan](hybrid-ai-migration-plan.md#phase-6-product-readiness)
-started on 20 December 2026. Decisions 11 and 12 are settled. Full CRM
-qualification through the executable remains open.
+started on 20 December 2026. Decisions 11 through 13 are settled.
+The executable verified all nine full CRM insert suites unattended.
+Update and delete qualification remains open.
 
 Read it with these, which stay authoritative where they disagree with this
 note:
@@ -10,7 +11,7 @@ note:
 - [CLAUDE.md](../CLAUDE.md) and [AGENTS.md](../AGENTS.md): branch, commit,
   review and scratch-execution rules.
 - [Hybrid AI migration plan](hybrid-ai-migration-plan.md): the design,
-  the owner's decision log (decisions 1 to 12) and the engineering
+  the owner's decision log (decisions 1 to 13) and the engineering
   standards.
 - [Phase 5 handoff](phase-5-handoff.md): the lab kit, how live runs work,
   and lessons learned in phases 4 and 5.
@@ -32,19 +33,25 @@ note:
 
 ### Phase 6 checkpoint · 20 December 2026
 
-- The [full CRM hybrid batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+- The [shared insert batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+  verified nine of nine directions on the first attempt with no recoveries
+  or failures. All 63 model cases and 18 email controls matched. Each
+  source had successful inserts on all 15 tables and each selection
+  replayed exactly. The executable made nine test-author calls and three
+  translator calls. The six cross-engine reports state their limitations.
+- The earlier [full CRM hybrid batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
   used all 15 tables in every direction. The text fixes cleared the last
-  catalog findings. The approved single live batch had three first-attempt
+  catalog findings. That batch had three first-attempt
   insert passes, zero recoveries and six preflight blocks. All 21 model
   cases and six additional PostgreSQL email controls matched. All three
   selected programs replayed without model calls. The only translator
   call filled the MySQL order-item discount check.
-- The six cross-engine directions still stop at
-  `typed_catalog_target_adapter_unavailable`. Five first encounter the
-  company code's comparison rules. PostgreSQL to MySQL first encounters
-  an offset timestamp. Account for independent native-type restrictions
-  before paying for another batch. Retain the full CRM benchmark and
-  separate update and delete qualification.
+- Renderer 26 handles the [shared insert domain](experimental-ai-feature-matrix.md#shared-insert-domain)
+  approved for cross-engine scratch verification. Every cross-engine
+  direction reached both catalog and behaviour checks. A separate
+  scripted diagnostic exercised populated arrays, documents, binary
+  fields, offset timestamps and numeric values on isolated engines.
+  The full CRM benchmark remains necessary for updates and deletes.
 - The ordinary deterministic CRM matrix passed all nine directions.
   Column checks covered criteria 1–6 across 176 columns. The separate
   boundary probe stored 0, 127, 128 and 255 on MySQL. These results
@@ -95,10 +102,16 @@ owner's choices on 20 December 2026.
 - **12 (options B and D).** Deprecate `--apply-suggested`, warn on
   preview, refuse it with `--apply` and remove it next major version.
   Hybrid has no deployment operation.
+- **13.** Use the shared insert domain for cross-engine hybrid scratch
+  qualification. Retain the limitations in the report and apply the
+  ordinary rules outside that scope.
 
 ## 4. Work items
 
 ### 4.1 Full CRM through the hybrid product path (prerequisite)
+
+The insert-only milestone passed. Retain the following procedure for
+wider coverage and future qualification runs.
 
 1. Use the [loopback lab admission sweep](../labs/loopback/README.md#full-crm-admission)
    after rebuilding the CLI. The existing native fixture configurations

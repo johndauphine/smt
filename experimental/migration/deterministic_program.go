@@ -137,6 +137,9 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		return deterministicProgram{}, fmt.Errorf("deterministic programs support only postgres, mssql and mysql")
 	}
 	target.Engine = targetEngine
+	if target.SharedInserts && (mode.sites == nil || len(sharedLimits(c, targetEngine)) == 0) {
+		return deterministicProgram{}, fmt.Errorf("unsupported shared insert projection")
+	}
 	// validCatalog proves the name lists equal what the facts imply, so the
 	// names bound below are exactly the names rendered.
 	if c.Version != CatalogVersion || !validCatalog(c, source) {
@@ -151,7 +154,7 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	tables := make([]driver.Table, 0, len(c.Tables))
 	indexKinds := make([][]string, 0, len(c.Tables))
 	for _, table := range c.Tables {
-		t, kinds, err := convertProgramTable(source, targetEngine, table, mode.admitted)
+		t, kinds, err := convertProgramTable(source, targetEngine, table, mode.admitted, target.SharedInserts)
 		if err != nil {
 			return deterministicProgram{}, fmt.Errorf("table %q: %w", table.Name, err)
 		}
@@ -179,6 +182,9 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	var columnTypes map[string]map[string]string
 	if mode.sites != nil {
 		renderer = renderer.WithGaps(mode.sites)
+		if target.SharedInserts {
+			renderer = renderer.WithSharedInserts()
+		}
 		// A hybrid program tells the model each column's target type.
 		columnTypes = make(map[string]map[string]string, len(tables))
 		for i, t := range tables {
@@ -325,7 +331,7 @@ var (
 // constraint (which the renderer emits as a unique index), else "index".
 // In hybrid mode, admitted defaults and checks pass through unchanged for
 // the renderer to leave as gaps.
-func convertProgramTable(source, target string, table Table, admitted map[hybridSite]bool) (driver.Table, []string, error) {
+func convertProgramTable(source, target string, table Table, admitted map[hybridSite]bool, shared bool) (driver.Table, []string, error) {
 	t := driver.Table{Name: table.Name}
 	var indexKinds []string
 	for i, col := range table.ColumnFacts {
@@ -344,10 +350,13 @@ func convertProgramTable(source, target string, table Table, admitted map[hybrid
 			return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
 		}
 		if columnCheck(source, table, col.Name) != "" {
-			if admitted == nil || source != target {
+			if admitted == nil || source != target && !shared {
 				return driver.Table{}, nil, fmt.Errorf("text check on %q requires same-engine hybrid verification", col.Name)
 			}
 			column.CheckCollation = col.Collation
+			if shared {
+				column.CheckCollation = sharedCollation(target, col.Collation)
+			}
 		}
 		if admitted != nil && col.Identity != nil {
 			column.IdentityOptions, err = identityOptions(source, col)
@@ -358,6 +367,11 @@ func convertProgramTable(source, target string, table Table, admitted map[hybrid
 		if generated != nil {
 			column.IsComputed, column.Generation = true, generated
 			column.ComputedPersisted = table.ColumnFacts[i].StoredComputed
+		}
+		if shared {
+			if err := adaptSharedColumn(target, &column); err != nil {
+				return driver.Table{}, nil, err
+			}
 		}
 		t.Columns = append(t.Columns, column)
 	}
@@ -621,6 +635,9 @@ func programDigits(text string, want int) bool {
 // same rules. Names the server itself would truncate or fold are refused.
 func programNames(c Catalog, target EngineProfile, renderer ddl.Renderer, tables []driver.Table) (NameMap, error) {
 	normalize := func(name string) string { return driver.NormalizeIdentifier(target.Engine, name) }
+	if target.SharedInserts && target.Engine == "mysql" {
+		normalize = driver.FoldMySQLIdentifier
+	}
 	var bindings []NameBinding
 	for i, table := range c.Tables {
 		physical := normalize(table.Name)

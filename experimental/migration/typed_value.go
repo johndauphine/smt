@@ -631,6 +631,10 @@ func temporalCast(placeholder string, kind ValueKind) string {
 }
 
 func typedPairAllowed(c Catalog, target string) bool {
+	return pairDomainsAllowed(c, target, false)
+}
+
+func pairDomainsAllowed(c Catalog, target string, shared bool) bool {
 	if c.Engine == target {
 		return true
 	}
@@ -644,7 +648,7 @@ func typedPairAllowed(c Catalog, target string) bool {
 		// MySQL has no offset timestamp: its TIMESTAMP reads back in the
 		// session time zone. A pair that would hold one there is refused.
 		for _, col := range t.ColumnFacts {
-			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == OffsetTimestamp && target == "mysql" {
+			if shape, ok := columnTypedShape(c.Engine, col); ok && !shared && shape.kind == OffsetTimestamp && target == "mysql" {
 				return refuse("offset timestamp %q.%q has no MySQL shape", t.Name, col.Name)
 			}
 		}
@@ -670,9 +674,11 @@ func typedPairAllowed(c Catalog, target string) bool {
 				col, _ := columnFact(t, name)
 				shape, ok := columnTypedShape(c.Engine, col)
 				switch {
+				case shared && ok && (shape.kind == Bytes && shape.length == 0 || shape.kind == Text && shape.length <= 0 && shape.special != "uuid"):
+					return refuse("%q on %q keys a large value %q", obj.Name, t.Name, name)
 				case ok && shape.neutral && shape.length < 0:
 					return refuse("%q on %q keys unbounded neutral text %q", obj.Name, t.Name, name)
-				case ok && shape.neutral:
+				case ok && (shape.neutral || shared && shape.kind == Text && shape.length > 0):
 					keyBytes += 2 * shape.length
 				default:
 					keyBytes += maxKeyColumnBytes
@@ -690,6 +696,12 @@ func typedPairAllowed(c Catalog, target string) bool {
 		}
 		for _, col := range t.ColumnFacts {
 			shape, ok := columnTypedShape(c.Engine, col)
+			if shared {
+				if !sharedColumnAllowed(c.Engine, col, shape, ok) {
+					return refuse("unsupported shared insert column %q.%q", t.Name, col.Name)
+				}
+				continue
+			}
 			if columnCheck(c.Engine, t, col.Name) != "" {
 				return refuse("text check on %q.%q requires matching collation semantics", t.Name, col.Name)
 			}

@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Phase 6 in progress · 20 December 2026 · decisions 1–12 approved**
+**Phase 6 in progress · 20 December 2026 · decisions 1–13 approved**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -203,6 +203,14 @@ with equivalent behavioural coverage and its replacement is reviewed.
 Allow marked, unverified expressions only in a preview for manual review.
 Refuse the flag together with `--apply` before opening any connection.
 Hybrid verification remains confined to scratch.
+
+**Decision 13 · approved · 20 December 2026.** Cross-engine hybrid
+scratch runs may verify a shared domain for inserts. Report the limits
+of that comparison alongside the verdict and retain them in replay
+evidence. Keep the ordinary rules for same-engine verification, broader
+operation scopes, deterministic verification and whole scripts. A pass
+on frozen examples does not establish full type, collation, update or
+delete equivalence. See the [projection rules](experimental-ai-feature-matrix.md#shared-insert-domain).
 
 ## How a run works
 

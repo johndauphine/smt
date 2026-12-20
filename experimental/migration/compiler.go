@@ -20,6 +20,8 @@ type EngineProfile struct {
 	// FoldNames is required for verified case-insensitive environments. The
 	// default profiles use conservative folding for SQL Server and MySQL.
 	FoldNames bool
+	// SharedInserts is set only on the target of a hybrid insert rehearsal.
+	SharedInserts bool `json:",omitempty"`
 }
 
 type Capabilities struct {
@@ -232,7 +234,8 @@ func dialectFor(engine string) driver.Dialect {
 // The returned SQL is a test action, never a candidate or a model output.
 func CompileCase(c Case, catalog Catalog, source, target NameMap, required []Operation) (PairedActions, error) {
 	if !validScope(required) || !validCase(c, catalog, required) ||
-		!typedPairAllowed(catalog, source.Profile.Engine) || !typedPairAllowed(catalog, target.Profile.Engine) {
+		source.Profile.SharedInserts || !typedPairAllowed(catalog, source.Profile.Engine) || !targetPairAllowed(catalog, target.Profile, required) ||
+		reviewSharedCases([]Case{c}, catalog, target.Profile).Issue != "" {
 		return PairedActions{}, fmt.Errorf("case is outside the catalog or supported action grammar")
 	}
 	a, err := compileFor(c, source, catalog)
@@ -314,6 +317,16 @@ func compileFor(c Case, bindings NameMap, catalog Catalog) ([]CompiledStep, erro
 					return v.Text, nil
 				}
 			case Int64, Reference, Text, Bytes, Date, Time, LocalTimestamp, Boolean, OffsetTimestamp:
+				if bindings.Profile.SharedInserts && bindings.Profile.Engine == "mysql" {
+					table, _ := catalog.table(a.Table)
+					col, _ := columnFact(table, columnName)
+					shape, _ := columnTypedShape(catalog.Engine, col)
+					adapted, err := sharedParameter(shape, v)
+					if err != nil {
+						return "", err
+					}
+					v = adapted
+				}
 				param := Parameter{Value: v}
 				if v.Kind == Reference {
 					param.Producer = producers[v.From]
@@ -327,6 +340,9 @@ func compileFor(c Case, bindings NameMap, catalog Catalog) ([]CompiledStep, erro
 					table, _ := catalog.table(a.Table)
 					col, _ := columnFact(table, columnName)
 					if shape, ok := columnTypedShape(catalog.Engine, col); ok {
+						if bindings.Profile.SharedInserts && shape.special == "json" {
+							shape.special = "jsonb"
+						}
 						placeholder = shape.postgresBind(placeholder)
 					}
 				}

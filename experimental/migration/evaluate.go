@@ -112,7 +112,7 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 			issue = reference[i].Issue
 		}
 		if issue == "" {
-			entry.Verdict, entry.Step = compareCase(reference[i].First, observations)
+			entry.Verdict, entry.Step = compareEvidence(catalog, names.Profile.SharedInserts, reference[i].First, observations)
 			if entry.Verdict == Unverified {
 				entry.Issue = "unclassified_observable_effect"
 			}
@@ -302,6 +302,10 @@ func verifiedReason(catalog Catalog, r *Reason) bool {
 }
 
 func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnapshot, bool) {
+	return normalizeTableValues(catalog, observations, false)
+}
+
+func normalizeTableValues(catalog Catalog, observations []TableSnapshot, documents bool) ([]TableSnapshot, bool) {
 	if len(observations) != len(catalog.Tables) {
 		return nil, false
 	}
@@ -343,6 +347,13 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				case value.Kind == Null && value.Text == "":
 				case typed && typedValueFits(shape, value):
 					value = canonicalTyped(value)
+					if documents && (shape.special == "json" || shape.special == "jsonb") {
+						text, ok := canonicalDocument(value.Text)
+						if !ok {
+							return nil, false
+						}
+						value.Text = text
+					}
 				default:
 					return nil, false
 				}
@@ -378,6 +389,10 @@ func canonicalNumber(raw string) string {
 }
 
 func compareCase(source, target []StepObservation) (Verdict, int) {
+	return compareEvidence(Catalog{}, false, source, target)
+}
+
+func compareEvidence(c Catalog, shared bool, source, target []StepObservation) (Verdict, int) {
 	warningStep := 0
 	for i, src := range source {
 		if i >= len(target) {
@@ -391,7 +406,7 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 			return InvalidWrite, i + 1
 		case src.Kind == Rejected && *src.Reason != *dst.Reason:
 			return ReasonMismatch, i + 1
-		case *src.Affected != *dst.Affected || jsonDigest(src.Tables) != jsonDigest(dst.Tables):
+		case *src.Affected != *dst.Affected || !sameEffects(c, shared, src.Tables, dst.Tables):
 			return EffectMismatch, i + 1
 		}
 		if warningStep == 0 && (slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified)) {
@@ -405,6 +420,18 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 		return Unverified, warningStep
 	}
 	return MatchedAcceptance, len(source)
+}
+
+func sameEffects(c Catalog, shared bool, a, b []TableSnapshot) bool {
+	if jsonDigest(a) == jsonDigest(b) {
+		return true
+	}
+	if !shared {
+		return false
+	}
+	left, ok := normalizeTableValues(c, a, true)
+	right, valid := normalizeTableValues(c, b, true)
+	return ok && valid && jsonDigest(left) == jsonDigest(right)
 }
 
 func scratchWarningUnverified(warning ScratchWarning) bool { return warning.Level == "Warning" }

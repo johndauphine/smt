@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/johndauphine/smt/experimental/migration"
 	"github.com/johndauphine/smt/internal/config"
+	"github.com/johndauphine/smt/internal/logging"
 	"github.com/johndauphine/smt/internal/secrets"
 	"github.com/urfave/cli/v2"
 )
@@ -442,5 +444,57 @@ Gaps 2 found, 1 verified, 1 unverified. Translator calls 3.
 	writeHybridGaps(&b, migration.Report{DDLCalls: 1}, false)
 	if b.Len() != 0 {
 		t.Fatalf("plain AI report printed %q", b.String())
+	}
+}
+
+func TestHybridReportShowsInsertLimits(t *testing.T) {
+	var b bytes.Buffer
+	r := migration.Report{Required: []migration.Operation{migration.Insert}, Untested: []migration.Operation{migration.Update, migration.Delete}, Limitations: []string{"Bounded UTC instants.", "No explicit identity writes."}}
+	writeAIReport(&b, r, true)
+	for _, word := range []string{"update", "delete", "Shared insert scope", r.Limitations[0], r.Limitations[1]} {
+		if !strings.Contains(b.String(), word) {
+			t.Fatalf("missing %q in %q", word, b.String())
+		}
+	}
+	b.Reset()
+	r.Limitations = nil
+	writeAIReport(&b, r, true)
+	if strings.Contains(b.String(), "Shared insert scope") {
+		t.Fatal("unexpected scope on a native run")
+	}
+}
+
+// Simulate a renderer diagnostic during evidence reporting. Sharing the
+// original logger with stdout catches even a single extraneous log line.
+type diagnosticReportWriter struct{ bytes.Buffer }
+
+func (w *diagnosticReportWriter) Write(p []byte) (int, error) {
+	logging.Warn("synthetic renderer diagnostic")
+	return w.Buffer.Write(p)
+}
+
+func TestAIReportJSONSeparatesDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundle.json")
+	payload := fmt.Sprintf(`{"Version":%d,"Report":{"RunID":"saved","Outcome":"draft_only"}}`, migration.BundleVersion)
+	if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out diagnosticReportWriter
+	var diagnostics bytes.Buffer
+	previous := logging.SwapOutput(&out.Buffer)
+	defer logging.SetOutput(previous)
+	level := logging.GetLevel()
+	logging.SetLevel(logging.LevelWarn)
+	defer logging.SetLevel(level)
+	app := cli.App{Flags: globalFlags(), Commands: []*cli.Command{aiCommand(nil)}, Writer: &out, ErrWriter: &diagnostics, ExitErrHandler: func(*cli.Context, error) {}}
+	if err := app.RunContext(t.Context(), []string{"smt", "ai", "report", "--bundle", path, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(out.Bytes()) || !strings.Contains(diagnostics.String(), "synthetic renderer diagnostic") {
+		t.Fatalf("stdout=%q stderr=%q", out.String(), diagnostics.String())
+	}
+	logging.Warn("after report")
+	if !strings.Contains(out.String(), "after report") {
+		t.Fatal("report failed to restore logging destination")
 	}
 }

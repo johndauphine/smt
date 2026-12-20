@@ -87,7 +87,8 @@ import (
 // "24": preserve offsets on foreign clocks for datetimeoffset. Hybrid
 // scratch programs also retain native legacy types and identity options.
 // "25": same-engine hybrid programs preserve collations for text checks.
-const RendererVersion = "25"
+// "26": checked cross-engine hybrid insert projections.
+const RendererVersion = "26"
 
 // ScratchCheckCollation returns only declarations whose comparison rules
 // the hybrid scratch adapter can preserve. Never interpolate catalog SQL.
@@ -140,8 +141,9 @@ type Renderer struct {
 	strict            bool   // see WithStrictExpressions
 	// sites selects gap mode (see WithGaps); gapTable names the source table
 	// being rendered, so column-level gaps get a stable ID.
-	sites    *gaps.Sites
-	gapTable string
+	sharedInserts bool
+	sites         *gaps.Sites
+	gapTable      string
 }
 
 func NewRenderer(target, schema, unknownTypePolicy string) (Renderer, error) {
@@ -507,7 +509,7 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 	b.WriteString(colType)
 	if r.gapTarget() && col.CheckCollation != "" {
 		clause, ok := ScratchCheckCollation(r.target, col.CheckCollation)
-		if !ok || r.source != r.target {
+		if !ok || r.source != r.target && !r.sharedInserts {
 			return "", "", fmt.Errorf("cannot preserve check collation on %q", colName)
 		}
 		b.WriteString(clause)
@@ -709,11 +711,12 @@ func (r Renderer) crossDialect() bool {
 // context resolved through the same lexical helpers the legacy path used.
 func (r Renderer) exprOpts(kind string, col driver.Column, tableCols []driver.Column) exprir.Opts {
 	o := exprir.Opts{
-		Target:     r.target,
-		Source:     r.source,
-		Kind:       kind,
-		Col:        r.exprColInfo(col),
-		QuoteIdent: func(name string) string { return r.quote(r.normalize(name)) },
+		Target:        r.target,
+		Source:        r.source,
+		Kind:          kind,
+		Col:           r.exprColInfo(col),
+		SharedInserts: r.sharedInserts,
+		QuoteIdent:    func(name string) string { return r.quote(r.normalize(name)) },
 	}
 	if len(tableCols) > 0 {
 		o.Columns = make(map[string]exprir.ColInfo, len(tableCols))
@@ -1468,7 +1471,17 @@ func (r Renderer) unknownTypeFallback() string {
 	}
 }
 
+// WithSharedInserts enables the bounded cross-engine projections only
+// on a hybrid scratch renderer. Name binding follows the same convention.
+func (r Renderer) WithSharedInserts() Renderer {
+	r.sharedInserts = r.sites != nil && r.source != r.target
+	return r
+}
+
 func (r Renderer) normalize(name string) string {
+	if r.sharedInserts && r.target == "mysql" {
+		return driver.FoldMySQLIdentifier(name)
+	}
 	return driver.NormalizeIdentifier(r.target, name)
 }
 

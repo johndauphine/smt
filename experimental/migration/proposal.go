@@ -37,6 +37,18 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			return nil, providerRunError(ctx, TestAuthor, err)
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
+		if err == nil && b.TargetNames.Profile.SharedInserts {
+			if issue := reviewSharedCases(cases, b.Catalog, b.TargetNames.Profile); issue.Issue != "" {
+				if len(r.TestRepairs) < repairs {
+					r.TestRepairs = append(r.TestRepairs, issue)
+					continue
+				}
+				if fallback != nil {
+					return fallback, nil
+				}
+				return nil, &RunError{StageProposal, issue.Issue}
+			}
+		}
 		if layout := proposalLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
 			// Reply positions of the rejection cases, for feedback.
 			var positions []int

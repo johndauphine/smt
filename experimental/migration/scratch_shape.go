@@ -445,6 +445,10 @@ type comparisonTable struct {
 // behavioural suite judges it, but the default's presence and the check's
 // existence, name and columns still are.
 func comparisonShape(c Catalog, project func(kind, table, name string) (string, bool), paired bool, exempt map[hybridSite]bool) ([]comparisonTable, error) {
+	return comparisonShapeFor(c, project, paired, exempt, false)
+}
+
+func comparisonShapeFor(c Catalog, project func(kind, table, name string) (string, bool), paired bool, exempt map[hybridSite]bool, shared bool) ([]comparisonTable, error) {
 	var result []comparisonTable
 	for _, t := range c.Tables {
 		physical, ok := project("table", t.Name, t.Name)
@@ -464,6 +468,13 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				g, err := generatedExpression(c.Engine, t, col)
 				if err != nil {
 					return nil, err
+				}
+				if shared {
+					// Canonical spelling for equivalent concatenation and literal casts.
+					g, err = g.ProjectGenerated("mysql")
+					if err != nil {
+						return nil, err
+					}
 				}
 				bound := true
 				v.Generated = g.SQL(func(name string) string {
@@ -510,6 +521,9 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				// Compare the engine-neutral class; a default outside it is
 				// also a catalog finding, which fails the comparison.
 				v.Default = "unsupported"
+				if shared {
+					v.Default = sharedReadDefault(c.Engine, domain, col)
+				}
 				if class, ok := typedDefault(c.Engine, domain, col.Default); ok {
 					v.Default = class.label
 					if !paired && c.Engine == "mssql" && class.clock {
@@ -664,6 +678,13 @@ func identityLimits(bits int, negative bool) (string, string) {
 func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, admitted map[hybridSite]bool) (Build, error) {
 	key := jsonDigest(actual)
 	exempt := exemptSites(admitted, names)
+	shared := paired && names.Profile.SharedInserts
+	if shared {
+		if actual.Engine != names.Profile.Engine || !sharedEnvironment(actual) || len(sharedLimits(source, actual.Engine)) == 0 {
+			return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "invalid shared projection"}, nil
+		}
+		actual = sharedReadback(actual, names)
+	}
 	for _, finding := range actual.Gaps {
 		// The read-back of an exempt default is a finding by design.
 		if finding.Reason == "default_expression_outside_numeric_scope" && exempt[hybridSite{gaps.Default, finding.Table, finding.Object}] {
@@ -675,23 +696,26 @@ func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, a
 	if !paired && (source.Profile.Version != actual.Profile.Version || !slices.Equal(source.Settings, actual.Settings)) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target environment or version differs"}, nil
 	}
-	want, err := comparisonShape(source, names.lookup, paired, exempt)
+	want, err := comparisonShapeFor(source, names.lookup, paired, exempt, shared)
 	if err != nil {
 		return Build{}, err
 	}
-	got, err := comparisonShape(actual, func(kind, table, physical string) (string, bool) {
+	got, err := comparisonShapeFor(actual, func(kind, table, physical string) (string, bool) {
 		ok := slices.ContainsFunc(names.Names, func(n NameBinding) bool {
 			t, _ := names.lookup("table", n.Table, n.Table)
 			return n.Kind == kind && t == table && n.Physical == physical
 		})
 		return physical, ok
-	}, paired, exempt)
+	}, paired, exempt, shared)
 	if err != nil {
 		logging.Debug("target read-back shape: %v", err)
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
 	if paired && source.Profile.Engine != actual.Profile.Engine {
 		acceptWidening(want, got)
+		if shared {
+			projectSharedShape(source, actual, names, want, got)
+		}
 	}
 	if jsonDigest(want) != jsonDigest(got) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil

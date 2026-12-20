@@ -10,7 +10,7 @@ import (
 // columns of the same table, and excludes function calls and subqueries.
 type Generated struct {
 	guard, value             Node
-	casts                    bool
+	casts, projected         bool
 	textDialect, left, right string
 }
 
@@ -104,6 +104,46 @@ func ParseGenerated(raw, dialect string, numeric func(string) bool) (*Generated,
 	return &g, nil
 }
 
+// ProjectGenerated allows equivalent text concatenation and the numeric
+// literals PostgreSQL annotates in a decimal computation. Never discard
+// an explicit conversion of a column or expression.
+func (g Generated) ProjectGenerated(target string) (*Generated, error) {
+	if g.textDialect != "" {
+		g.textDialect = target
+	}
+	if g.casts && target != Postgres {
+		var literalCasts func(Node) bool
+		literalCasts = func(n Node) bool {
+			switch x := n.(type) {
+			case Binary:
+				return literalCasts(x.L) && literalCasts(x.R)
+			case Unary:
+				return literalCasts(x.X)
+			case Paren:
+				return literalCasts(x.X)
+			case generatedNumeric:
+				n = x.Node
+				for {
+					p, ok := n.(Paren)
+					if !ok {
+						break
+					}
+					n = p.X
+				}
+				_, ok := n.(Lit)
+				return ok
+			}
+			return true
+		}
+		if !literalCasts(g.guard) || !literalCasts(g.value) {
+			return nil, ErrUnsupported
+		}
+		g.casts = false
+	}
+	g.projected = true
+	return &g, nil
+}
+
 // SQL emits fully parenthesized operations. Grouping, order, guards and
 // column bindings survive read-back even if a server drops parentheses.
 func (g *Generated) SQL(quote func(string) string) string {
@@ -118,6 +158,9 @@ func (g *Generated) SQL(quote func(string) string) string {
 		case Ident:
 			return quote(v.Name)
 		case generatedNumeric:
+			if !g.casts {
+				return render(v.Node)
+			}
 			return "(" + render(v.Node) + ")::numeric"
 		case Lit:
 			return v.Num
@@ -148,7 +191,7 @@ func (g *Generated) Definition(engine, name, typ string, stored, nullable bool, 
 	}
 	value := g.SQL(quote)
 	if g.textDialect != "" {
-		if engine == MSSQL {
+		if engine == MSSQL && !g.projected {
 			return "", fmt.Errorf("generated concatenation has no verified SQL Server projection")
 		}
 		value = g.textSQL(engine, quote)
@@ -156,6 +199,14 @@ func (g *Generated) Definition(engine, name, typ string, stored, nullable bool, 
 	var definition string
 	switch engine {
 	case MSSQL:
+		if g.projected && g.textDialect == "" {
+			// SQL Server infers the result precision from the operands. Preserve
+			// the source result declaration with a conversion to the rendered type.
+			if !strings.HasPrefix(typ, "DECIMAL(") {
+				return "", ErrUnsupported
+			}
+			value = "CONVERT(" + typ + ", " + value + ")"
+		}
 		definition = name + " AS (" + value + ")"
 		if stored {
 			definition += " PERSISTED"

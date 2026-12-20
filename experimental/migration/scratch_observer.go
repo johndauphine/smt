@@ -386,7 +386,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 			}
 			switch shape.kind {
 			case Number:
-				if shape.special == "money" || shape.special == "smallmoney" {
+				if s.names.Profile.Engine == "mssql" && (shape.special == "money" || shape.special == "smallmoney") {
 					// SQL Server style 2 preserves all four decimal places.
 					projection = "CONVERT(varchar(32), " + projection + ", 2)"
 				}
@@ -414,6 +414,8 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				// Read the instant as UTC wall-clock time; typedObservation
 				// marks it "Z".
 				switch s.names.Profile.Engine {
+				case "mysql":
+					projection = "CAST(" + projection + " AS CHAR)"
 				case "postgres":
 					projection = "CAST((" + projection + " AT TIME ZONE 'UTC') AS pg_catalog.text)"
 				case "mssql":
@@ -445,6 +447,26 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 		rows, err := s.snapshotTable(ctx, query, table.Columns, kinds)
 		if err != nil {
 			return nil, err
+		}
+		if s.names.Profile.SharedInserts && s.names.Profile.Engine == "mysql" {
+			for _, f := range table.ColumnFacts {
+				shape, _ := columnTypedShape(s.catalog.Engine, f)
+				if shape.special != "text[]" && shape.special != "bigint[]" {
+					continue
+				}
+				for _, row := range rows {
+					v := row[f.Name]
+					if v.Kind == Null {
+						continue
+					}
+					text, ok := sharedArrayObservation(shape.special, v.Text)
+					if !ok {
+						return nil, fmt.Errorf("scratch array evidence outside the shared domain")
+					}
+					v.Text = text
+					row[f.Name] = v
+				}
+			}
 		}
 		out = append(out, TableSnapshot{Table: table.Name, Rows: rows})
 	}

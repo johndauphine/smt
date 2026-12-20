@@ -25,7 +25,11 @@ func ParseGeneratedText(raw, dialect string, input func(string) bool) (*Generate
 	}
 	p := parser{toks: tokens}
 	name := func() string {
+		group := dialect == Postgres && p.punct("(")
 		tok, ok := p.next()
+		if group && (!p.punct(")") || !p.op("::") || !p.keyword("text")) {
+			return ""
+		}
 		if !ok || (tok.kind != tkIdent && tok.kind != tkQIdent) || !input(tok.val) {
 			return ""
 		}
@@ -37,7 +41,8 @@ func ParseGeneratedText(raw, dialect string, input func(string) bool) (*Generate
 	}
 	var a, b string
 	switch dialect {
-	case MySQL:
+	case MySQL, MSSQL:
+		outer := dialect == MSSQL && p.punct("(")
 		if !p.keyword("concat") || !p.punct("(") {
 			return nil, ErrUnsupported
 		}
@@ -46,7 +51,7 @@ func ParseGeneratedText(raw, dialect string, input func(string) bool) (*Generate
 			return nil, ErrUnsupported
 		}
 		b = name()
-		if !p.punct(")") {
+		if !p.punct(")") || outer && !p.punct(")") {
 			return nil, ErrUnsupported
 		}
 	case Postgres:

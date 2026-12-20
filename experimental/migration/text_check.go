@@ -24,7 +24,7 @@ const (
 // MySQL's catalog escapes the delimiters around introduced literals.
 // Decode only the ASCII labels and fixed pattern that the IR can prove.
 // The expression still has to parse closed and bind to the source table.
-var mysqlCheckLiteral = regexp.MustCompile(`_(?:latin1|utf8mb3|utf8mb4)\\'([a-z][a-z0-9_]{0,62}|\^#\[0-9A-Fa-f\]\{6\}\$)\\'`)
+var mysqlCheckLiteral = regexp.MustCompile(`_(?:latin1|utf8mb3|utf8mb4)\\'([a-z][a-z0-9_]{0,62}|\^#\[0-9A-Fa-f\]\{6\}\$|` + regexp.QuoteMeta(emailPOSIX) + `|` + regexp.QuoteMeta("^"+colorLike+"$") + `)\\'`)
 
 func nativeCheckBody(engine, raw string) string {
 	body := strings.TrimSpace(raw)
@@ -52,9 +52,9 @@ func patternKind(engine string, like expr.Like) string {
 		return ""
 	}
 	switch {
-	case engine == "postgres" && like.Regex && (lit.Str == emailRegex || lit.Str == emailPOSIX):
+	case like.Regex && (engine == "postgres" && lit.Str == emailRegex || lit.Str == emailPOSIX):
 		return "email"
-	case (engine == "mysql" || engine == "postgres") && like.Regex && lit.Str == colorRegex,
+	case (engine == "mysql" || engine == "postgres") && like.Regex && (lit.Str == colorRegex || lit.Str == "^"+colorLike+"$"),
 		engine == "mssql" && !like.Regex && lit.Str == colorLike:
 		return "color"
 	}

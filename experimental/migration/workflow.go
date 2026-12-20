@@ -216,7 +216,15 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
-	if !typedPairAllowed(catalog, r.TargetEngine) {
+	// The ordinary pair policy remains authoritative outside the bounded
+	// hybrid INSERT domain.
+	req.TargetProfile.SharedInserts = false
+	strictPair := typedPairAllowed(catalog, r.TargetEngine)
+	if !strictPair && b.Hybrid && insertScope(r.Required) {
+		r.Limitations = sharedLimits(catalog, r.TargetEngine)
+		req.TargetProfile.SharedInserts = len(r.Limitations) > 0
+	}
+	if !req.TargetProfile.SharedInserts && !strictPair {
 		return &RunError{StagePreflight, "typed_catalog_target_adapter_unavailable"}
 	}
 	describe := modelDescription
@@ -606,6 +614,9 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 		}
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += typedAuthorInstructions
+			if b.TargetNames.Profile.SharedInserts {
+				r.Instructions += sharedAuthorInstructions
+			}
 		}
 	} else {
 		r.Instructions = fmt.Sprintf("%s Stay within %d KiB of SQL and %d lexical tokens.",
@@ -976,7 +987,7 @@ func validReplayBundle(b Bundle) bool {
 		r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
 		return false
 	}
-	if !validCandidateEvidence(r) {
+	if !validSharedEvidence(b) || !validCandidateEvidence(r) {
 		return false
 	}
 	// A renderer record exists exactly for deterministic candidates, only
@@ -1016,7 +1027,7 @@ func validReplayBundle(b Bundle) bool {
 		return false
 	}
 	for i, test := range b.Tests {
-		if !validSavedEvidence(b.Catalog, test, b.Source[i], selected.Cases[i]) {
+		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.SharedInserts, test, b.Source[i], selected.Cases[i]) {
 			return false
 		}
 	}
@@ -1040,7 +1051,7 @@ func validHoldoutEvidence(b Bundle, frozen []FrozenCase, selected Attempt) bool 
 	}
 	cases := make([]Case, 0, len(b.Holdouts))
 	for i, test := range b.Holdouts {
-		if !validSavedEvidence(b.Catalog, test, b.HoldoutSource[i], attempt.Cases[i]) {
+		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.SharedInserts, test, b.HoldoutSource[i], attempt.Cases[i]) {
 			return false
 		}
 		cases = append(cases, test.Case)
@@ -1089,6 +1100,10 @@ func countCases(tests []FrozenCase, source []ReferenceResult, results []CaseResu
 }
 
 func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult, target CaseResult) bool {
+	return savedEvidenceFor(catalog, false, test, source, target)
+}
+
+func savedEvidenceFor(catalog Catalog, shared bool, test FrozenCase, source ReferenceResult, target CaseResult) bool {
 	if test.Case.ID != source.ID || test.Case.ID != target.ID ||
 		test.Digest != source.Digest || test.Digest != target.Digest || test.Control != target.Control ||
 		!canonicalEvidencePrefix(catalog, test.Case, source.First) ||
@@ -1114,7 +1129,7 @@ func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult
 	if len(target.Target) == 0 {
 		return false
 	}
-	verdict, step := compareCase(source.First, target.Target)
+	verdict, step := compareEvidence(catalog, shared, source.First, target.Target)
 	issue = ""
 	if verdict == Unverified {
 		issue = "unclassified_observable_effect"

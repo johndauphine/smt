@@ -101,6 +101,10 @@ on SQL Server. Version 23 preserves SQL Server `tinyint` on MySQL as
 `TINYINT UNSIGNED`. It also changes MySQL hybrid scratch program layout.
 Regenerate renderer-bound evidence with the new binary before relying on it.
 
+Renderer 26 adds cross-engine projections to hybrid insert verification.
+Regenerate renderer-bound evidence after upgrading. This change leaves
+production DDL generation and the persisted v1 schema unchanged.
+
 ## Experimental migration evidence
 
 The experimental AI workflow keeps a separate, versioned bundle. Its selection,
