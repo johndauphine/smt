@@ -570,7 +570,15 @@ func (s *nativeScratchSession) logicalReason(a Action, r nativeRejection) *Reaso
 			if s.names.Profile.Engine == "postgres" && r.detail != "" && r.detail != table.Name {
 				continue
 			}
-			if logical, ok := s.logicalName(kind, logicalTable, obj.Name); ok && matchesNativeObject(table.Name, obj.Name, r, false) {
+			logical, ok := s.logicalName(kind, logicalTable, obj.Name)
+			if !ok && (obj.Kind == UniqueObject || obj.Kind == UniqueIndexObject) {
+				// The owner's unique equivalence (see comparisonShape): the
+				// renderer writes a unique constraint as a unique index of
+				// the same name, so its binding may be of the other kind.
+				other := map[string]string{"constraint": "index", "index": "constraint"}[kind]
+				logical, ok = s.logicalName(other, logicalTable, obj.Name)
+			}
+			if ok && matchesNativeObject(table.Name, obj.Name, r, false) {
 				found = append(found, Reason{category, logicalTable, logical})
 			}
 		}

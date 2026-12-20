@@ -539,13 +539,19 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 					table.Objects = append(table.Objects, v)
 					continue
 				}
+				// Terms are written in the IR fallback's canonical form, so
+				// a predicate one engine stores inside the term grammar and
+				// another outside it (PostgreSQL adds "::numeric") compares
+				// equal.
+				var parts []string
 				for _, term := range terms {
 					n, ok := project("column", t.Name, term.column)
 					if !ok {
 						return nil, fmt.Errorf("scratch check column has no binding")
 					}
-					v.Checks = append(v.Checks, n+term.op+term.number)
+					parts = append(parts, termCanonical(n, term))
 				}
+				v.Checks = append(v.Checks, "expr:"+joinCanonical("and", parts))
 				slices.Sort(v.Checks)
 			}
 			table.Objects = append(table.Objects, v)

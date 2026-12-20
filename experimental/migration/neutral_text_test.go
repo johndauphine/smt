@@ -617,6 +617,17 @@ func TestIRCheckCanonicalStoredForms(t *testing.T) {
 	if got, ok := irCheckCanonical("mssql", priced, `([credit_limit]=([subtotal]/[tax]))`, identity); ok {
 		t.Errorf("division admitted as %q", got)
 	}
+	// A term-grammar check and its IR form compare equal: SQL Server
+	// stores credit_limit >= 0 inside the numeric term grammar, PostgreSQL
+	// adds a ::numeric cast that only the IR fallback reads.
+	terms, err := parseCatalogCheck("mssql", table("mssql"), `([credit_limit]>=(0))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, ok := irCheckCanonical("postgres", table("postgres"), `CHECK ((credit_limit >= (0)::numeric))`, identity)
+	if !ok || termCanonical("credit_limit", terms[0]) != ir {
+		t.Errorf("term %q and IR %q forms differ", termCanonical("credit_limit", terms[0]), ir)
+	}
 	// A comma inside a literal stays one value.
 	got, ok := irCheckCanonical("mssql", table("mssql"), `([status]='a,b' OR [status]='c')`, identity)
 	if !ok || got != `in(c:"status";s:"a,b",s:"c")` {

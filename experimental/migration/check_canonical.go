@@ -406,3 +406,31 @@ func canonicalJunction(b expr.Binary, resolve func(string) (checkColumn, bool)) 
 	slices.Sort(terms)
 	return strings.ToLower(b.Op) + "(" + strings.Join(terms, " ") + ")", true
 }
+
+// termCanonical writes one numeric-grammar term (column op number) in
+// the canonical form canonicalComparison gives the same comparison.
+func termCanonical(column string, term checkTerm) string {
+	op := term.op
+	if op == "!=" {
+		op = "<>"
+	}
+	number, ok := checkNumber(term.number)
+	if !ok {
+		number = term.number
+	}
+	if op == "=" {
+		return "in(c:" + strconv.Quote(column) + ";n:" + number + ")"
+	}
+	return "cmp(c:" + strconv.Quote(column) + op + "n:" + number + ")"
+}
+
+// joinCanonical joins operands the way canonicalJunction does: one
+// operand stands alone, more are sorted under the operator.
+func joinCanonical(op string, parts []string) string {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	sorted := slices.Clone(parts)
+	slices.Sort(sorted)
+	return op + "(" + strings.Join(sorted, " ") + ")"
+}
