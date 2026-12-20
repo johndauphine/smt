@@ -546,7 +546,7 @@ Owner decisions made during these batches:
   every source value matches (for example `INT UNSIGNED`→`bigint`,
   `TINYTEXT`→`text`). Signed MySQL `tinyint` renders as `SMALLINT` on SQL
   Server, whose `tinyint` is unsigned.
-- **MySQL→MySQL is deferred** as a known limit. The scratch builder role
+- **MySQL→MySQL was deferred in phase 5.** The scratch builder role
   holds no ALTER privilege, and adding a foreign key or check with
   `ALTER TABLE` needs it. The INDEX grant was added (owner approval), so
   `CREATE INDEX` now builds.
@@ -559,7 +559,7 @@ batches (2–4) ran before the fixes below and were not rerun, by owner
 decision; the OpenAI batch ran on the fixed build. They are not a
 same-build comparison.
 
-### OpenAI gpt-6.3-astra, both roles (current build)
+### OpenAI gpt-6.3-astra, both roles (phase 5 build)
 
 Three runs per direction, on 4 of the 10 reduced directions that reach
 the test author.
@@ -591,8 +591,8 @@ the test author.
 
 Each CRM run with a MySQL source found its one gap, and the translator
 answered in one call. The failures were SMT faults or a billing stop, not
-translation errors. Every fault above was fixed and reviewed before the
-OpenAI batch, which ran on the fixed build.
+translation errors. The MySQL `ALTER` limitation remained open through
+the end of phase 5.
 
 ### Local models (LM Studio)
 
@@ -606,14 +606,47 @@ Local endpoints may now wait up to 30 minutes per request (cloud endpoints
 stay at 3), so a slow local model is no longer cut off. The local models
 finished but wrote test sets that break SMT's insert-only contract.
 
-### Known gaps recorded for follow-up
+## Full CRM hybrid admission
 
-- SQL Server `tinyint` to a MySQL signed `TINYINT` loses 128–255.
-- `smt sync` can add a foreign key that makes a second SQL Server cascade
-  path with keys already on the target; only `create` and the experimental
-  program check.
-- Anthropic billing errors read as `test_author_policy`, and OpenAI
-  `model_not_found` reads as `test_author_unavailable`.
+On 20 December 2026, the compiled CLI inspected all 15 tables in each
+of the nine unreduced CRM directions in the loopback lab. Omitted
+generation mode with configured roles and explicit `--generation hybrid`
+gave identical results. All nine stopped at `catalog_outside_hybrid_scope`.
+The [admission sweep](../labs/loopback/README.md#full-crm-admission)
+used closed model routes. The saved reports confirm zero test-author
+calls and zero translator calls. No suite or translation was attempted.
+
+| Source → each of the three targets | Type or collation | Default outside numeric scope | Typed default or identity | Incomplete identity | Other column features | Computed | Text predicate | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PostgreSQL | 20 | 14 | 18 | 0 | 0 | 3 | 5 | 60 |
+| SQL Server | 48 | 25 | 0 | 0 | 0 | 2 | 3 | 78 |
+| MySQL | 45 | 26 | 0 | 13 | 5 | 3 | 4 | 96 |
+
+Counts are catalog findings per direction. Multiple findings may refer
+to one column, and some defaults may become eligible renderer gaps after
+the other issues are resolved. First-attempt passes and recoveries were
+both zero, with nine preflight blocks. Renderer gap verification and
+model-free replay were never reached. Keep the separate
+[full CRM benchmark](live-acceptance.md#full-15-table-crm-acceptance).
+
+Examples include SQL Server `created_at` columns of type `datetime2`, MySQL
+auto-increment metadata, PostgreSQL array columns, computed line totals
+and the PostgreSQL customer and employee email predicates. A smaller
+fixture or a different translator cannot prove the full schema.
+
+### Separate deterministic and MySQL checks
+
+The ordinary deterministic CRM matrix passed nine of nine. The column
+comparison passed criteria 1–6 across 176 columns. A separate MySQL probe
+read back SQL Server `tinyint` values 0, 127, 128 and 255 as unsigned.
+Computed-column equivalence is outside those six criteria.
+
+On MySQL 8.4.13 a restricted builder created a four-table synthetic
+schema both without gaps and with fixed test expressions. Both programs
+kept three foreign keys, a check and a unique index while `ALTER` was
+denied. Writer probes confirmed the default, check and foreign-key
+rejections and cascading deletes. This tests statement layout. A live
+model run and full CRM behavioural qualification remain open.
 
 ## Offset timestamps
 

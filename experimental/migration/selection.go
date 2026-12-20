@@ -12,7 +12,7 @@ import (
 type GenerationMode string
 
 const (
-	// Auto selects AI when migration roles are configured and
+	// Auto selects Hybrid when migration roles are configured and
 	// deterministic generation otherwise.
 	Auto GenerationMode = "auto"
 	// AI is whole-script mode: one model call writes the complete target
@@ -24,8 +24,7 @@ const (
 	// asks the translator only for fragments at the gaps it refuses
 	// (docs/hybrid-ai-migration-plan.md). It is experimental and follows
 	// the AI rules: migration configuration, consent, scratch rehearsal
-	// and no apply. It also needs rehearsal, so it has no draft. Auto never
-	// selects it (decision 3 defers that to phase 6).
+	// and no apply. It also needs rehearsal, so it has no draft.
 	Hybrid GenerationMode = "hybrid"
 )
 
@@ -49,11 +48,23 @@ type Selection struct {
 	Verify bool
 }
 
+// CheckApplyFlags rejects conflicting output requests without reading a
+// configuration, resolving a credential or starting a migration.
+func (s Selection) CheckApplyFlags() error {
+	if s.Draft && (s.Apply || s.ApplySuggested) {
+		return fmt.Errorf("--draft-only cannot be combined with --apply or --apply-suggested")
+	}
+	if s.ApplySuggested && s.Apply {
+		return fmt.Errorf("--apply-suggested cannot be combined with --apply: unverified suggestions are for preview only")
+	}
+	return nil
+}
+
 // ResolveSelection is pure. Configured concerns migration generation only.
 //
-// It resolves Auto to AI or Deterministic and returns an explicit AI or
-// Deterministic request as given. An explicit Hybrid request passes the
-// same configured and conflict checks as AI, and cannot be a draft.
+// Auto chooses Hybrid for configured roles and Deterministic otherwise.
+// Only an explicit AI selection can opt into whole-script generation.
+// Hybrid uses the same conflict checks as AI and cannot be a draft.
 func ResolveSelection(s Selection) (GenerationMode, error) {
 	valid := func(mode GenerationMode) bool {
 		return mode == "" || mode == Auto || mode == AI || mode == Deterministic || mode == Hybrid
@@ -61,8 +72,8 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 	if !valid(s.ConfigMode) || !valid(s.Override) {
 		return "", fmt.Errorf("generation must be auto, ai, deterministic or hybrid")
 	}
-	if s.Draft && (s.Apply || s.ApplySuggested) {
-		return "", fmt.Errorf("--draft-only cannot be combined with --apply or --apply-suggested")
+	if err := s.CheckApplyFlags(); err != nil {
+		return "", err
 	}
 	mode := s.ConfigMode
 	if s.Override != "" {
@@ -77,7 +88,7 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 	if mode == "" || mode == Auto {
 		mode = Deterministic
 		if s.Configured {
-			mode = AI
+			mode = Hybrid
 		}
 	}
 	if s.Verify {
@@ -98,7 +109,7 @@ func ResolveSelection(s Selection) (GenerationMode, error) {
 	if mode == Hybrid && s.Draft {
 		// A hybrid candidate exists only as a rendered program with fills,
 		// which only native scratch renders and checks.
-		return "", fmt.Errorf("hybrid generation requires scratch rehearsal; --draft-only is unavailable")
+		return "", fmt.Errorf("hybrid generation requires scratch rehearsal. Use --generation ai for --draft-only")
 	}
 	return mode, nil
 }

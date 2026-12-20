@@ -44,8 +44,11 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 		InteractiveUI: c.Bool("deterministic-ui") || os.Getenv("SMT_CREATE_FROM_TUI") == "1", AllowCloud: c.Bool("allow-cloud"),
 		Verify: c.Bool("verify"),
 	}
-	if selection.Draft && (selection.Apply || selection.ApplySuggested) {
-		return configError("--draft-only cannot be combined with --apply or --apply-suggested")
+	if err := selection.CheckApplyFlags(); err != nil {
+		return configError(err.Error())
+	}
+	if selection.ApplySuggested {
+		fmt.Fprintln(c.App.ErrWriter, "Warning: --apply-suggested is deprecated and for preview only. Review unverified expressions manually. Use --generation hybrid for supported scratch verification.")
 	}
 	profile := c.String("profile")
 	var path string
@@ -86,7 +89,7 @@ func runCreateRuntime(c *cli.Context, backend *aiCreateBackend, edge aiRuntimeIO
 	fromFile := c.IsSet("source-ddl")
 	if fromFile && mode == migration.Hybrid {
 		// Hybrid renders its source copy from a live catalog (phase 3).
-		return configError("--source-ddl is unavailable in hybrid generation")
+		return configError("--source-ddl is unavailable in hybrid generation. Use --generation ai for a source file")
 	}
 	if fromFile && (mode == migration.Deterministic || selection.Draft || c.IsSet("source-schema") || c.String("source-ddl") == "") {
 		return configError("--source-ddl requires AI rehearsal, a file and no --source-schema")
@@ -186,7 +189,7 @@ func enabled(value *bool) bool { return value != nil && *value }
 func checkScratchOptions(cfg *config.Config) error {
 	ai := cfg.AIMigration
 	if ai.Scratch.Source == "" || ai.Scratch.Target == "" {
-		return fmt.Errorf("both scratch connections are required for rehearsal; use --draft-only for an inert draft")
+		return fmt.Errorf("both scratch connections are required for rehearsal. Use --generation ai --draft-only for an inert draft")
 	}
 	for _, pair := range []struct {
 		ref, engine string

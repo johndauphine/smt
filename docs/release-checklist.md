@@ -18,13 +18,15 @@ Preview remains the default for deterministic create and sync. Applying DDL is e
 
 The [fidelity profiles](cli.md#opt-in-fidelity-profiles) and
 [`schema.NewFidelityRenderer`](public-fidelity-api.md) add opt-in checks for
-SQL Server to PostgreSQL. Renderer version 21 preserves the legacy output.
+SQL Server to PostgreSQL. Renderer version 23 preserves the full SQL
+Server `tinyint` range on MySQL.
 Regenerate saved plans before applying them after an upgrade.
 
 The [experimental AI workflow](experimental-ai-migration.md) provides
 drafts, scratch rehearsal, offline reporting and model-free replay.
-Rehearsal accepts live metadata or a source file via `--source-ddl` and
-can test related tables in dependency order. AI generation refuses
+Configured roles select hybrid for live metadata by default. Use
+`--generation ai` for whole scripts, drafts and `--source-ddl`. Both
+modes can test related tables in dependency order. AI generation refuses
 deployment. The CLI and Go API support the scope documented in the
 [feature matrix](experimental-ai-feature-matrix.md). The separate full CRM
 fixture exercises additional types under a test-only policy.

@@ -5,9 +5,18 @@ import (
 	"testing"
 )
 
-// TestResolveSelectionHybrid pins phase 5 of the hybrid plan: an explicit
-// hybrid request resolves to Hybrid under the AI rules (configured roles,
-// no apply or legacy conflicts), cannot be a draft, and Auto never picks it.
+func TestSuggestedPreviewSelection(t *testing.T) {
+	s := Selection{Override: Deterministic, ApplySuggested: true}
+	if mode, err := ResolveSelection(s); err != nil || mode != Deterministic {
+		t.Fatalf("preview refused: %q, %v", mode, err)
+	}
+	s.Apply = true
+	if _, err := ResolveSelection(s); err == nil || !strings.Contains(err.Error(), "--apply-suggested cannot be combined with --apply") {
+		t.Fatalf("application of suggestions allowed: %v", err)
+	}
+}
+
+// Configured auto and explicit hybrid requests share the same safety gates.
 func TestResolveSelectionHybrid(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -15,6 +24,8 @@ func TestResolveSelectionHybrid(t *testing.T) {
 		wantErr string
 	}{
 		{"override", Selection{Override: Hybrid, Configured: true}, ""},
+		{"automatic draft", Selection{Configured: true, Draft: true}, "--generation ai"},
+		{"automatic apply", Selection{Configured: true, Apply: true}, "conflicts"},
 		{"config mode", Selection{ConfigMode: Hybrid, Configured: true}, ""},
 		{"override beats deterministic config", Selection{ConfigMode: Deterministic, Override: Hybrid, Configured: true}, ""},
 		{"override beats ai config", Selection{ConfigMode: AI, Override: Hybrid, Configured: true}, ""},
@@ -39,9 +50,6 @@ func TestResolveSelectionHybrid(t *testing.T) {
 				t.Fatalf("want hybrid, got %q, %v", mode, err)
 			}
 		})
-	}
-	if mode, err := ResolveSelection(Selection{ConfigMode: Auto, Configured: true}); err != nil || mode != AI {
-		t.Fatalf("auto picked %q, %v", mode, err)
 	}
 }
 
@@ -85,9 +93,7 @@ func TestResolveSelectionHybridConfigOverridden(t *testing.T) {
 	}
 }
 
-// TestResolveSelectionExistingModesUnchanged records the behaviour of the
-// existing modes, so adding Hybrid provably changes none of them.
-func TestResolveSelectionExistingModesUnchanged(t *testing.T) {
+func TestResolveSelectionDefaultsAndOverrides(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		sel     Selection
@@ -95,8 +101,11 @@ func TestResolveSelectionExistingModesUnchanged(t *testing.T) {
 		wantErr string
 	}{
 		{"auto unconfigured", Selection{}, Deterministic, ""},
-		{"auto configured", Selection{Configured: true}, AI, ""},
-		{"explicit auto configured", Selection{ConfigMode: Auto, Configured: true}, AI, ""},
+		{"auto configured", Selection{Configured: true}, Hybrid, ""},
+		{"explicit auto configured", Selection{ConfigMode: Auto, Configured: true}, Hybrid, ""},
+		{"override auto", Selection{ConfigMode: AI, Override: Auto, Configured: true}, Hybrid, ""},
+		{"whole-script pin", Selection{ConfigMode: AI, Configured: true, Draft: true}, AI, ""},
+		{"auto TUI", Selection{Configured: true, InteractiveUI: true}, Deterministic, ""},
 		{"explicit deterministic", Selection{ConfigMode: Deterministic, Configured: true}, Deterministic, ""},
 		{"override deterministic", Selection{ConfigMode: AI, Override: Deterministic, Configured: true}, Deterministic, ""},
 		{"explicit ai", Selection{Override: AI, Configured: true}, AI, ""},
@@ -136,17 +145,17 @@ func TestResolveSelectionVerify(t *testing.T) {
 		t.Fatalf("verify with a remote test author refused: %v", err)
 	}
 	refused := map[string]func(*Selection){
-		"auto resolves to ai": func(s *Selection) { s.Override = "" },
-		"explicit ai":         func(s *Selection) { s.Override = AI },
-		"hybrid":              func(s *Selection) { s.Override = Hybrid },
-		"tui":                 func(s *Selection) { s.InteractiveUI = true },
-		"draft":               func(s *Selection) { s.Draft = true },
-		"apply":               func(s *Selection) { s.Apply = true },
-		"apply suggested":     func(s *Selection) { s.ApplySuggested = true },
-		"no migration roles":  func(s *Selection) { s.Configured = false },
-		"legacy ai review":    func(s *Selection) { s.LegacyAI = true },
-		"opt-in fidelity":     func(s *Selection) { s.NonLegacyFidelity = true },
-		"lossy unknown types": func(s *Selection) { s.LossyFallback = true },
+		"auto resolves to hybrid": func(s *Selection) { s.Override = "" },
+		"explicit ai":             func(s *Selection) { s.Override = AI },
+		"hybrid":                  func(s *Selection) { s.Override = Hybrid },
+		"tui":                     func(s *Selection) { s.InteractiveUI = true },
+		"draft":                   func(s *Selection) { s.Draft = true },
+		"apply":                   func(s *Selection) { s.Apply = true },
+		"apply suggested":         func(s *Selection) { s.ApplySuggested = true },
+		"no migration roles":      func(s *Selection) { s.Configured = false },
+		"legacy ai review":        func(s *Selection) { s.LegacyAI = true },
+		"opt-in fidelity":         func(s *Selection) { s.NonLegacyFidelity = true },
+		"lossy unknown types":     func(s *Selection) { s.LossyFallback = true },
 	}
 	for name, edit := range refused {
 		s := base

@@ -1,11 +1,8 @@
 # Phase 6 handoff: hybrid AI migration product readiness
 
-This note hands phase 6 of the
-[hybrid AI migration plan](hybrid-ai-migration-plan.md#phase-6-product-readiness)
-to a new implementer who has none of the earlier conversation. It records
-where the work stands on 20 December 2026, what phase 6 has to do, the
-evidence the owner's two pending decisions rest on, every known problem
-with its cause and proposed fix, and the rules that govern the work.
+Phase 6 of the [hybrid AI migration plan](hybrid-ai-migration-plan.md#phase-6-product-readiness)
+started on 20 December 2026. Decisions 11 and 12 are settled. Full CRM
+qualification through the executable remains open.
 
 Read it with these, which stay authoritative where they disagree with this
 note:
@@ -13,7 +10,7 @@ note:
 - [CLAUDE.md](../CLAUDE.md) and [AGENTS.md](../AGENTS.md): branch, commit,
   review and scratch-execution rules.
 - [Hybrid AI migration plan](hybrid-ai-migration-plan.md): the design,
-  the owner's decision log (decisions 1 to 10) and the engineering
+  the owner's decision log (decisions 1 to 12) and the engineering
   standards.
 - [Phase 5 handoff](phase-5-handoff.md): the lab kit, how live runs work,
   and lessons learned in phases 4 and 5.
@@ -31,24 +28,22 @@ note:
 | 2 | Gap-collecting renderer mode | Merged (#274) |
 | 3 | Fragment grammar, hybrid programs, fragment protocol, hybrid workflow and replay | Merged (#275, #276) |
 | 4 | Gap-focused tests and the three gap gates; issues 260 and 261 | Merged (#277) |
-| 5 | Qualification: CLI hybrid path, Anthropic transport, loopback lab kit, widened scope, live runs | **PR #278 open, green CI, reviewer-approved, not merged** |
+| 5 | Qualification on reduced fixtures, CLI, transport and loopback lab | Merged (#278, `e706b17`) |
 
-### Phase 5 pull request (do this first)
+### Phase 6 checkpoint · 20 December 2026
 
-- PR: `johndauphine/smt#278`, branch `claude/stoic-cray-q6kf9o`, base
-  `main`.
-- All five required checks passed (Unit Tests, Race Tests, Lint, Build
-  CLI, CRM Fixture Matrix). The independent reviewer approved every
-  commit, the last ones being a037e17 (cascade-path refusal) and 4968e0f
-  (lab timeout validator and tests).
-- **It is not merged.** Merging needs the owner's explicit go-ahead in
-  their own words, plus green checks on the current head and reviewer
-  approval of the current candidate. If you add commits, re-run checks and
-  get substantive changes re-reviewed.
-- Start phase 6 on a fresh topic branch from `main` **after** #278 merges
-  (CLAUDE.md asks for `codex/` by default, for example
-  `codex/hybrid-phase-6`). Documentation-only commits may go straight to
-  `main`, under the rules in AGENTS.md.
+- The [full CRM admission check](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+  saw 15 tables in each direction. The configured default and explicit
+  hybrid selection agreed. All nine stopped before the first model
+  call. The largest category of findings concerns types and collations.
+  Resolve admission before requesting a paid batch.
+- The ordinary deterministic CRM matrix passed all nine directions.
+  Column checks covered criteria 1–6 across 176 columns. The separate
+  boundary probe stored 0, 127, 128 and 255 on MySQL. These results
+  establish no hybrid behavioural verdict.
+- The preview-only restriction and the fixes in sections 5.1–5.4 are
+  implemented on the phase 6 branch. The [stop-code reference](experimental-ai-stop-codes.md)
+  covers provider failures and migration stages.
 
 ### What phase 5 measured, in one paragraph
 
@@ -67,132 +62,51 @@ are in the [feature matrix](experimental-ai-feature-matrix.md#live-batches-26-mi
 
 **Caveats you must carry forward:**
 
-- Only **reduced** schemas were run, never the full 15-table CRM through
-  the hybrid product path.
-- The current build has results for **4 of the 10** reduced directions
+- Phase 5 ran models only on **reduced** schemas. The full 15-table CRM
+  has reached preflight only on the hybrid product path.
+- The last phase 5 build has results for **4 of the 10** reduced directions
   that reach the test author. The Claude results come from earlier
   builds, so the two models were never compared on the same build.
-- MySQL→MySQL is deferred (section 5.1).
+- The phase 5 MySQL→MySQL build stopped on a privilege error (section 5.1).
 
 ## 2. What phase 6 must deliver
 
-From the plan:
+Update the product documentation, qualify the executable on all nine full
+CRM directions and port the test-only coverage before retiring the harness.
+Keep the review and merge gates in section 7.
 
-1. Update the operator guide, feature matrix, CLI reference and changelog.
-2. Retire the test-only CRM harness.
-3. Revisit what `auto` selects (decision 3) and the fate of
-   `--apply-suggested` (decision 4). **Both are the owner's decisions on
-   phase 5's evidence.** Present the options and a recommendation, and
-   wait for an answer. Do not implement either before the owner chooses.
+## 3. Owner decisions
 
-Phase 6 is done when all three are complete, the owner has decided 3 and 4,
-and the changes are merged through a reviewed PR with green checks.
+The [decision log](hybrid-ai-migration-plan.md#decision-log) records the
+owner's choices on 20 December 2026.
 
-Recommended order:
-
-1. Merge #278 (owner go-ahead).
-2. Ask the owner the two decisions (section 3). Meanwhile fix the
-   independent defects in section 5 that do not depend on them.
-3. Run the full CRM through the hybrid product path (section 4.1). The
-   harness retirement and probably the `auto` decision depend on it.
-4. Implement the decisions, retire the harness, update the docs.
-5. One phase 6 PR, independent review, owner go-ahead to merge.
-
-## 3. Owner decisions to ask for
-
-Ask each as a standalone question, with the evidence below. Record the
-answer in the plan's decision log as decision 11 and 12, dated, in the
-same style as decisions 7 to 10.
-
-### 3.1 What `--generation auto` selects (decision 3, deferred)
-
-**Today.** `experimental/migration/selection.go`, `ResolveSelection`:
-`auto` (or no flag) selects `Deterministic`, unless migration roles are
-configured (`Selection.Configured`, a well-formed `ai_migration` block or
-two caller-supplied roles), in which case it selects `AI`, the
-whole-script research mode. `auto` never selects `Hybrid`.
-`internal/config/config.go` (around line 919) accepts `auto`, `ai`,
-`deterministic` and `hybrid` for `schema_generation.mode`. The CLI
-reference (`docs/cli.md`, around line 209) documents the same.
-
-**Options.**
-
-| Option | What `auto` does when roles are configured | For | Against |
-|---|---|---|---|
-| A | Keep `AI` (no change) | No behaviour change | Keeps the mode that sends whole scripts and needs the model to author everything, which phase 5 was built to replace |
-| B | Select `Hybrid` | Deterministic bytes everywhere outside gaps; zero translator calls when there are no gaps; 9 of 12 first-attempt passes | Evidence covers reduced schemas and 4 directions only; full CRM never ran through hybrid |
-| C | Select `Hybrid` only after a full-CRM hybrid run passes (section 4.1), keep A until then | Ties the default to the plan's own acceptance contract | One more live batch (cost, owner go-ahead) |
-| D | Select `Deterministic` always; AI modes only by explicit flag | Safest default; no model call without an explicit request | Configured roles no longer opt in, which changes documented behaviour |
-
-**Recommendation:** C. Change `auto` to hybrid only after the full CRM
-passes through `smt create --generation hybrid`, and keep `ai` as an
-explicit research mode, as decision 3 already says. If the owner chooses B
-or C, the implementation is the `mode = AI` branch in `ResolveSelection`,
-its tests, `docs/cli.md`, the operator guide and a CHANGELOG entry under
-Changed. Check `docs/v1-compatibility.md` first: `auto` behaviour may be
-part of the frozen CLI contract (issue cluster #144). Then follow its rules
-for a behaviour change.
-
-### 3.2 The fate of `--apply-suggested` (decision 4, deferred)
-
-**Today.** `cmd/smt/run.go` line 49 defines the flag: "On a
-single-expression render failure, splice the AI-translated fix into the
-plan and continue instead of aborting". The fix is unverified AI output in
-a plan that `--apply` can execute against a real target. It is already
-refused with opt-in fidelity profiles (`run.go` line 66) and with
-`--draft-only` (`cmd/smt/ai_create.go` line 47). It is the one path where
-unverified model text can reach a non-scratch database.
-
-**Options.**
-
-| Option | Effect |
-|---|---|
-| A | Keep unchanged |
-| B | Deprecate: keep working, print a warning pointing to `--generation hybrid`; remove at the next major version |
-| C | Remove now |
-| D | Restrict: refuse it together with `--apply`, so suggestions only reach a written plan for human review |
-
-**Recommendation:** B now, with D's restriction if the owner wants to
-close the unverified-to-production path immediately. Hybrid generation is
-the verified alternative decision 4 waited for, but it only verifies in
-scratch and has no apply operation (decision 5). Check
-`docs/v1-compatibility.md` and the CLI-surface freeze before removing a
-flag (C). Whatever is chosen, update `docs/cli.md`, the operator guide and
-the CHANGELOG.
+- **11 (option B).** Switch `auto` to hybrid with configured roles now.
+  Keep deterministic generation otherwise. Retain explicit `ai` for
+  whole scripts, drafts and SQL files. The full CRM gate still applies
+  to retiring the harness.
+- **12 (options B and D).** Deprecate `--apply-suggested`, warn on
+  preview, refuse it with `--apply` and remove it next major version.
+  Hybrid has no deployment operation.
 
 ## 4. Work items
 
 ### 4.1 Full CRM through the hybrid product path (prerequisite)
 
-**Why.** The plan retires the harness "once the product path passes the
-same fixtures" (plan, "What is reused, changed and retired"). CLAUDE.md
-also says autonomous results come from a fresh full CRM run. Phase 5 ran
-only reduced CRM copies, so this precondition is **not met yet**.
-
-**What to do.**
-
-1. With the lab up (phase 5 handoff, "The loopback lab"), add sweep
-   entries for the **unreduced** CRM in all directions the hybrid path
-   admits. `smtlab.py` builds runs from its fixture table. Add full-CRM
-   runs alongside the `*-reduced-*` ones rather than replacing them.
-2. Run `smt create --generation hybrid` once without models to list the
-   directions that stop at admission and their reasons. That costs nothing.
-   The reduced-schema logs in `smtlab.py reduce` show what the full schema
-   will hit: about 26 to 54 columns per engine, PostgreSQL checks outside
-   the fragment grammar, MySQL identities without seed and increment, and
-   so on (feature matrix, "Reduced schemas").
-3. Decide with the owner what "passes the same fixtures" means when some
-   full-CRM objects are refused by design. The honest options are to widen
-   the scope until they pass, or to accept a documented subset. The
-   harness exercises all 15 tables in 9 pairs.
-4. Get the owner's go-ahead for the live batch, stating directions, model,
-   repeats and expected number of calls (one test-author call per run plus
-   one translator call per run with gaps, plus up to `MaxTestRepairs` + 2
-   author calls in total).
-5. Record results in the feature matrix in the same format as the live
-   batches: first-attempt passes, automatic recoveries and failures
-   separately; gaps found, verified and unverified with reasons;
-   translator calls.
+1. Use the [loopback lab admission sweep](../labs/loopback/README.md#full-crm-admission)
+   after rebuilding the CLI. The existing native fixture configurations
+   already cover all nine directions. Record catalog refusals separately
+   from renderer gaps. Preserve the unreduced schemas.
+2. Extend faithful catalog handling, source rehearsal and comparison for
+   the outstanding types, identities, defaults, computed expressions and
+   text predicates. Add refusal and behavioural regression tests for each
+   increment. Preserve the privilege and grammar boundaries in section 7.
+3. After admission, agree the live batch scope with the owner as described
+   in section 7. Match the harness's behavioural coverage, including its
+   update, delete and negative cases. An insert-only pass remains scoped.
+4. Record every attempt, first-attempt passes, recoveries and failures
+   separately, gap findings and verification reasons, calls by role and
+   model-free replay results. Require all nine directions before retiring
+   the test-only benchmark.
 
 ### 4.2 Retire the test-only CRM harness
 
@@ -216,86 +130,43 @@ CI-run subset above is a good list to check.
 
 ### 4.3 Documentation
 
-- **Operator guide** (`docs/experimental-ai-migration.md`): its "Hybrid
-  generation" section (around line 166) should cover running hybrid
-  end to end, the scope and refusals (section 5 below), the 30-minute
-  limit for loopback models versus 3 minutes for cloud, the cascade-path
-  refusal on SQL Server, the INDEX grant now needed in MySQL builder slots
-  (existing slots must add it), and how to read the per-gap report.
-- **CLI reference** (`docs/cli.md`): `--generation` semantics after
-  decision 11, `--apply-suggested` after decision 12.
-- **Feature matrix**: add the full-CRM results; move "in progress"
-  wording to final; keep the reduced-schema and cross-build caveats.
-- **CHANGELOG** (`CHANGELOG.md`, `## [Unreleased]`): one entry per user
-  visible change.
-- **Error-code registry**: the plan's engineering standards require every
-  stop code to be listed with meaning and remedy in one registry. Check
-  whether one exists (the operator guide's "Scope, exit codes" and "Model
-  replies and scoring" sections list some). If not, phase 6 is the place
-  to add it, and it must include the misleading codes in section 5.4.
+The [operator guide](experimental-ai-migration.md#hybrid-generation),
+[CLI reference](cli.md#experimental-ai-migration), [feature matrix](experimental-ai-feature-matrix.md#full-crm-hybrid-admission),
+[stop-code reference](experimental-ai-stop-codes.md) and
+[changelog](../CHANGELOG.md) reflect the phase 6 checkpoint. Update the
+matrix after each measurable change in admission or verified coverage.
 
-## 5. Known problems: symptom, cause, proposed fix
+## 5. Findings from phase 5
 
-None of these block phase 6, but the docs must state them, and several are
-small fixes worth doing in phase 6. Each needs a test that fails before
-the fix.
+### 5.1 MySQL builder privileges
 
-### 5.1 MySQL→MySQL deferred (ALTER privilege)
+MySQL error 1142 came from adding constraints with `ALTER TABLE`.
+Hybrid now renders foreign keys and checks inline and creates parents
+and their indexes before children. Cycles still fail before execution.
+The [restricted builder probe](experimental-ai-feature-matrix.md#separate-deterministic-and-mysql-checks)
+passed. The earlier reduced MySQL→MySQL model run has not been repeated.
+The builder still has no `ALTER` privilege.
 
-- **Symptom.** CRM MySQL→MySQL fails the scratch build with MySQL error
-  1142 on `ALTER TABLE … ADD FOREIGN KEY`.
-- **Cause.** The MySQL scratch builder role is checked to be exactly
-  `SELECT, CREATE, DROP, REFERENCES, INDEX, LOCK TABLES`
-  (`allowedMySQLGrants`, `experimental/migration/scratch_attest.go`). The
-  renderer adds foreign keys and checks with `ALTER TABLE`, which needs
-  `ALTER`.
-- **Proposed fix (owner already leaned this way).** Render MySQL foreign
-  keys and checks **inline** in `CREATE TABLE` for the scratch program,
-  ordering tables by dependency and falling back to the deferred form only
-  for cycles. Widening the grant to ALTER is the alternative. Widening any
-  allowlist or privilege check **requires explicit owner approval**.
+### 5.2 SQL Server `tinyint` range
 
-### 5.2 SQL Server `tinyint` to MySQL loses 128–255
+Renderer version 23 and drift comparison share `driver.SQLServerTinyIntDDL`.
+SQL Server `tinyint` renders as `TINYINT UNSIGNED` on MySQL and `SMALLINT`
+on PostgreSQL. Signed MySQL `tinyint` still renders as `SMALLINT` on SQL
+Server. The public canonical mapping is unchanged.
 
-- **Symptom.** SQL Server `tinyint` (0–255) renders as signed MySQL
-  `TINYINT` (−128–127).
-- **Cause.** The canonical IR treats `tinyint` as signed. SQL Server's is
-  unsigned. The opposite direction was fixed with
-  `driver.SQLServerSignedTinyInt` (`internal/driver/verify_compare.go`),
-  shared by the renderer and the comparator.
-- **Proposed fix.** Render SQL Server `tinyint` as `TINYINT UNSIGNED` on
-  MySQL and `SMALLINT` on PostgreSQL, with a source-dialect rule in the
-  renderer (`internal/ddl/renderer.go`, `canonicalColumnType`). Do **not**
-  change `internal/canonical` to make tinyint unsigned. That was tried and
-  broke `TestTinyIntUsesSourceDialectWithoutChangingCanonicalMapping` and
-  the golden tests; the package is public API. Bump `RendererVersion`.
+### 5.3 SQL Server cascade paths in sync
 
-### 5.3 `smt sync` has no cascade-path check
+Live and snapshot sync check the managed graph before planning new foreign
+keys. This includes unchanged relationships, tables awaiting removal and
+new tables. Replaced keys have already been dropped at that point in the
+plan. A snapshot cannot prove the state of unmanaged target objects.
 
-- **Symptom.** `sync` can add a foreign key that creates a second cascade
-  path, or a cycle, with keys already on a SQL Server target, and fail
-  with error 1750 mid-apply.
-- **Cause.** `driver.CheckSQLServerCascadePaths` runs on create (after the
-  FK phase loads keys, `internal/orchestrator/ddl_plan.go`) and in the
-  experimental program (`experimental/migration/deterministic_program.go`)
-  but not in `internal/schemadiff/render_deterministic.go`
-  (`renderAddedForeignKeys`).
-- **Proposed fix.** When the target is SQL Server, run the check over the
-  current snapshot's tables (existing plus added keys) before rendering
-  the sync plan.
+### 5.4 Provider failure codes
 
-### 5.4 Provider errors reported with misleading codes
-
-- Anthropic "credit balance too low" is reported as `test_author_policy`
-  (or `translator_policy`).
-- OpenAI `model_not_found` is reported as `test_author_unavailable`.
-- An LM Studio context overflow was also reported as a policy stop.
-- **Proposed fix.** Classify provider HTTP errors by status and error type
-  in the migration HTTP model (`experimental/migration/http_model.go` and
-  the Anthropic and OpenAI transports) into billing, model access, context
-  length and policy, with fixed safe codes, and document them in the
-  registry. Never echo provider message text into reports unless the
-  operator opts in.
+The HTTP transports classify known billing, model access and context
+errors [by role](experimental-ai-stop-codes.md#provider-failures). The
+phase 5 evidence still reflects the older labels. Responses with an
+unknown error shape fall back to the HTTP status classification.
 
 ### 5.5 Local models write test sets SMT rejects
 
@@ -314,18 +185,12 @@ From phase 5 reviews, each small:
 
 - `sync` after an upgrade can add a `CLUSTERED` index to an old SQL Server
   target whose primary key is already clustered. Guard on target state.
-- A behaviour probe with a negative value can fail although unsigned
-  widening was accepted structurally. Document it or teach the test
-  author's gap note.
 - Integration test for SQL Server primary-key storage
   (`PrimaryKeyNonClustered`, mssql reader `loadPrimaryKey`); unit tests
   for `convertProgramTable` with a clustered index and for a
   `programIndex` identity delta.
 - Debug log on the `sql.ErrNoRows` fallback in `loadPrimaryKey`.
 - Clustered index first in statement order (nit).
-- Document total run time with 30-minute local calls.
-- A `localhost` hostname test for the loopback timeout rule (only literal
-  loopback IPs count as local today, by design).
 - The lab's `--openai-model` default is `gpt-5`; the recorded runs used
   `gpt-6.3-astra`.
 - Earlier: arithmetic that overflows on one engine only; UPPER and LOWER
@@ -402,8 +267,9 @@ failing statement and the database's message; `verdict` and `stopped` in
 (`expected_one_insert_per_table`, `invalid_action_or_scope`,
 `duplicate_column`, `source_setup_rejected`) is the test author's suite
 being refused; `target_build_rejected` or `candidate_not_verified` with a
-database error is SMT's or the target's problem; `*_policy` and
-`*_unavailable` may be a provider billing or access error (section 5.4).
+database error points to the candidate or the target. Check the
+[provider stop codes](experimental-ai-stop-codes.md#provider-failures)
+before diagnosing translation quality.
 
 ## 7. Rules that govern the work
 
@@ -452,7 +318,7 @@ database error is SMT's or the target's problem; `*_policy` and
   keys: the legacy profile loads keys only in the FK phase, into copies.
   The reviewer caught this. Test at the orchestrator level, not only the
   driver function.
-- Billing exhaustion shows up as a policy stop. Check the provider
-  account before debugging.
+- Older builds could report billing exhaustion as a policy stop. Check
+  the provider account before debugging.
 - The owner's goal is to test SMT, not model quality. Use the strongest
   available cloud model in both roles.

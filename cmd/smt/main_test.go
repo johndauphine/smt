@@ -82,6 +82,9 @@ func TestExperimentalFlagsMarkedInHelp(t *testing.T) {
 				if !strings.Contains(boolFlag.Usage, "[experimental]") {
 					t.Fatalf("--apply-suggested help missing [experimental] marker: %s", boolFlag.Usage)
 				}
+				if !strings.Contains(boolFlag.Usage, "[deprecated]") || !strings.Contains(boolFlag.Usage, "preview only") {
+					t.Fatal("suggested DDL must be labeled deprecated and preview only")
+				}
 			}
 		}
 	}

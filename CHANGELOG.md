@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The loopback lab supports `sweep --full-crm --admission-only` to check
+  all nine full CRM directions with model routes closed. Its summary now
+  includes the table count and calls by role when a report is available.
+- The [experimental stop-code reference](docs/experimental-ai-stop-codes.md)
+  describes failures and operator actions.
 - **Experimental `Verify` entry point** in
   `github.com/johndauphine/smt/experimental/migration`. It runs the
   behavioural harness on a complete candidate written by a trusted author,
@@ -71,8 +76,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from its saved fills.
 - **Experimental `smt create --generation hybrid`** (phase 5). The CLI
   runs `PlanHybrid` under the AI rules: `ai_migration` roles, lab trust,
-  consent and no apply. It refuses `--draft-only` and `--source-ddl`, and
-  `auto` never selects it. The report lists each gap's status and reason
+  consent and no apply. It refuses `--draft-only` and `--source-ddl`.
+  The report lists each gap's status and reason
   and the translator calls.
 - **Anthropic Messages transport for AI migration** (phase 5). A named
   provider entry with `provider: anthropic` can serve either migration
@@ -164,6 +169,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Experimental generation default.** With `ai_migration` roles, `auto`
+  and omitted modes now select hybrid, including in saved profiles.
+  Use `--generation ai` or set `schema_generation.mode` to `ai` to keep
+  whole scripts, drafts or SQL file input. Without roles SMT still uses
+  deterministic generation. Hybrid stops on unsupported catalogs.
+- Deprecated `smt create --apply-suggested` for removal in the next major
+  version. It warns on preview and fails with `--apply` before connecting.
 - **Connected test proposals may add rejection cases.** Up to eight
   independent cases whose IDs start with the reserved `reject_` prefix can
   follow the one case per table, with their own limit, so negative
@@ -187,6 +199,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- SQL Server `tinyint` renders as `TINYINT UNSIGNED` on MySQL, preserving
+  values through 255. Drift comparison expects the same type. Renderer
+  version 23 requires fresh evidence for renderer-bound replays.
+- Hybrid MySQL scratch builds create tables in dependency order with
+  inline foreign keys and checks, without requiring `ALTER`. The ordinary
+  deterministic renderer still emits separate constraint statements.
+- SQL Server sync plans check for multiple cascade paths and cycles
+  across managed keys before adding foreign keys, in live and snapshot modes.
+- Experimental model failures distinguish billing, model access and
+  context limits from policy errors. Debug logs omit provider error bodies.
 - SQL Server targets: `smt create` and the experimental migration program
   now refuse a schema whose foreign keys SQL Server rejects (a cascading
   cycle, a cascading self-reference, or two ON DELETE or two ON UPDATE
@@ -202,7 +224,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now records a `NONCLUSTERED` primary key (`Table.PrimaryKeyNonClustered`),
   and the renderer keeps `PRIMARY KEY NONCLUSTERED` and `CREATE CLUSTERED
   INDEX` when both source and target are SQL Server. Other sources are
-  unchanged. Found by live hybrid runs on Northwind. `RendererVersion` is 22.
+  unchanged. Found by live hybrid runs on Northwind. This change first
+  appeared in renderer version 22.
 - **Experimental scratch comparison of widened columns.** Across engines, a
   source column now matches a target column that holds every one of its
   values: wider integers (MySQL `INT UNSIGNED` as `bigint`, `BIGINT

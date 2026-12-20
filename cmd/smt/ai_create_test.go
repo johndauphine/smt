@@ -70,6 +70,21 @@ func runAICommandTest(t *testing.T, raw string, backend *aiCreateBackend, flags 
 	return writer.String(), err
 }
 
+func TestSuggestedPreviewDeprecation(t *testing.T) {
+	// A broken config proves that both the warning and the refusal happen
+	// before the CLI attempts to open a connection or resolve a provider.
+	for _, flags := range [][]string{{"--apply-suggested", "--apply"}, {"--apply", "--generation", "deterministic", "--apply-suggested"}} {
+		_, err := runAICommandTest(t, "invalid: [", nil, flags...)
+		if err == nil || !strings.Contains(err.Error(), "--apply-suggested cannot be combined with --apply") {
+			t.Errorf("flags %v reached config loading: %v", flags, err)
+		}
+	}
+	output, _ := runAICommandTest(t, "invalid: [", nil, "--apply-suggested")
+	if !strings.Contains(output, "deprecated") || !strings.Contains(output, "--generation hybrid") {
+		t.Errorf("missing preview warning: %q", output)
+	}
+}
+
 func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -79,6 +94,8 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 	}{
 		{"draft apply without AI", "", []string{"--draft-only", "--apply"}, "cannot be combined"},
 		{"auto no scratch", strings.Split(createRoutingYAML, "  scratch:")[0], nil, "both scratch"},
+		{"auto draft needs whole-script mode", createRoutingYAML, []string{"--draft-only"}, "--generation ai"},
+		{"auto file needs whole-script mode", createRoutingYAML, []string{"--source-ddl", "missing.sql"}, "--generation ai"},
 		{"AI apply", createRoutingYAML, []string{"--apply"}, "conflicts"},
 		{"legacy suggestions", createRoutingYAML + "\nai_review: {suggest_fixes: true}\n", nil, "conflicts"},
 		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
@@ -159,7 +176,7 @@ func TestAICreateDraftRoutingAndPerRoleConsent(t *testing.T) {
 				Scratch: draftValidator{t}, Artifacts: &migration.MemoryArtifacts{}}, nil
 		},
 	}
-	if _, err := runAICommandTest(t, createRoutingYAML, backend, "--draft-only"); err == nil || setup {
+	if _, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "ai", "--draft-only"); err == nil || setup {
 		t.Fatal("remote test author reached credentials without consent")
 	}
 	aliases = nil
@@ -167,7 +184,7 @@ func TestAICreateDraftRoutingAndPerRoleConsent(t *testing.T) {
 	if err := os.WriteFile(out, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	report, err := runAICommandTest(t, createRoutingYAML, backend, "--draft-only", "--allow-cloud", "--out", out)
+	report, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "ai", "--draft-only", "--allow-cloud", "--out", out)
 	data, readErr := os.ReadFile(out)
 	if err != nil || readErr != nil || string(data) != "keep" || !setup || !strings.Contains(report, "draft_only") ||
 		len(aliases) != 2 || aliases[0].Provider != "named" || aliases[1].Provider != "tester" || aliases[1].Reasoning != "low" ||
@@ -258,7 +275,7 @@ func TestDeterministicVerifyRouting(t *testing.T) {
 		flags []string
 		want  string
 	}{
-		{"auto resolves to ai", createRoutingYAML, []string{"--verify"}, "requires deterministic generation"},
+		{"auto resolves to hybrid", createRoutingYAML, []string{"--verify"}, "requires deterministic generation"},
 		{"explicit ai", createRoutingYAML, []string{"--verify", "--generation", "ai"}, "requires deterministic generation"},
 		{"no migration roles", "source: {type: mssql}\ntarget: {type: postgres}\n", []string{"--verify", "--generation", "deterministic"}, "requires ai_migration"},
 		{"apply", createRoutingYAML, []string{"--verify", "--generation", "deterministic", "--apply"}, "cannot be combined"},
@@ -375,6 +392,8 @@ func TestHybridCreateRouting(t *testing.T) {
 		flags []string
 	}{
 		{"flag", createRoutingYAML, []string{"--generation", "hybrid", "--allow-cloud"}},
+		{"configured default", createRoutingYAML, []string{"--allow-cloud"}},
+		{"auto override", createRoutingYAML + "schema_generation: {mode: ai}\n", []string{"--generation", "auto", "--allow-cloud"}},
 		{"config pin", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--allow-cloud"}},
 	} {
 		described, calls = nil, nil

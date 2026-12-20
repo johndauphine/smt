@@ -251,14 +251,15 @@ calendar dates and local timestamps at two precisions.
    administrator, load only the corresponding synthetic source SQL into
    each new isolated source. Give SMT a read-only metadata login. For a
    file-input run, use the [file configuration](examples/ai-source-file.yaml.example)
-   instead and supply `--source-ddl testdata/survey/ENGINE.sql`.
+   instead and supply `--generation ai --source-ddl testdata/survey/ENGINE.sql`.
 3. Configure the source, target dialect and two model roles for each pair.
    Set `required_operations: [insert, update, delete]`, `max_attempts: 5`,
    `max_test_repairs: 2` and `max_output_tokens: 32768`. Use a provider
    timeout suitable for long replies, up to 180 seconds. A remote run
    spends provider credits. No reference scripts or proposed tests are
    supplied to the executable.
-4. Run `create` once per pair. Continue the matrix after a failed pair only
+4. Run `create --generation ai` once per pair for this whole-script
+   benchmark. Continue the matrix after a failed pair only
    with independent slots. Retain every failure. For a successful pair,
    use the original digest for a separate model-free replay. For example,
    with a live synthetic source and approved cloud provider, use the
@@ -267,7 +268,7 @@ calendar dates and local timestamps at two precisions.
    successful create.
 
 ```sh
-smt --state-file "$PWD/history.db" -c migration.yaml create \
+smt --state-file "$PWD/history.db" -c migration.yaml create --generation ai \
   --lab-trust "$PWD/trust.json" --data-dir "$PWD/evidence" \
   --allow-cloud --out "$PWD/result.sql" >create.log 2>&1
 
