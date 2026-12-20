@@ -1,6 +1,6 @@
 # Hybrid AI migration plan
 
-**Proposal · 19 December 2026 · decisions 1–6 approved**
+**Phase 6 in progress · 20 December 2026 · decisions 1–13 approved**
 
 This plan changes what the model is asked to do in the experimental AI
 migration path. The deterministic renderer writes every part of the target
@@ -9,12 +9,10 @@ refuses. The AI-written tests, run against the source, decide whether those
 parts are right.
 
 It follows the architecture review in
-[issue 264](https://github.com/johndauphine/smt/issues/264). Nothing here is
-implemented. On 19 December 2026 the owner approved hybrid as a new mode
-(decision 1) and the scratch-policy amendment (decision 2). Work can start
-at phase 0. Decisions 3 to 5 are due later in the phases, as their
-recommendations say. See the [owner decisions](#owner-decisions-needed-first)
-and the [decision log](#decision-log).
+[issue 264](https://github.com/johndauphine/smt/issues/264). Phases 0–5
+are merged. Configured migration roles select experimental hybrid generation
+by default. The [decision log](#decision-log) records the current defaults and the
+[phase 6 handoff](phase-6-handoff.md) tracks the remaining qualification work.
 
 ## Why change
 
@@ -59,8 +57,8 @@ splice a real referee and all three targets.
 
 ## Owner decisions needed first
 
-These reverse or amend settled decisions. They are not implementation
-details and are not mine to make.
+These were the initial phase 0 choices. Decisions 11 and 12 below
+supersede the temporary choices in rows 3 and 4.
 
 | # | Decision | Recommendation | Status |
 | --- | --- | --- | --- |
@@ -180,8 +178,8 @@ and no gap repair at all.
 chose the following:
 
 - The product path is an experimental `smt create --generation hybrid`
-  under the AI rules. `auto` still never selects hybrid, and phase 6
-  decides that.
+  under the AI rules. Phase 5 kept `auto` on whole scripts for configured
+  roles until decision 11.
 - The live runs use two models: Claude as the cloud model and a local
   model served by LM Studio on loopback. Claude is reached through a new
   Anthropic Messages transport with the same remote-route rules as
@@ -192,6 +190,35 @@ chose the following:
   Northwind (SQL Server), each loaded in its native engine.
 - Live runs send source DDL, and never data, to the cloud model. The
   owner gives a go-ahead before each batch.
+
+**Decision 11 · approved · 20 December 2026.** Switch `auto` to hybrid
+now when migration roles are configured. Without roles it stays deterministic.
+Keep explicit `ai` for whole-script research, drafts and source files.
+A failed hybrid run stops in that mode. Retain the test-only harness
+until the executable verifies all nine unreduced CRM directions unattended
+with equivalent behavioural coverage and its replacement is reviewed.
+
+**Decision 12 · approved · 20 December 2026.** Deprecate
+`--apply-suggested` now and remove it in the next major version.
+Allow marked, unverified expressions only in a preview for manual review.
+Refuse the flag together with `--apply` before opening any connection.
+Hybrid verification remains confined to scratch.
+
+**Decision 13 · approved · 20 December 2026.** Cross-engine hybrid
+scratch runs may verify a shared domain for inserts. Report the limits
+of that comparison alongside the verdict and retain them in replay
+evidence. Keep the ordinary rules for same-engine verification, broader
+operation scopes, deterministic verification and whole scripts. A pass
+on frozen examples does not establish full type, collation, update or
+delete equivalence. See the [projection rules](experimental-ai-feature-matrix.md#shared-insert-domain).
+
+**Follow-up · 20 December 2026.** The owner requested direct updates
+and deletes in the nine-direction CRM sweep. The
+[connected write scope](experimental-ai-feature-matrix.md#shared-write-domain)
+uses the same value restrictions and records its own limitations. It
+requires all three operations on every table. The insert-only default,
+native pair checks for partial scopes, and production rendering stay
+unchanged. Automatic clock refresh and untested cascades remain open.
 
 ## How a run works
 
@@ -1186,10 +1213,10 @@ stay out of M4.
 ### Phase 6: Product readiness
 
 - Update the operator guide, feature matrix, CLI reference and changelog.
-- Retire the test-only CRM harness.
-- Revisit the questions that decisions 3 and 4 deferred to this point:
-  what `auto` selects, and the fate of `--apply-suggested`. Both need the
-  owner's decision on phase 5's evidence.
+- Qualify the executable on the full CRM and retain the test-only harness
+  until its coverage is matched (decision 11).
+- Default configured `auto` to hybrid (decision 11) and enforce
+  preview-only use of the deprecated `--apply-suggested` (decision 12).
 
 ## Engineering standards for all phases
 

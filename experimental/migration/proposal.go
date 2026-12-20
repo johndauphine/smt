@@ -37,6 +37,18 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 			return nil, providerRunError(ctx, TestAuthor, err)
 		}
 		cases, err := decodeTestProposal(proposal.Content, proposal.ColumnLists)
+		if err == nil && b.TargetNames.Profile.sharedProjection() {
+			if issue := reviewSharedCases(cases, b.Catalog, b.TargetNames.Profile); issue.Issue != "" {
+				if len(r.TestRepairs) < repairs {
+					r.TestRepairs = append(r.TestRepairs, issue)
+					continue
+				}
+				if fallback != nil {
+					return fallback, nil
+				}
+				return nil, &RunError{StageProposal, issue.Issue}
+			}
+		}
 		if layout := proposalLayout(b.Catalog, r.Required); len(layout) > 0 && err == nil {
 			// Reply positions of the rejection cases, for feedback.
 			var positions []int
@@ -46,6 +58,17 @@ func proposeTests(ctx context.Context, b *Bundle, author Model, repairs int) ([]
 				}
 			}
 			connected, finding := connectProposal(cases, layout)
+			if finding.Issue == "" {
+				for i, test := range connected {
+					finding = reviewMutationInputs(b.Catalog, test, b.TargetNames.Profile)
+					if finding.Issue != "" {
+						if i > 0 {
+							finding.CasePosition = positions[i-1]
+						}
+						break
+					}
+				}
+			}
 			if finding.Issue == "" {
 				// Only the scenario's findings are fatal, as before.
 				finding = reviewProposal(connected[:1], b.Catalog, r.Required)
@@ -158,6 +181,9 @@ func reviewProposal(cases []Case, catalog Catalog, required []Operation) TestFee
 				planned[[2]string{step.Table, string(step.Op)}] = true
 			}
 		}
+	}
+	if _, finding := emailControls(catalog, required, cases); finding.Issue != "" {
+		return finding
 	}
 	for _, op := range required {
 		for _, table := range catalog.Tables {

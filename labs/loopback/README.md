@@ -78,12 +78,19 @@ labs/loopback/smtlab.py down
 ```
 
 `trust` writes one `lab-trust.json` and `migration.yaml` per run
-(`<fixture>-<source>-<target>`, 18 in all) and the provider file
-`smt-secrets.yaml`. It names two providers: `local-migration` (LM Studio
-on `127.0.0.1:1234`) and `claude-migration` (Anthropic, key taken from
-`ANTHROPIC_API_KEY`).
+(`<fixture>-<source>-<target>`, 18 before reduced copies) and the provider
+file `smt-secrets.yaml`. Its three aliases are `local-migration` (LM Studio
+on `127.0.0.1:1234`), `claude-migration` (Anthropic) and `openai-migration`
+(OpenAI).
 
 `sweep` runs `smt create --generation hybrid` once per run and attempt.
+For generated lab configurations, `--max-test-repairs 2` gives SMT up to
+two extra author calls for format and catalog findings before freezing.
+The same budget applies to every direction. The kit prepares temporary
+private copies of the configurations before starting and leaves the
+originals and trust files in place. The summary records the override.
+Without this option the configured budget applies. The separate
+source-based repair is still limited to one call.
 Each attempt keeps its own data directory and transcript under
 `evidence/<label>/<run>/<attempt>`, so failed attempts are preserved. The
 sweep records SMT's own report fields in `summary.json`: verdict, stop
@@ -101,6 +108,45 @@ request: up to 1800 seconds, the default. Cloud requests keep SMT's
 three-minute bound. A run can make several model calls (test author,
 translator, repairs and corrections), so with a slow local model one run,
 and a sweep, can take far longer than with a cloud model.
+
+## Full CRM admission
+
+After provisioning, run `trust` and rebuild the CLI. Use a fresh label
+for every sweep.
+
+```bash
+make build
+labs/loopback/smtlab.py sweep --full-crm --admission-only --label crm-admission-01
+```
+
+`--full-crm` selects exactly nine native CRM configurations. It refuses
+missing configuration or trust files and cannot be combined with `--only`.
+Check that each report lists 15 tables. The kit defaults to inserts.
+Add `--all-writes` to require inserts, updates and deletes on every table.
+The kit prepares private, temporary copies of the nine generated configs
+before launching SMT. The original configs and trust files stay unchanged.
+A missing, duplicated or modified operation list stops the sweep.
+
+```bash
+labs/loopback/smtlab.py sweep --full-crm --all-writes --max-test-repairs 2 --admission-only --label crm-writes-admission-01
+```
+
+After checking admission and obtaining consent for the live batch, use
+a new label and replace `--admission-only` with `--allow-remote` for remote
+model routes. The default is one invocation per pair. SMT owns all repairs,
+selection and replay. For an all-write sweep, check `required`, `untested`
+and `source_coverage` in the summary against each verdict. A complete
+operation list alone cannot establish a match. See the
+[scope limits](../../docs/experimental-ai-feature-matrix.md#shared-write-domain).
+
+`--admission-only` points all three provider aliases at a reserved,
+non-listening loopback socket and excludes provider keys from the child
+environment. It cannot be combined with `--allow-remote`. SMT still
+inspects live metadata and checks the labs. A schema reaching the first
+model request will stop there. A completed sweep means the kit recorded
+the attempts. Read `summary.json` for each verdict, stop, table count,
+`test_calls` and `ddl_calls`. Missing report fields mean unknown coverage.
+Never count an admission sweep as verified behaviour.
 
 ## Reduced fixtures
 

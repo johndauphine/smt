@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/johndauphine/smt/internal/ddl"
 	"github.com/johndauphine/smt/internal/ddl/gaps"
 
 	"github.com/johndauphine/smt/internal/logging"
@@ -82,6 +83,10 @@ func identitySQL(engine string, id *IdentityFact) (string, error) {
 		return "", fmt.Errorf("unsupported identity options")
 	}
 	switch engine {
+	case "mysql":
+		if id.Mode == "by_default" && id.Seed == "1" && id.Increment == "1" && id.Min == "" && id.Max == "" && id.Cache == "" {
+			return " AUTO_INCREMENT", nil
+		}
 	case "mssql":
 		if id.Mode == "identity" {
 			return " IDENTITY(" + id.Seed + "," + id.Increment + ")", nil
@@ -177,12 +182,37 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 			if err != nil {
 				return nil, nil, err
 			}
+			if col.Computed != "" {
+				if !hybrid {
+					return nil, nil, fmt.Errorf("generated columns require hybrid mode")
+				}
+				g, err := generatedExpression(c.Engine, table, col)
+				if err != nil {
+					return nil, nil, err
+				}
+				bind := func(n string) string { return quote("column", name, n) }
+				field, err := g.Definition(c.Engine, bind(col.Name), kind, col.StoredComputed, col.Nullable, bind)
+				if err != nil {
+					return nil, nil, err
+				}
+				fields = append(fields, field)
+				continue
+			}
 			identity, err := identitySQL(c.Engine, col.Identity)
 			if err != nil {
 				return nil, nil, err
 			}
 			field := quote("column", name, col.Name) + " " + kind + identity
-			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text {
+			if columnCheck(c.Engine, table, col.Name) != "" {
+				if !hybrid {
+					return nil, nil, fmt.Errorf("text check on %q requires hybrid mode", col.Name)
+				}
+				clause, ok := ddl.ScratchCheckCollation(c.Engine, col.Collation)
+				if !ok {
+					return nil, nil, fmt.Errorf("cannot preserve check collation on %q", col.Name)
+				}
+				field += clause
+			} else if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text && shape.special == "" {
 				switch c.Engine {
 				case "mssql":
 					field += " COLLATE " + sqlServerTextCollation
@@ -196,7 +226,11 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 					}
 					field += " CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation
 				case "postgres":
-					field += ` COLLATE pg_catalog."C"`
+					// A wide VARCHAR is admitted only in its neutral domain.
+					// Preserve that domain when rebuilding the source.
+					if !hybrid || !shape.neutral || shape.length <= maxTypedValueBytes || col.Collation != "other:default" {
+						field += ` COLLATE pg_catalog."C"`
+					}
 				}
 			}
 			if !col.Nullable {
@@ -218,6 +252,9 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 					return nil, nil, err
 				}
 				field += " DEFAULT " + value
+				if col.OnUpdateClock {
+					field += " ON UPDATE " + shape.currentTimestamp()
+				}
 			case col.HasDefault:
 				value, err := normalizeDefault(c.Engine, col.Default)
 				if err != nil {
@@ -374,6 +411,10 @@ func normalizeDefault(engine, raw string) (string, error) {
 type comparisonColumn struct {
 	Name, Default          string
 	TypedDeclaration       string `json:",omitempty"`
+	CheckCollation         string `json:",omitempty"`
+	Generated              string `json:",omitempty"`
+	Stored                 bool   `json:",omitempty"`
+	OnUpdateClock          bool   `json:",omitempty"`
 	Nullable, HasDefault   bool
 	Bits, Precision, Scale int
 	Unsigned               bool
@@ -404,6 +445,10 @@ type comparisonTable struct {
 // behavioural suite judges it, but the default's presence and the check's
 // existence, name and columns still are.
 func comparisonShape(c Catalog, project func(kind, table, name string) (string, bool), paired bool, exempt map[hybridSite]bool) ([]comparisonTable, error) {
+	return comparisonShapeFor(c, project, paired, exempt, false)
+}
+
+func comparisonShapeFor(c Catalog, project func(kind, table, name string) (string, bool), paired bool, exempt map[hybridSite]bool, shared bool) ([]comparisonTable, error) {
 	var result []comparisonTable
 	for _, t := range c.Tables {
 		physical, ok := project("table", t.Name, t.Name)
@@ -418,14 +463,52 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 			}
 			var shape numericShape
 			var err error
-			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault}
+			v := comparisonColumn{Name: n, Nullable: col.Nullable, HasDefault: col.HasDefault, OnUpdateClock: col.OnUpdateClock}
+			if col.Computed != "" {
+				g, err := generatedExpression(c.Engine, t, col)
+				if err != nil {
+					return nil, err
+				}
+				if shared {
+					// Canonical spelling for equivalent concatenation and literal casts.
+					g, err = g.ProjectGenerated("mysql")
+					if err != nil {
+						return nil, err
+					}
+				}
+				bound := true
+				v.Generated = g.SQL(func(name string) string {
+					physical, found := project("column", t.Name, name)
+					bound = bound && found
+					return strconv.Quote(physical)
+				})
+				if !bound {
+					return nil, fmt.Errorf("unbound generated expression")
+				}
+				v.Stored = col.StoredComputed
+			}
 			if domain, typed := columnTypedShape(c.Engine, col); typed {
+				if columnCheck(c.Engine, t, col.Name) != "" {
+					v.CheckCollation = col.Collation
+					if c.Engine == "postgres" {
+						// A database-local "default" alone cannot identify the
+						// locale used for case conversion and regex classes.
+						i := slices.IndexFunc(c.Settings, func(s Setting) bool { return s.Name == "lc_collate" })
+						if i < 0 || c.Settings[i].Value == "" {
+							return nil, fmt.Errorf("missing PostgreSQL check locale")
+						}
+						v.CheckCollation += ":" + c.Settings[i].Value
+					}
+				}
 				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
 				if paired {
 					// Compare the allowlisted storage domain, preserving temporal
 					// precision. Collations outside the binary shapes and the
 					// neutral allowlist never become typed shapes.
 					v.TypedDeclaration = fmt.Sprintf("%s(%d,%d)", domain.kind, domain.length, domain.timeScale)
+					if domain.special != "" {
+						v.TypedDeclaration = domain.special + ":" + v.TypedDeclaration
+					}
 				}
 			} else {
 				shape, err = numericColumnShape(c.Engine, col)
@@ -438,8 +521,18 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				// Compare the engine-neutral class; a default outside it is
 				// also a catalog finding, which fails the comparison.
 				v.Default = "unsupported"
+				if shared {
+					v.Default = sharedReadDefault(c.Engine, domain, col)
+				}
 				if class, ok := typedDefault(c.Engine, domain, col.Default); ok {
 					v.Default = class.label
+					if !paired && c.Engine == "mssql" && class.clock {
+						native, err := typedDefaultSQL(c.Engine, domain, class)
+						if err != nil {
+							return nil, err
+						}
+						v.Default += ":" + native
+					}
 				}
 			} else if col.HasDefault && !exempt[hybridSite{gaps.Default, physical, n}] {
 				v.Default, err = normalizeDefault(c.Engine, col.Default)
@@ -585,33 +678,44 @@ func identityLimits(bits int, negative bool) (string, string) {
 func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, admitted map[hybridSite]bool) (Build, error) {
 	key := jsonDigest(actual)
 	exempt := exemptSites(admitted, names)
+	shared := paired && names.Profile.sharedProjection()
+	if shared {
+		if actual.Engine != names.Profile.Engine || !sharedEnvironment(actual) || !names.Profile.projectionAllowed(source) {
+			return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "invalid shared projection"}, nil
+		}
+		actual = sharedReadback(actual, names)
+	}
 	for _, finding := range actual.Gaps {
 		// The read-back of an exempt default is a finding by design.
 		if finding.Reason == "default_expression_outside_numeric_scope" && exempt[hybridSite{gaps.Default, finding.Table, finding.Object}] {
 			continue
 		}
+		logging.Debug("unsupported scratch metadata %q on %q.%q", finding.Reason, finding.Table, finding.Object)
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target catalog contains unsupported metadata"}, nil
 	}
 	if !paired && (source.Profile.Version != actual.Profile.Version || !slices.Equal(source.Settings, actual.Settings)) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target environment or version differs"}, nil
 	}
-	want, err := comparisonShape(source, names.lookup, paired, exempt)
+	want, err := comparisonShapeFor(source, names.lookup, paired, exempt, shared)
 	if err != nil {
 		return Build{}, err
 	}
-	got, err := comparisonShape(actual, func(kind, table, physical string) (string, bool) {
+	got, err := comparisonShapeFor(actual, func(kind, table, physical string) (string, bool) {
 		ok := slices.ContainsFunc(names.Names, func(n NameBinding) bool {
 			t, _ := names.lookup("table", n.Table, n.Table)
 			return n.Kind == kind && t == table && n.Physical == physical
 		})
 		return physical, ok
-	}, paired, exempt)
+	}, paired, exempt, shared)
 	if err != nil {
 		logging.Debug("target read-back shape: %v", err)
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "target objects do not match the frozen catalog"}, nil
 	}
 	if paired && source.Profile.Engine != actual.Profile.Engine {
 		acceptWidening(want, got)
+		if shared {
+			projectSharedShape(source, actual, names, want, got)
+		}
 	}
 	if jsonDigest(want) != jsonDigest(got) {
 		return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: shapeDifference(want, got)}, nil
@@ -702,12 +806,14 @@ func integerHolds(w, g comparisonColumn) bool {
 	if w.Unsigned {
 		digits, ok = unsignedDigits[w.Bits]
 	}
-	if !ok {
+	// Signed inputs need a negative range even when the target has
+	// enough decimal digits to hold every positive value.
+	if !ok || g.Unsigned && !w.Unsigned {
 		return false
 	}
 	switch {
 	case g.Bits > 0 && g.Unsigned:
-		return w.Unsigned && g.Bits >= w.Bits
+		return g.Bits >= w.Bits
 	case g.Bits > 0:
 		return g.Bits > w.Bits
 	default:

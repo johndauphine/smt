@@ -6,8 +6,16 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/johndauphine/smt/internal/expr"
 	"github.com/johndauphine/smt/schema/canonical"
 )
+
+// IdentityOptions carries checked integers only. Cache is positive for
+// PostgreSQL sequences with explicit bounds.
+type IdentityOptions struct {
+	Start, Increment, Min, Max, Cache int64
+	Always                            bool
+}
 
 // Table represents a database table with its metadata.
 type Table struct {
@@ -120,11 +128,15 @@ type Column struct {
 	DatetimePrecision *int   `json:"datetime_precision,omitempty"` // fractional-seconds precision for datetime/time-class columns; nil = unknown (pre-v3 snapshots)
 	IsNullable        bool   `json:"is_nullable"`
 	IsIdentity        bool   `json:"is_identity"`
-	IsUnsigned        bool   `json:"is_unsigned,omitempty"`   // true for MySQL unsigned numeric columns
-	DisplayWidth      int    `json:"display_width,omitempty"` // MySQL integer display width, captured only for tinyint(1) (the boolean convention); other widths are deprecated and intentionally not captured
-	OrdinalPos        int    `json:"ordinal_position"`
-	DefaultExpression string `json:"default_expression,omitempty"` // raw default clause from source dialect (e.g. "((0))", "getutcdate()", "'pending'") — empty if no default
-	HasDefault        bool   `json:"has_default,omitempty"`        // true when the source has a DEFAULT clause, even if DefaultExpression is the empty string
+	// IdentityOptions belongs only to verified scratch programs.
+	IdentityOptions   *IdentityOptions `json:"-"`
+	Generation        *expr.Generated  `json:"-"`
+	CheckCollation    string           `json:"-"`                       // scratch-only, validated by the renderer
+	IsUnsigned        bool             `json:"is_unsigned,omitempty"`   // true for MySQL unsigned numeric columns
+	DisplayWidth      int              `json:"display_width,omitempty"` // MySQL integer display width, captured only for tinyint(1) (the boolean convention); other widths are deprecated and intentionally not captured
+	OrdinalPos        int              `json:"ordinal_position"`
+	DefaultExpression string           `json:"default_expression,omitempty"` // raw default clause from source dialect (e.g. "((0))", "getutcdate()", "'pending'") — empty if no default
+	HasDefault        bool             `json:"has_default,omitempty"`        // true when the source has a DEFAULT clause, even if DefaultExpression is the empty string
 	// DefaultExpressionOverride, when set, is emitted verbatim as the column's
 	// DEFAULT instead of translating DefaultExpression. It is a transient,
 	// runtime-only splice point (not persisted) used by the AI fix-suggestion

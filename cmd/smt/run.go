@@ -36,9 +36,9 @@ func createCommandWith(backend *aiCreateBackend) *cli.Command {
 		Flags: []cli.Flag{
 			fidelityFlag(),
 			labTrustFlag(), evidenceKeyFlag(), dataDirFlag(),
-			&cli.StringFlag{Name: "generation", Usage: "Generation mode: auto, ai, deterministic, or hybrid (experimental)"},
-			&cli.StringFlag{Name: "source-ddl", Usage: "Read a source-dialect SQL file for AI rehearsal in isolated scratch databases"},
-			&cli.BoolFlag{Name: "draft-only", Usage: "Prepare an inert AI draft without rehearsal"},
+			&cli.StringFlag{Name: "generation", Usage: "Choose auto, ai (whole script), deterministic, or hybrid. Auto uses experimental hybrid with migration roles and deterministic otherwise"},
+			&cli.StringFlag{Name: "source-ddl", Usage: "Read a source SQL file for scratch rehearsal with --generation ai"},
+			&cli.BoolFlag{Name: "draft-only", Usage: "Prepare an inert draft without rehearsal with --generation ai"},
 			&cli.BoolFlag{Name: "allow-cloud", Usage: "Permit this run to disclose selected schema to the configured remote migration roles"},
 			&cli.BoolFlag{Name: "verify", Usage: "[experimental] Rehearse the deterministic renderer's output in attested scratch labs against an AI-written test suite; never applies"},
 			&cli.BoolFlag{Name: "deterministic-ui", Hidden: true},
@@ -46,7 +46,7 @@ func createCommandWith(backend *aiCreateBackend) *cli.Command {
 			&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Value: "schema.sql", Usage: "Output file for deterministic preview or optional export of verified AI SQL"},
 			&cli.StringFlag{Name: "source-schema", Usage: "Override source schema from config"},
 			&cli.StringFlag{Name: "target-schema", Usage: "Override target schema from config"},
-			&cli.BoolFlag{Name: "apply-suggested", Usage: "[experimental] On a single-expression render failure, splice the AI-translated fix into the plan and continue instead of aborting (requires an AI provider; AI-authored content is included and clearly marked)"},
+			&cli.BoolFlag{Name: "apply-suggested", Usage: "[experimental] [deprecated] Include marked AI expression suggestions for preview only. Incompatible with --apply. Use --generation hybrid for scratch verification."},
 		},
 		Action: func(c *cli.Context) error { return runCreateWith(c, backend) },
 	}
@@ -92,7 +92,11 @@ func runDeterministicCreate(c *cli.Context, cfg *config.Config, profileName, con
 		}
 		fmt.Printf("%d statement(s) written to %s for review.\n", len(plan.Statements), out)
 		fmt.Printf("Run artifact: %s/runs/%s/ddl/schema.sql\n", cfg.Migration.DataDir, runID)
-		fmt.Println("Run again with --apply to execute against the target.")
+		if c.Bool("apply-suggested") {
+			fmt.Println("Preview only. Review any marked AI suggestions manually.")
+		} else {
+			fmt.Println("Run again with --apply to execute against the target.")
+		}
 		return nil
 	}
 
@@ -100,8 +104,7 @@ func runDeterministicCreate(c *cli.Context, cfg *config.Config, profileName, con
 		return err
 	}
 	orch, err := orchestrator.NewWithOptions(cfg, orchestrator.Options{
-		StateFile:      c.String("state-file"),
-		ApplySuggested: c.Bool("apply-suggested"),
+		StateFile: c.String("state-file"),
 	})
 	if err != nil {
 		return err

@@ -134,7 +134,10 @@ continues to report that unresolved behavior, and strict refuses it.
 | `--out`, `-o` | stable | Output file when not applying; default `schema.sql`. |
 | `--source-schema` | stable | Override source schema from config. |
 | `--target-schema` | stable | Override target schema from config. |
-| `--apply-suggested` | experimental | Splice a single AI-translated expression fix into the plan and continue. |
+| `--generation` | experimental | Select `auto`, `hybrid`, `ai` or `deterministic`. With migration roles, `auto` selects `hybrid`. |
+| `--source-ddl` | experimental | Read a SQL file for whole-script rehearsal with `--generation ai`. |
+| `--draft-only` | experimental | Produce an inert whole-script draft with `--generation ai`. |
+| `--apply-suggested` | experimental, deprecated | Include marked, unverified AI expressions in a deterministic preview for manual review. Incompatible with `--apply`. Scheduled for removal in the next major version. |
 
 ### `smt sync`
 
@@ -207,26 +210,29 @@ errors through the shared exit-code classifier above.
 ## Experimental AI migration
 
 `smt create --generation auto|ai|deterministic|hybrid` selects the
-generation mode. When omitted, a well-formed `ai_migration` block selects
-AI. An explicit deterministic pin wins unless the CLI overrides it. The TUI
+generation mode. The CLI overrides `schema_generation.mode`. In `auto`
+(the default), a well-formed `ai_migration` block selects experimental
+`hybrid`. Without migration roles, `auto` selects `deterministic`. The TUI
 always uses deterministic generation. Provider credentials and legacy
-review settings alone do not opt in. `hybrid` is experimental and must be
-selected explicitly: `auto` never picks it. It follows the AI rules
+review settings alone do not opt in. Hybrid follows the AI rules
 (an `ai_migration` block, `--lab-trust`, `--allow-cloud` for remote
 roles, no `--apply`) and also refuses `--draft-only` and `--source-ddl`,
 because it needs native scratch and a live source catalog. See
 [hybrid generation](experimental-ai-migration.md#hybrid-generation).
+Existing configurations and saved profiles that rely on whole scripts
+should pin `schema_generation.mode: ai` or use `--generation ai`.
+SMT never switches modes to work around a refusal.
 
 Set the independent trust path using `--lab-trust FILE` or
 `SMT_AI_LAB_TRUST`, then use ordinary `smt create`. The explicit flag wins.
 Normal rehearsal requires both attested scratch slots. A metadata-only
-`--draft-only` records inert evidence without scratch slots, scratch
+`--generation ai --draft-only` records inert evidence without scratch slots, scratch
 credentials, or checkpoint writes. All remote roles require per-invocation
 `--allow-cloud`. AI mode refuses apply, legacy AI review or fixes, opt-in
 fidelity, and lossy fallback. See the [operator guide](experimental-ai-migration.md)
 and [feature matrix](experimental-ai-feature-matrix.md).
 
-Use `smt create --source-ddl FILE` with a dialect-only `source.type` to
+Use `smt create --generation ai --source-ddl FILE` with a dialect-only `source.type` to
 rehearse an operator-supplied schema SQL file. It requires both scratch
 slots and rejects live connection details, table filters, `--source-schema`,
 drafts and deterministic mode. See [file input and accepted DDL](experimental-ai-migration.md#use-a-source-sql-file).

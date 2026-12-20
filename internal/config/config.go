@@ -220,8 +220,8 @@ type AIReviewConfig struct {
 	// SuggestFixes writes an AI-proposed corrected DDL to a clearly-labeled
 	// schema.suggested.sql artifact on a render failure (#134) — SMT splices one
 	// AI-translated expression into its own deterministic DDL. It is a
-	// SUGGESTION: never written to schema.sql, never applied automatically (that
-	// needs --apply-suggested). Uses the Model provider above.
+	// suggestion for review only. The deprecated --apply-suggested flag
+	// can include it in preview output. Uses the Model provider above.
 	//
 	// Opt-OUT: it is a pointer so an omitted value defaults to DiagnoseFailures
 	// — if you've asked the AI for help on failures, you get fix suggestions

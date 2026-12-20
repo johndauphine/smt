@@ -50,9 +50,11 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -893,6 +895,37 @@ def run_uses_remote_model(run_dir: Path) -> bool:
     return "claude-migration" in text or "openai-migration" in text
 
 
+def sweep_runs(args: argparse.Namespace) -> list[Path]:
+    """Select trusted runs without allowing reduced copies to stand in for CRM."""
+    runs = HOME / "runs"
+    if args.full_crm:
+        names = {f"crm-{src}-{dst}" for src in TARGET_SCHEMA for dst in TARGET_SCHEMA}
+        missing = sorted(name for name in names
+                         if not all((runs / name / part).is_file() for part in ("migration.yaml", "lab-trust.json")))
+        if missing:
+            raise RuntimeError("missing full CRM configurations: " + ", ".join(missing))
+        return [runs / name for name in sorted(names)]
+    return sorted(p for p in runs.iterdir() if (p / "migration.yaml").is_file() and
+                  (not args.only or any(p.name.startswith(prefix) for prefix in args.only)))
+
+
+def admission_providers(root: Path, reserved: socket.socket) -> Path:
+    """Keep both model roles unreachable, including on a host running local models.
+
+    Hold a random loopback port without listening until all children exit.
+    Override all three kit aliases in a new file. Leave trust files intact.
+    """
+    reserved.bind(("127.0.0.1", 0))
+    url = f"http://127.0.0.1:{reserved.getsockname()[1]}/v1"
+    path = root / "closed-models.yaml"
+    providers = ["ai:", "  providers:"]
+    for name in ("local-migration", "claude-migration", "openai-migration"):
+        providers += [f"    {name}:", "      provider: lmstudio", f"      base_url: {url}",
+                      "      model: none", "      timeout_seconds: 5"]
+    write_private(path, "\n".join(providers) + "\n")
+    return path
+
+
 def cmd_sweep(args: argparse.Namespace) -> None:
     """Run `smt create --generation hybrid` over the trusted runs.
 
@@ -901,27 +934,71 @@ def cmd_sweep(args: argparse.Namespace) -> None:
     summary records SMT's own report fields per attempt; the sweep never
     retries, edits or selects anything itself.
     """
-    smt = Path(args.smt).resolve()
-    runs = sorted(p for p in (HOME / "runs").iterdir() if (p / "migration.yaml").exists())
-    if args.only:
-        runs = [p for p in runs if any(p.name.startswith(prefix) for prefix in args.only)]
+    if args.repeat < 1:
+        raise RuntimeError("--repeat must be positive")
+    if args.all_writes and not args.full_crm:
+        raise RuntimeError("--all-writes requires --full-crm")
+    runs = sweep_runs(args)
     if not runs:
         raise RuntimeError("no trusted runs match; run `trust` first")
-    remote = [p.name for p in runs if run_uses_remote_model(p)]
+    remote = [p.name for p in runs if not args.admission_only and run_uses_remote_model(p)]
     if remote and not args.allow_remote:
         raise RuntimeError(f"{len(remote)} runs send source DDL to the cloud model; "
                            "pass --allow-remote once the operator has consented")
     label = args.label or time.strftime("sweep-%Y%m%dT%H%M%S", time.gmtime())
+    if Path(label).name != label or label in (".", ".."):
+        raise RuntimeError("--label must be one directory name")
     check_mysql_identity_audit()
     root = HOME / "evidence" / label
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if args.admission_only:
+        with socket.socket() as reserved:
+            env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG") if key in os.environ}
+            env["SMT_SECRETS_FILE"] = str(admission_providers(root, reserved))
+            run_sweep(args, runs, root, env, [])
+        return
     env = dict(os.environ, SMT_SECRETS_FILE=str(HOME / "smt-secrets.yaml"))
+    run_sweep(args, runs, root, env, remote)
+
+
+def run_sweep(args: argparse.Namespace, runs: list[Path], root: Path,
+              env: dict[str, str], remote: list[str]) -> None:
+    """Set scope and repair budget for the entire batch before invoking SMT."""
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        configs = {}
+        for run in runs:
+            config = run / "migration.yaml"
+            if args.max_test_repairs is not None or args.all_writes:
+                # Only the lab's generated configs, with absolute credential
+                # references. Never change the originals or the trust files.
+                lines = config.read_text().splitlines()
+                if lines.count("ai_migration:") != 1 or any(s.lstrip().startswith("max_test_repairs:") for s in lines):
+                    raise RuntimeError(f"expected an unmodified lab migration config for {run.name}")
+                config = Path(tmp) / run.name / "migration.yaml"
+                if args.all_writes:
+                    scope = "  required_operations: [insert]"
+                    positions = [i for i, line in enumerate(lines) if line.lstrip().startswith("required_operations:")]
+                    if (len(positions) != 1 or lines[positions[0]] != scope
+                            or positions[0] <= lines.index("ai_migration:")):
+                        raise RuntimeError(f"expected one generated insert scope for {run.name}")
+                    lines[positions[0]] = "  required_operations: [insert, update, delete]"
+                if args.max_test_repairs is not None:
+                    lines.insert(lines.index("ai_migration:") + 1, f"  max_test_repairs: {args.max_test_repairs}")
+                write_private(config, "\n".join(lines) + "\n")
+            configs[run] = config
+        record_sweep(args, configs, root, env, remote)
+
+
+def record_sweep(args: argparse.Namespace, configs: dict[Path, Path], root: Path,
+                 env: dict[str, str], remote: list[str]) -> None:
+    """Record every requested invocation, including failed admission attempts."""
+    smt = Path(args.smt).resolve()
     summary: list[dict] = []
-    for run in runs:
+    for run, config in configs.items():
         for attempt in range(1, args.repeat + 1):
             out = root / run.name / str(attempt)
             out.mkdir(mode=0o700, parents=True)
-            cmd = [str(smt), "-c", str(run / "migration.yaml"), "create", "--generation", "hybrid",
+            cmd = [str(smt), "-c", str(config), "create", "--generation", "hybrid",
                    "--lab-trust", str(run / "lab-trust.json"), "--data-dir", str(out)]
             if run.name in remote:
                 cmd.append("--allow-cloud")  # SMT's own per-invocation consent
@@ -932,6 +1009,31 @@ def cmd_sweep(args: argparse.Namespace) -> None:
             write_private(out / "out.txt", transcript)
             row = {"run": run.name, "attempt": attempt, "seconds": round(time.monotonic() - started, 1),
                    "returncode": proc.returncode, **parse_report(transcript)}
+            # A preflight refusal can still identify every table. A missing
+            # report is unknown, never evidence of zero model calls.
+            reports = list(out.glob("runs/*/ai/report.json"))
+            if len(reports) == 1:
+                try:
+                    report = json.loads(reports[0].read_text())
+                    if isinstance(report, dict):
+                        tables = report.get("Tables")
+                        row["tables"] = len(tables) if isinstance(tables, list) else None
+                        row["test_calls"] = report.get("TestCalls")
+                        row["ddl_calls"] = report.get("DDLCalls")
+                        if args.all_writes:
+                            row["required"] = report.get("Required")
+                            row["untested"] = report.get("Untested")
+                            row["source_coverage"] = {
+                                item["Table"]: item.get("SuccessfulOperations")
+                                for item in (report.get("SourceCoverage") or [])
+                                if isinstance(item, dict) and isinstance(item.get("Table"), str)
+                            }
+                except (OSError, ValueError):
+                    LOG.warning("%s attempt %d: cannot read AI report", run.name, attempt)
+            if args.max_test_repairs is not None:
+                row["max_test_repairs"] = args.max_test_repairs
+            if args.admission_only:
+                row["admission_only"] = True
             summary.append(row)
             LOG.info("%s attempt %d: verdict=%s stopped=%s gaps=%d/%d/%d calls=%d", run.name, attempt,
                      row["verdict"], row["stopped"], row["gaps_found"], row["gaps_verified"],
@@ -982,11 +1084,20 @@ def main(argv: list[str] | None = None) -> int:
     t.set_defaults(func=cmd_trust)
     w = sub.add_parser("sweep", help="run smt create --generation hybrid over the runs")
     w.add_argument("--smt", default=str(REPO / "smt"), help="smt binary (default: repo build)")
-    w.add_argument("--only", nargs="*", help="run-name prefixes to include")
+    selection = w.add_mutually_exclusive_group()
+    selection.add_argument("--only", nargs="*", help="run-name prefixes to include")
+    selection.add_argument("--full-crm", action="store_true", help="require all nine unreduced CRM directions only")
+    w.add_argument("--all-writes", action="store_true",
+                   help="require inserts, updates and deletes on every table in --full-crm")
     w.add_argument("--repeat", type=int, default=1, help="attempts per run")
+    w.add_argument("--max-test-repairs", type=int, choices=(0, 1, 2),
+                   help="set SMT's pre-freeze repair budget for every generated lab config in this sweep")
     w.add_argument("--label", help="evidence directory name")
-    w.add_argument("--allow-remote", action="store_true",
-                   help="operator consent to send source DDL (no data) to the cloud model")
+    models = w.add_mutually_exclusive_group()
+    models.add_argument("--allow-remote", action="store_true",
+                        help="operator consent to send source DDL (no data) to the cloud model")
+    models.add_argument("--admission-only", action="store_true",
+                        help="measure hybrid admission with all model routes closed")
     w.set_defaults(func=cmd_sweep)
     # The reduce subcommand lives in its own module, which imports this one.
     import smtlab_reduce

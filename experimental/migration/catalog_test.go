@@ -124,8 +124,8 @@ func (c metadataConn) QueryContext(_ context.Context, query string, args []sqlDr
 		switch query {
 		case f.queries.columns:
 			f.calls = append(f.calls, "columns")
-			return metadataResult(20, []sqlDriver.Value{"ID", int64(1), "bigint", nil, int64(19), int64(0), nil,
-				false, false, nil, "", "", false, nil, nil, nil, nil, nil, nil, false}), nil
+			return metadataResult(21, []sqlDriver.Value{"ID", int64(1), "bigint", nil, int64(19), int64(0), nil,
+				false, false, nil, "", "", false, nil, nil, nil, nil, nil, nil, false, false}), nil
 		case f.queries.objects:
 			f.calls = append(f.calls, "objects")
 			return metadataResult(15, []sqlDriver.Value{"pk", "primary", int64(1), "ID", false,
@@ -175,6 +175,21 @@ func TestNativeMixedColumnFeatureGuards(t *testing.T) {
 				t.Errorf("%s column feature check missing %q", tc.engine, guard)
 			}
 		}
+	}
+}
+
+func TestPostgresDefaultLocaleProvider(t *testing.T) {
+	for _, query := range []string{postgresCatalogQueries.environment, postgresCatalogQueries.columns} {
+		for _, guard := range []string{"db.datcollate=db.datctype", "to_jsonb(db)->>'datlocprovider')='c'", "server_version_num')::integer < 150000"} {
+			if !strings.Contains(query, guard) {
+				t.Fatalf("missing PostgreSQL locale guard %q", guard)
+			}
+		}
+	}
+	c := sharedFixture("postgres", emailCheck)
+	c.Settings[0].Value = "unsupported:en_US.utf8"
+	if sharedEnvironment(c) {
+		t.Fatal("accepted a non-libc database under the libc locale name")
 	}
 }
 

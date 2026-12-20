@@ -110,7 +110,7 @@ func hybridAdmission(c Catalog) (map[hybridSite]bool, error) {
 			admitted[hybridSite{gaps.Default, table.Name, col.Name}] = true
 		}
 		for _, obj := range table.Objects {
-			if obj.Kind != CheckObject || !validText(obj.Definition) || expr.Closed(expr.ParseCheck(obj.Definition, source)) {
+			if obj.Kind != CheckObject || !validText(obj.Definition) || expr.Closed(expr.ParseCheck(nativeCheckBody(source, obj.Definition), source)) {
 				continue
 			}
 			if err := sourceFragment(source, gaps.Check, table, obj.Definition); err != nil {

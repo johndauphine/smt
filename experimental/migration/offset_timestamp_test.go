@@ -26,17 +26,17 @@ func TestOffsetTimestampValues(t *testing.T) {
 		}
 	}
 	for _, in := range []string{
-		"2024-01-01T00:00:00",          // no offset
-		"2024-01-01 00:00:00Z",         // space separator
-		"2024-01-01T00:00:00+14:01",    // beyond ±14:00
-		"2024-01-01T00:00:00+0530",     // offset without colon
-		"2024-01-01T00:00:00+05:60",    // invalid minutes
-		"2024-01-01T00:00:00.1234567Z", // beyond six fractional digits
-		"2024-02-30T00:00:00Z",         // not a calendar date
-		"9999-12-31T23:00:00-05:00",    // past year 9999 in UTC
-		"0001-01-01T00:00:00+01:00",    // before year 0001 in UTC
-		"2024-01-01T00:00:00z",         // lowercase zone
-		"2024-01-01T00:00:00+05:30 ",   // trailing space
+		"2024-01-01T00:00:00",           // no offset
+		"2024-01-01 00:00:00Z",          // space separator
+		"2024-01-01T00:00:00+14:01",     // beyond ±14:00
+		"2024-01-01T00:00:00+0530",      // offset without colon
+		"2024-01-01T00:00:00+05:60",     // invalid minutes
+		"2024-01-01T00:00:00.12345678Z", // beyond SQL Server precision
+		"2024-02-30T00:00:00Z",          // not a calendar date
+		"9999-12-31T23:00:00-05:00",     // past year 9999 in UTC
+		"0001-01-01T00:00:00+01:00",     // before year 0001 in UTC
+		"2024-01-01T00:00:00z",          // lowercase zone
+		"2024-01-01T00:00:00+05:30 ",    // trailing space
 	} {
 		if typedLexical(OffsetTimestamp, in) {
 			t.Errorf("%q accepted", in)
@@ -87,7 +87,7 @@ func TestOffsetTimestampShapes(t *testing.T) {
 		}
 	}
 	for _, col := range []ColumnFact{
-		{NativeType: "datetimeoffset", TimeScale: scale(7)},
+		{NativeType: "datetimeoffset", TimeScale: scale(8)},
 		{NativeType: "timestamp with time zone", TimeScale: scale(6), Collation: "x"},
 	} {
 		if _, ok := columnTypedShape("mssql", col); ok && col.Collation == "" {
@@ -119,9 +119,9 @@ func TestOffsetTimestampShapes(t *testing.T) {
 			t.Errorf("%s %q: kind %q err %v, want offset %v", c.engine, c.decl, kind, err, c.ok)
 		}
 	}
-	// No typed default is admitted on an offset column yet.
+	// Only native instant clocks are admitted on offset columns.
 	shape, _ := columnTypedShape("postgres", pg)
-	for _, raw := range []string{"now()", "CURRENT_TIMESTAMP", "'2000-01-01 00:00:00+00'::timestamp with time zone"} {
+	for _, raw := range []string{"localtimestamp", "getdate()", "'2000-01-01 00:00:00+00'::timestamp with time zone"} {
 		if _, ok := typedDefault("postgres", shape, raw); ok {
 			t.Errorf("default %q admitted on an offset column", raw)
 		}

@@ -465,6 +465,11 @@ func (s *nativeScratchSession) readBack(ctx context.Context, req ScratchRequest)
 	readCtx, cancel := s.operationContext(ctx)
 	defer cancel()
 	metadata := NativeCatalog{Query: s.builder.Conn, Engine: req.Engine, VisibilityAttested: true}
+	if req.Engine == "mysql" {
+		if _, err := s.builder.ExecContext(readCtx, freshMySQLStats); err != nil {
+			return Build{}, fmt.Errorf("could not request current MySQL catalog statistics")
+		}
+	}
 	readback, err := (ScopedCatalog{Metadata: metadata, Schema: s.slot.trust.Namespace, Provenance: "scratch_readback"}).ReadCatalog(readCtx)
 	if err != nil {
 		return Build{}, fmt.Errorf("scratch catalog read-back failed")

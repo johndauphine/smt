@@ -139,3 +139,8 @@ func CheckIdentifierCollisions(dbType string, tables []Table) error {
 	}
 	return nil
 }
+
+// FoldMySQLIdentifier applies the portable scratch namespace convention.
+func FoldMySQLIdentifier(name string) string {
+	return strings.ToLower(NormalizeIdentifier("mysql", name))
+}

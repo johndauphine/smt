@@ -15,3 +15,15 @@ func TestCompareColumnsSignedTinyIntOnSQLServer(t *testing.T) {
 		t.Error("TINYINT target accepted for a signed MySQL source")
 	}
 }
+
+func TestCompareSQLServerTinyIntDomain(t *testing.T) {
+	source := []Column{{Name: "n", DataType: "tinyint", Precision: 3}}
+	mysql := []Column{{Name: "n", DataType: "tinyint", Precision: 3, IsUnsigned: true}}
+	if d := CompareColumns(source, mysql, "mssql", "mysql"); len(d) != 0 {
+		t.Errorf("false drift for unsigned target: %v", d)
+	}
+	mysql[0].IsUnsigned = false
+	if d := CompareColumns(source, mysql, "mssql", "mysql"); len(d) == 0 {
+		t.Error("signed MySQL TINYINT loses values above 127")
+	}
+}

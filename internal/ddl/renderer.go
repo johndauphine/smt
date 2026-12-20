@@ -82,7 +82,34 @@ import (
 // Server runs keep NONCLUSTERED primary keys and CLUSTERED indexes. A
 // signed tinyint from a non-SQL Server source (e.g. MySQL) renders as
 // SMALLINT on SQL Server.
-const RendererVersion = "22"
+// "23": preserve SQL Server tinyint values 128 through 255 on MySQL.
+// MySQL hybrid scratch programs render constraints inline.
+// "24": preserve offsets on foreign clocks for datetimeoffset. Hybrid
+// scratch programs also retain native legacy types and identity options.
+// "25": same-engine hybrid programs preserve collations for text checks.
+// "26": checked cross-engine hybrid insert projections.
+const RendererVersion = "26"
+
+// ScratchCheckCollation returns only declarations whose comparison rules
+// the hybrid scratch adapter can preserve. Never interpolate catalog SQL.
+func ScratchCheckCollation(engine, name string) (string, bool) {
+	switch engine {
+	case "mssql":
+		switch name {
+		case "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CI_AS", "Latin1_General_100_BIN2", "Latin1_General_100_CI_AS", "Latin1_General_100_CS_AS":
+			return " COLLATE " + name, true
+		}
+	case "mysql":
+		switch name {
+		case "utf8mb4_0900_ai_ci", "utf8mb4_0900_as_cs", "utf8mb4_0900_as_ci", "utf8mb4_0900_bin", "utf8mb4_bin", "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_unicode_520_ci":
+			return " CHARACTER SET utf8mb4 COLLATE " + name, true
+		}
+	case "postgres":
+		// Both scratch sides use the attested database default.
+		return "", name == "other:default"
+	}
+	return "", false
+}
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
 // cannot represent as Nullable(T). Rewriting it to Array(Nullable(T)) would
@@ -114,8 +141,9 @@ type Renderer struct {
 	strict            bool   // see WithStrictExpressions
 	// sites selects gap mode (see WithGaps); gapTable names the source table
 	// being rendered, so column-level gaps get a stable ID.
-	sites    *gaps.Sites
-	gapTable string
+	sharedProjection bool
+	sites            *gaps.Sites
+	gapTable         string
 }
 
 func NewRenderer(target, schema, unknownTypePolicy string) (Renderer, error) {
@@ -360,7 +388,7 @@ func (r Renderer) createTableDDL(t *driver.Table) (string, map[string]string, er
 	b.WriteString(strings.Join(lines, ",\n"))
 	b.WriteString("\n)")
 	if r.target == "mysql" {
-		b.WriteString(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+		b.WriteString(mysqlTableSuffix)
 	}
 	if r.target == "clickhouse" {
 		b.WriteString(" ENGINE = MergeTree ORDER BY ")
@@ -431,6 +459,10 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 		return "", "", err
 	}
 
+	if col.IsComputed && r.gapTarget() && col.Generation != nil {
+		def, err := col.Generation.Definition(r.target, r.quote(colName), colType, col.ComputedPersisted, col.IsNullable, func(n string) string { return r.quote(r.normalize(n)) })
+		return def, colType, err
+	}
 	if col.IsComputed && r.gapTarget() {
 		if strings.TrimSpace(col.ComputedExpression) == "" {
 			return "", "", fmt.Errorf("computed column %s has no expression", col.Name)
@@ -475,11 +507,25 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 	b.WriteString(r.quote(colName))
 	b.WriteString(" ")
 	b.WriteString(colType)
+	if r.gapTarget() && col.CheckCollation != "" {
+		clause, ok := ScratchCheckCollation(r.target, col.CheckCollation)
+		if !ok || r.source != r.target && !r.sharedProjection {
+			return "", "", fmt.Errorf("cannot preserve check collation on %q", colName)
+		}
+		b.WriteString(clause)
+	}
 	if col.IsIdentity {
 		switch r.target {
 		case "mssql":
-			b.WriteString(" IDENTITY(1,1)")
+			if id := col.IdentityOptions; id != nil {
+				fmt.Fprintf(&b, " IDENTITY(%d,%d)", id.Start, id.Increment)
+			} else {
+				b.WriteString(" IDENTITY(1,1)")
+			}
 		case "mysql":
+			if id := col.IdentityOptions; id != nil && (id.Start != 1 || id.Increment != 1) {
+				return "", "", fmt.Errorf("MySQL requires a unit identity seed and increment")
+			}
 			b.WriteString(" AUTO_INCREMENT")
 		}
 	}
@@ -665,11 +711,12 @@ func (r Renderer) crossDialect() bool {
 // context resolved through the same lexical helpers the legacy path used.
 func (r Renderer) exprOpts(kind string, col driver.Column, tableCols []driver.Column) exprir.Opts {
 	o := exprir.Opts{
-		Target:     r.target,
-		Source:     r.source,
-		Kind:       kind,
-		Col:        r.exprColInfo(col),
-		QuoteIdent: func(name string) string { return r.quote(r.normalize(name)) },
+		Target:           r.target,
+		Source:           r.source,
+		Kind:             kind,
+		Col:              r.exprColInfo(col),
+		SharedProjection: r.sharedProjection,
+		QuoteIdent:       func(name string) string { return r.quote(r.normalize(name)) },
 	}
 	if len(tableCols) > 0 {
 		o.Columns = make(map[string]exprir.ColInfo, len(tableCols))
@@ -1217,6 +1264,14 @@ func (r Renderer) SetColumnDefaultDDL(tableName string, col driver.Column) (stri
 }
 
 func (r Renderer) mssqlColumnType(col driver.Column, dt string) (string, error) {
+	// The hybrid source copy and same-engine target must agree on
+	// legacy storage and rounding. Keep normal plan mapping unchanged.
+	if r.gapTarget() && r.source == "mssql" {
+		switch dt {
+		case "datetime", "smalldatetime", "money", "smallmoney", "text", "ntext", "image":
+			return strings.ToUpper(dt), nil
+		}
+	}
 	return r.canonicalColumnType(col, dt, "mssql")
 }
 
@@ -1296,10 +1351,8 @@ func (r Renderer) validateClickHousePrimaryKey(t *driver.Table) error {
 func (r Renderer) canonicalColumnType(col driver.Column, dt, target string) (string, error) {
 	ct := canonical.ToCanonical(dt, driver.MetaOf(col), r.source)
 	typ, warnings, err := canonical.FromCanonicalWithWarnings(ct, target, canonical.RenderOpts{IsIdentity: col.IsIdentity})
-	if err == nil && driver.SQLServerSignedTinyInt(ct, r.source, target) {
-		// SQL Server tinyint holds 0..255 only; a signed 8-bit source needs
-		// SMALLINT to keep its negative values. Shared with the comparator.
-		typ = "SMALLINT"
+	if err == nil {
+		typ = driver.SQLServerTinyIntDDL(ct, r.source, target, typ)
 	}
 	switch {
 	case errors.Is(err, canonical.ErrUnknownType):
@@ -1418,7 +1471,17 @@ func (r Renderer) unknownTypeFallback() string {
 	}
 }
 
+// WithSharedProjection enables the bounded cross-engine projections only
+// on a hybrid scratch renderer. Name binding follows the same convention.
+func (r Renderer) WithSharedProjection() Renderer {
+	r.sharedProjection = r.sites != nil && r.source != r.target
+	return r
+}
+
 func (r Renderer) normalize(name string) string {
+	if r.sharedProjection && r.target == "mysql" {
+		return driver.FoldMySQLIdentifier(name)
+	}
 	return driver.NormalizeIdentifier(r.target, name)
 }
 

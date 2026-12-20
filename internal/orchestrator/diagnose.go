@@ -66,19 +66,19 @@ type splicedFix struct {
 }
 
 // handleRenderFailure runs the failure advisories for a single-table render
-// error and, when --apply-suggested is set, splices the AI fix into the plan.
+// error and, when --apply-suggested is set, includes fixes in the preview.
 // It returns the (marked) spliced DDL and true when the table was fixed
 // in-place; false means the caller must return the original error.
 //
-// AI-authored content reaches the plan / schema.sql ONLY here, and only under
-// the explicit --apply-suggested flag — loudly logged and marked inline.
+// Only a source-only orchestrator can enable this preview. The statement
+// carries an inline warning and must never enter an execution plan.
 func (o *Orchestrator) handleRenderFailure(ctx context.Context, runID, operation string, renderer createDDLRenderer, t *driver.Table, cause error) (string, bool) {
 	if o.config == nil || t == nil {
 		return "", false
 	}
 	o.diagnoseSchemaFailure(ctx, t.Name, t.Schema, operation, cause)
 
-	// Only do AI splice calls if a suggestion or apply is actually requested.
+	// Only request expression fixes for a suggestion artifact or preview.
 	if !aiSuggestFixesEnabled(o.config) && !o.opts.ApplySuggested {
 		return "", false
 	}
@@ -96,7 +96,7 @@ func (o *Orchestrator) handleRenderFailure(ctx context.Context, runID, operation
 	var markers strings.Builder
 	for _, expr := range sf.expressions {
 		verdict := expressionFixVerdict(expr.classMatched)
-		logging.Warn("APPLYING AI-ASSISTED FIX (--apply-suggested): table %s, %s %s:  %s -> %s  [%s]. This expression was authored by an AI model.",
+		logging.Warn("Previewing AI-assisted fix (--apply-suggested) for table %s, %s %s:  %s -> %s  [%s]. This expression was authored by an AI model.",
 			oneLine(t.Name), oneLine(expr.exprErr.Kind), oneLine(expr.exprErr.Column), oneLine(expr.exprErr.SourceExpr), oneLine(expr.fix.Expression), verdict)
 		fmt.Fprintf(&markers, "-- AI-ASSISTED FIX (--apply-suggested): %s %s  %s -> %s  [%s]\n",
 			oneLine(expr.exprErr.Kind), oneLine(expr.exprErr.Column), oneLine(expr.exprErr.SourceExpr), oneLine(expr.fix.Expression), verdict)
@@ -226,7 +226,7 @@ func (o *Orchestrator) writeSuggestion(runID, table string, sf *splicedFix) {
 		if allExpressionFixClassesMatched(sf) {
 			verdict = "translated expression(s) match the source class"
 		}
-		logging.Warn("AI-assisted fix written to %s — %s. Review before applying; SMT did NOT apply it (use --apply-suggested to apply).",
+		logging.Warn("AI-assisted fix written to %s — %s. For manual review only. SMT did not apply it.",
 			filepath.Join(o.ddlArtifactDir(runID), "schema.suggested.sql"), verdict)
 	})
 }

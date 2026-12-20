@@ -137,6 +137,9 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		return deterministicProgram{}, fmt.Errorf("deterministic programs support only postgres, mssql and mysql")
 	}
 	target.Engine = targetEngine
+	if target.sharedProjection() && (mode.sites == nil || !target.projectionAllowed(c)) {
+		return deterministicProgram{}, fmt.Errorf("unsupported shared projection")
+	}
 	// validCatalog proves the name lists equal what the facts imply, so the
 	// names bound below are exactly the names rendered.
 	if c.Version != CatalogVersion || !validCatalog(c, source) {
@@ -151,7 +154,7 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	tables := make([]driver.Table, 0, len(c.Tables))
 	indexKinds := make([][]string, 0, len(c.Tables))
 	for _, table := range c.Tables {
-		t, kinds, err := convertProgramTable(source, table, mode.admitted)
+		t, kinds, err := convertProgramTable(source, targetEngine, table, mode.admitted, target.sharedProjection())
 		if err != nil {
 			return deterministicProgram{}, fmt.Errorf("table %q: %w", table.Name, err)
 		}
@@ -179,6 +182,9 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	var columnTypes map[string]map[string]string
 	if mode.sites != nil {
 		renderer = renderer.WithGaps(mode.sites)
+		if target.sharedProjection() {
+			renderer = renderer.WithSharedProjection()
+		}
 		// A hybrid program tells the model each column's target type.
 		columnTypes = make(map[string]map[string]string, len(tables))
 		for i, t := range tables {
@@ -216,7 +222,8 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	lookup := func(kind, table, logical string) string { return programName(names, kind, table, logical) }
 
 	// Statement order follows `smt create`: every table, then indexes,
-	// foreign keys and checks, each in catalog order.
+	// foreign keys and checks, each in catalog order. Hybrid layout runs
+	// only after all statements have passed their own kind-specific checks.
 	for i := range tables {
 		t := &tables[i]
 		sql, assessment, err := renderer.CreateTableWithFidelity(t, fidelity.Legacy)
@@ -279,6 +286,12 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		}
 	}
 
+	if layout := hybridLayouts[targetEngine]; mode.sites != nil && layout != nil {
+		p.statements, err = layout(renderer, p)
+		if err != nil {
+			return deterministicProgram{}, err
+		}
+	}
 	if script := p.script(); len(script) > maxScriptBytes {
 		return deterministicProgram{}, fmt.Errorf("program is %d bytes, above the limit of %d", len(script), maxScriptBytes)
 	}
@@ -318,13 +331,55 @@ var (
 // constraint (which the renderer emits as a unique index), else "index".
 // In hybrid mode, admitted defaults and checks pass through unchanged for
 // the renderer to leave as gaps.
-func convertProgramTable(source string, table Table, admitted map[hybridSite]bool) (driver.Table, []string, error) {
+func convertProgramTable(source, target string, table Table, admitted map[hybridSite]bool, shared bool) (driver.Table, []string, error) {
 	t := driver.Table{Name: table.Name}
 	var indexKinds []string
-	for _, col := range table.ColumnFacts {
+	for i, col := range table.ColumnFacts {
+		var generated *expr.Generated
+		if admitted != nil && col.Computed != "" {
+			var err error
+			generated, err = generatedExpression(source, table, col)
+			if err != nil {
+				return driver.Table{}, nil, err
+			}
+			col.Computed = ""
+			col.StoredComputed = false
+		}
 		column, err := programColumn(source, col, admitted[hybridSite{gaps.Default, table.Name, col.Name}])
 		if err != nil {
 			return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+		}
+		if columnCheck(source, table, col.Name) != "" {
+			if admitted == nil || source != target && !shared {
+				return driver.Table{}, nil, fmt.Errorf("text check on %q requires same-engine hybrid verification", col.Name)
+			}
+			column.CheckCollation = col.Collation
+			if shared {
+				column.CheckCollation = sharedCollation(target, col.Collation)
+			}
+		}
+		if admitted != nil && col.Identity != nil {
+			column.IdentityOptions, err = identityOptions(source, col)
+			if err != nil {
+				return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+			}
+		}
+		if generated != nil {
+			// Strict pairs keep the native expression, but a target engine
+			// can interpret the same arithmetic differently. Apply the same
+			// safety check used by adaptSharedColumn without changing the SQL.
+			if source != target && !shared {
+				if _, err := generated.ProjectGenerated(target); err != nil {
+					return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+				}
+			}
+			column.IsComputed, column.Generation = true, generated
+			column.ComputedPersisted = table.ColumnFacts[i].StoredComputed
+		}
+		if shared {
+			if err := adaptSharedColumn(target, &column); err != nil {
+				return driver.Table{}, nil, err
+			}
 		}
 		t.Columns = append(t.Columns, column)
 	}
@@ -370,8 +425,11 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 				OnUpdate:   object.OnUpdate,
 			})
 		case CheckObject:
-			if !admitted[hybridSite{gaps.Check, table.Name, object.Name}] && !expr.Closed(expr.ParseCheck(object.Definition, source)) {
-				return driver.Table{}, nil, fmt.Errorf("check %q is outside the closed expression grammar", object.Name)
+			if !admitted[hybridSite{gaps.Check, table.Name, object.Name}] {
+				object.Definition = nativeCheckBody(source, object.Definition)
+				if !expr.Closed(expr.ParseCheck(object.Definition, source)) {
+					return driver.Table{}, nil, fmt.Errorf("check %q is outside the closed expression grammar", object.Name)
+				}
 			}
 			t.CheckConstraints = append(t.CheckConstraints, driver.CheckConstraint{Name: object.Name, Definition: object.Definition})
 		default:
@@ -406,6 +464,12 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 			}
 			column.DefaultExpression, column.HasDefault = col.Default, true
 		}
+		if col.OnUpdateClock {
+			if shape.special != "timestamp" || !col.HasDefault {
+				return driver.Column{}, fmt.Errorf("unsupported clock on update")
+			}
+			column.OnUpdateExpression = shape.currentTimestamp()
+		}
 		return programTypedColumn(source, shape, column)
 	}
 	if err := programNumericColumn(source, col, &column); err != nil {
@@ -430,6 +494,17 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 // produce for that column.
 func programTypedColumn(source string, shape typedShape, column driver.Column) (driver.Column, error) {
 	scale := int(shape.timeScale)
+	if shape.special != "" {
+		column.DataType = shape.specialName(source)
+		if shape.members != "" {
+			column.EnumValues = strings.Split(shape.members, ",")
+		}
+		column.MaxLength = int(shape.length)
+		if shape.special == "timestamp" {
+			column.DatetimePrecision = &scale
+		}
+		return column, nil
+	}
 	if shape.kind == Text && shape.neutral {
 		// Neutral text keeps its own type and length, as smt create's readers
 		// report them: characters for bounded types, -1 for SQL Server MAX and
@@ -479,10 +554,10 @@ func programTypedColumn(source string, shape typedShape, column driver.Column) (
 			column.DisplayWidth = 1
 		}
 	case Time:
-		if source != "postgres" {
-			return driver.Column{}, fmt.Errorf("time columns are a postgres shape only")
+		column.DataType, column.DatetimePrecision = "time", &scale
+		if source == "postgres" {
+			column.DataType = "time without time zone"
 		}
-		column.DataType, column.DatetimePrecision = "time without time zone", &scale
 	case LocalTimestamp:
 		column.DataType = map[string]string{"mssql": "datetime2", "mysql": "datetime", "postgres": "timestamp without time zone"}[source]
 		column.DatetimePrecision = &scale
@@ -504,7 +579,7 @@ func programNumericColumn(source string, col ColumnFact, column *driver.Column) 
 	var base string
 	switch source {
 	case "mssql":
-		if !mssqlNumericNative.MatchString(native) || col.Unsigned {
+		if !mssqlNumericNative.MatchString(native) || col.Unsigned && native != "tinyint" {
 			return fmt.Errorf("numeric type outside the closed shapes")
 		}
 		base = native
@@ -568,6 +643,9 @@ func programDigits(text string, want int) bool {
 // same rules. Names the server itself would truncate or fold are refused.
 func programNames(c Catalog, target EngineProfile, renderer ddl.Renderer, tables []driver.Table) (NameMap, error) {
 	normalize := func(name string) string { return driver.NormalizeIdentifier(target.Engine, name) }
+	if target.sharedProjection() && target.Engine == "mysql" {
+		normalize = driver.FoldMySQLIdentifier
+	}
 	var bindings []NameBinding
 	for i, table := range c.Tables {
 		physical := normalize(table.Name)

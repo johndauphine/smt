@@ -231,7 +231,8 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 		return nil, err
 	}
 	cancel()
-	before, err := s.snapshot(ctx)
+	clocks := connectedClocks(s.catalog, test.Case)
+	before, err := s.snapshotFor(ctx, clocks)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +289,7 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 				ob.Affected = &affected
 			}
 		}
-		after, err := s.snapshot(ctx)
+		after, err := s.snapshotFor(ctx, clocks)
 		if err != nil {
 			return out, err
 		}
@@ -363,6 +364,10 @@ func oneInserted(before, after []TableSnapshot, table string) (map[string]Value,
 }
 
 func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, error) {
+	return s.snapshotFor(ctx, nil)
+}
+
+func (s *nativeScratchSession) snapshotFor(ctx context.Context, exact map[[2]string]bool) ([]TableSnapshot, error) {
 	out := make([]TableSnapshot, 0, len(s.catalog.Tables))
 	d := dialectFor(s.names.Profile.Engine)
 	for _, table := range s.catalog.Tables {
@@ -376,7 +381,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 			fact, _ := columnFact(table, logical)
 			shape, _ := columnTypedShape(s.catalog.Engine, fact)
 			projection := d.QuoteIdentifier(col)
-			if columnClockDefault(s.catalog.Engine, fact) {
+			if columnClockDefault(s.catalog.Engine, fact) && !exact[[2]string{table.Name, logical}] {
 				// A clock default differs between runs and engines: compare
 				// only whether a value is present (see clockMask).
 				projection = "CASE WHEN " + projection + " IS NULL THEN NULL ELSE " + clockMask(shape.kind) + " END"
@@ -385,6 +390,17 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				continue
 			}
 			switch shape.kind {
+			case Number:
+				if s.names.Profile.Engine == "mssql" && (shape.special == "money" || shape.special == "smallmoney") {
+					// SQL Server style 2 preserves all four decimal places.
+					projection = "CONVERT(varchar(32), " + projection + ", 2)"
+				}
+			case Text:
+				if shape.special != "" && s.names.Profile.Engine == "postgres" {
+					projection = "CAST(" + projection + " AS pg_catalog.text)"
+				} else if shape.special == "uuid" && s.names.Profile.Engine == "mssql" {
+					projection = "LOWER(CONVERT(char(36), " + projection + "))"
+				}
 			case Boolean:
 				// Read a boolean by value. Any other integer a MySQL
 				// tinyint(1) holds reads as itself and fails the lexical
@@ -403,10 +419,12 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 				// Read the instant as UTC wall-clock time; typedObservation
 				// marks it "Z".
 				switch s.names.Profile.Engine {
+				case "mysql":
+					projection = "CAST(" + projection + " AS CHAR)"
 				case "postgres":
 					projection = "CAST((" + projection + " AT TIME ZONE 'UTC') AS pg_catalog.text)"
 				case "mssql":
-					projection = "CONVERT(varchar(33), CAST(SWITCHOFFSET(" + projection + ", '+00:00') AS datetime2(6)), 126)"
+					projection = "CONVERT(varchar(33), CAST(SWITCHOFFSET(" + projection + ", '+00:00') AS datetime2(7)), 126)"
 				}
 			case Date, Time, LocalTimestamp:
 				switch s.names.Profile.Engine {
@@ -434,6 +452,26 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 		rows, err := s.snapshotTable(ctx, query, table.Columns, kinds)
 		if err != nil {
 			return nil, err
+		}
+		if s.names.Profile.sharedProjection() && s.names.Profile.Engine == "mysql" {
+			for _, f := range table.ColumnFacts {
+				shape, _ := columnTypedShape(s.catalog.Engine, f)
+				if shape.special != "text[]" && shape.special != "bigint[]" {
+					continue
+				}
+				for _, row := range rows {
+					v := row[f.Name]
+					if v.Kind == Null {
+						continue
+					}
+					text, ok := sharedArrayObservation(shape.special, v.Text)
+					if !ok {
+						return nil, fmt.Errorf("scratch array evidence outside the shared domain")
+					}
+					v.Text = text
+					row[f.Name] = v
+				}
+			}
 		}
 		out = append(out, TableSnapshot{Table: table.Name, Rows: rows})
 	}
@@ -697,6 +735,9 @@ func matchesNativeObject(table, name string, r nativeRejection, column bool) boo
 }
 
 func typedObservation(kind ValueKind, raw any) (Value, bool) {
+	if kind == Number {
+		return observedNativeNumber(raw)
+	}
 	var text string
 	switch v := raw.(type) {
 	case []byte:

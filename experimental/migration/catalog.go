@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/johndauphine/smt/internal/ddl"
 	"github.com/johndauphine/smt/internal/expr"
 )
 
@@ -21,6 +22,7 @@ type ColumnFact struct {
 	Default, Collation, Computed        string
 	HasDefault, StoredComputed          bool
 	Identity                            *IdentityFact
+	OnUpdateClock                       bool `json:",omitempty"`
 }
 
 type IdentityFact struct {
@@ -227,6 +229,14 @@ func assessFacts(c Catalog) []CatalogGap {
 			}
 			ordinal = col.Ordinal
 			shape, typed := columnTypedShape(c.Engine, col)
+			if columnCheck(c.Engine, table, col.Name) != "" {
+				if _, ok := ddl.ScratchCheckCollation(c.Engine, col.Collation); !ok || !typed || shape.kind != Text || !shape.neutral && shape.special != "char" {
+					add(col.Name, "text_check_collation_unsupported")
+				}
+			}
+			if col.OnUpdateClock && (shape.special != "timestamp" || !col.HasDefault || col.Computed != "" || col.Identity != nil) {
+				add(col.Name, "column_features_require_adapter")
+			}
 			if !numericType(col.NativeType) && !typed {
 				add(col.Name, "type_or_collation_outside_compiler_scope")
 			}
@@ -249,13 +259,10 @@ func assessFacts(c Catalog) []CatalogGap {
 			if !typed && col.HasDefault && !numericDefault(col.Default) {
 				add(col.Name, "default_expression_outside_numeric_scope")
 			}
-			if col.Computed != "" {
+			if _, err := generatedExpression(c.Engine, table, col); err != nil {
 				add(col.Name, "computed_expression_requires_adapter")
 			}
-			if id := col.Identity; id != nil && (!validInteger(id.Seed) || !validInteger(id.Increment) ||
-				id.Increment == "0" || id.Increment == "-0" ||
-				(c.Engine == "postgres" && (!validInteger(id.Min) || !validInteger(id.Max) || !validInteger(id.Cache))) ||
-				(id.Mode != "always" && id.Mode != "by_default" && id.Mode != "identity")) {
+			if _, err := identityOptions(c.Engine, col); err != nil {
 				add(col.Name, "identity_definition_incomplete")
 			}
 		}
@@ -266,11 +273,12 @@ func assessFacts(c Catalog) []CatalogGap {
 			// CHECK through pg_get_constraintdef, which keeps the keyword.
 			predicates := []string{object.Predicate}
 			if object.Kind == CheckObject {
-				definition := strings.TrimSpace(object.Definition)
-				if len(definition) > 5 && strings.EqualFold(definition[:5], "CHECK") {
-					definition = definition[5:]
+				definition := nativeCheckBody(c.Engine, object.Definition)
+				name, kind := textCheck(c.Engine, expr.ParseCheck(definition, c.Engine))
+				if name == "" || !slices.Contains(neutral, name) || !checkCastsAllowed(c.Engine, definition, checkClasses{text: true}) ||
+					kind != "upper" && kind != "lower" && !(kind == "email" && c.Engine == "postgres") {
+					predicates = append(predicates, definition)
 				}
-				predicates = append(predicates, definition)
 			}
 			for _, predicate := range predicates {
 				if strings.TrimSpace(predicate) != "" && !neutralPredicate(c.Engine, predicate, neutral) {

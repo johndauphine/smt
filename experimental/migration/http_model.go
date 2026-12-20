@@ -38,16 +38,20 @@ const anthropicVersion = "2026-10-21"
 type ProviderFailure string
 
 const (
-	ProviderPolicy       ProviderFailure = "policy"
-	ProviderCredential   ProviderFailure = "credential"
-	ProviderRateLimited  ProviderFailure = "rate_limited"
-	ProviderBilling      ProviderFailure = "billing"
-	ProviderUnavailable  ProviderFailure = "unavailable"
-	ProviderCancelled    ProviderFailure = "cancelled"
-	ProviderTimeout      ProviderFailure = "timeout"
-	ProviderTruncated    ProviderFailure = "truncated"
-	ProviderRefused      ProviderFailure = "refused"
-	ProviderInvalidReply ProviderFailure = "invalid_reply"
+	ProviderPolicy      ProviderFailure = "policy"
+	ProviderCredential  ProviderFailure = "credential"
+	ProviderRateLimited ProviderFailure = "rate_limited"
+	ProviderBilling     ProviderFailure = "billing"
+	// ProviderModelAccess means the requested model is absent or inaccessible.
+	ProviderModelAccess ProviderFailure = "model_access"
+	// ProviderContextLength means the request exceeded the model's context window.
+	ProviderContextLength ProviderFailure = "context_length"
+	ProviderUnavailable   ProviderFailure = "unavailable"
+	ProviderCancelled     ProviderFailure = "cancelled"
+	ProviderTimeout       ProviderFailure = "timeout"
+	ProviderTruncated     ProviderFailure = "truncated"
+	ProviderRefused       ProviderFailure = "refused"
+	ProviderInvalidReply  ProviderFailure = "invalid_reply"
 )
 
 type ProviderError struct {
@@ -266,11 +270,9 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
 	if reply.StatusCode != http.StatusOK {
-		// The provider's own error text, capped at 300 bytes and quoted so
-		// it cannot forge log lines, so an operator can tell an oversized
-		// prompt, a rejected setting or an empty balance from a refusal.
-		logging.Debug("model provider status %d: %q", reply.StatusCode, raw[:min(len(raw), 300)])
-		return response, statusFailure(reply.StatusCode, raw)
+		failure := statusFailure(reply.StatusCode, raw)
+		logging.Debug("model provider status %d: %v", reply.StatusCode, failure)
+		return response, failure
 	}
 	if len(raw) > maxModelEnvelope {
 		return response, &ProviderError{Kind: ProviderTruncated}
@@ -381,23 +383,60 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 	return json.Marshal(body)
 }
 
+// providerFailureHint recognizes structured errors and the few message-only
+// forms returned by the supported transports. No provider text escapes here.
+func providerFailureHint(data []byte) ProviderFailure {
+	var envelope struct{ Error json.RawMessage }
+	if len(data) > maxModelEnvelope || json.Unmarshal(data, &envelope) != nil {
+		return ""
+	}
+	var body struct{ Code, Type, Message string }
+	if json.Unmarshal(envelope.Error, &body) != nil {
+		// Some local servers return a string in place of the error object.
+		var message string
+		if json.Unmarshal(envelope.Error, &message) != nil {
+			return ""
+		}
+		body.Message = message
+	}
+	for _, code := range []string{body.Code, body.Type} {
+		switch code {
+		case "insufficient_quota", "billing_hard_limit_reached", "billing_error":
+			return ProviderBilling
+		case "model_not_found", "model_access_denied":
+			return ProviderModelAccess
+		case "context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded":
+			return ProviderContextLength
+		}
+	}
+	message := strings.ToLower(strings.TrimSpace(body.Message))
+	switch {
+	case strings.HasPrefix(message, "your credit balance is too low"):
+		return ProviderBilling
+	case body.Type == "not_found_error" && strings.HasPrefix(message, "model:"):
+		return ProviderModelAccess
+	case strings.HasPrefix(message, "this model's maximum context length is "),
+		strings.HasPrefix(message, "trying to keep the first ") && strings.Contains(message, "tokens when context overflows"),
+		strings.HasPrefix(message, "prompt is too long:"):
+		return ProviderContextLength
+	}
+	return ""
+}
+
 func statusFailure(status int, data []byte) error {
-	var it struct{ Error struct{ Code, Type string } }
-	_ = json.Unmarshal(data, &it)
-	// OpenAI reports quota in error.code; Anthropic sends billing_error
-	// in error.type (with HTTP 402, already covered by the status check).
-	billing := it.Error.Code == "insufficient_quota" || it.Error.Code == "billing_hard_limit_reached" ||
-		it.Error.Type == "insufficient_quota" || it.Error.Type == "billing_error"
+	hint := providerFailureHint(data)
 	var kind ProviderFailure
 	switch {
-	case status == http.StatusPaymentRequired || billing:
-		kind = ProviderBilling
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		kind = ProviderCredential
-	case status == http.StatusTooManyRequests:
-		kind = ProviderRateLimited
 	case status >= 300 && status < 400:
 		kind = ProviderPolicy
+	case status == http.StatusUnauthorized || status == http.StatusForbidden && hint != ProviderModelAccess:
+		kind = ProviderCredential
+	case status == http.StatusPaymentRequired || hint == ProviderBilling:
+		kind = ProviderBilling
+	case status == http.StatusTooManyRequests:
+		kind = ProviderRateLimited
+	case hint != "":
+		kind = hint
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		kind = ProviderPolicy
 	default:
@@ -545,7 +584,10 @@ func decodeAnthropicResponse(data []byte, limit int) (ModelResponse, error) {
 		result.Call.Finish = "stop"
 	case "refusal":
 		return result, &ProviderError{Kind: ProviderRefused}
-	case "max_tokens", "model_context_window_exceeded":
+	case "model_context_window_exceeded":
+		result.Call.Finish = "length"
+		return result, &ProviderError{Kind: ProviderContextLength}
+	case "max_tokens":
 		result.Call.Finish = "length"
 		return result, &ProviderError{Kind: ProviderTruncated}
 	default:

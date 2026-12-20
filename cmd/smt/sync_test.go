@@ -583,3 +583,30 @@ func TestLoadPreviousSnapshot_MalformedPayload(t *testing.T) {
 		t.Errorf("error should mention decoding failure, got: %v", err)
 	}
 }
+
+func TestSnapshotSyncCascadeGuard(t *testing.T) {
+	cfg := snapshotSyncCfg()
+	cfg.Source.Type, cfg.Target.Type = "mysql", "mssql"
+	fk := func(name, parent string) driver.ForeignKey {
+		return driver.ForeignKey{Name: name, Columns: []string{"id"}, RefTable: parent, RefColumns: []string{"id"}, OnDelete: "CASCADE"}
+	}
+	a := driver.Table{Name: "a"}
+	b := driver.Table{Name: "b", ForeignKeys: []driver.ForeignKey{fk("fk_b_a", "a")}}
+	c := driver.Table{Name: "c", ForeignKeys: []driver.ForeignKey{fk("fk_c_b", "b")}}
+	prev := snapshotWith(a, b, c)
+	c.ForeignKeys = []driver.ForeignKey{fk("fk_c_b", "b"), fk("fk_c_a", "a")}
+	curr := snapshotWith(a, b, c)
+	diff, plan, err := buildSnapshotSyncPlan(prev, curr, cfg)
+	if err == nil || !strings.Contains(err.Error(), "multiple cascade paths") || !plan.IsEmpty() || diff.IsEmpty() {
+		t.Fatalf("unsafe incremental plan %+v, err=%v", plan, err)
+	}
+	cfg.Migration.CreateForeignKeys = false
+	if _, plan, err := buildSnapshotSyncPlan(prev, curr, cfg); err != nil || !plan.IsEmpty() {
+		t.Fatalf("unmanaged keys blocked sync: %+v, %v", plan, err)
+	}
+	cfg.Migration.CreateForeignKeys = true
+	cfg.Target.Type = "postgres"
+	if _, plan, err := buildSnapshotSyncPlan(prev, curr, cfg); err != nil || plan.IsEmpty() {
+		t.Fatalf("other target refused: %+v, %v", plan, err)
+	}
+}

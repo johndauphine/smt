@@ -90,7 +90,7 @@ func (c Catalog) table(name string) (Table, bool) {
 }
 
 func validCatalog(c Catalog, engine string) bool {
-	if c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
+	if c.Profile.sharedProjection() || c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
 		return false
 	}
 	if c.Version != 0 && (c.Version != CatalogVersion || c.Profile.Engine != c.Engine ||
@@ -266,6 +266,7 @@ func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) 
 		return false
 	}
 	insertCounts := make(map[string]int)
+	exactClocks := connectedClocks(catalog, c)
 	for i, action := range c.Steps {
 		table, ok := catalog.table(action.Table)
 		setupInsert := action.Op == Insert && i < len(c.Steps)-1
@@ -286,10 +287,35 @@ func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) 
 				return false
 			}
 		}
-		for _, fields := range []map[string]Value{action.Values, action.Where} {
+		// Independent UUID generators choose different values in each
+		// database. Bind a concrete UUID rather than hiding it in snapshots.
+		if action.Op == Insert {
+			for _, col := range table.ColumnFacts {
+				if col.HasDefault {
+					shape, _ := columnTypedShape(catalog.Engine, col)
+					if _, ok := action.Values[col.Name]; (shape.special == "uuid" || shape.special == "uuid_char") && !ok {
+						return false
+					}
+				}
+			}
+		}
+		for name := range action.Values {
+			if col, ok := columnFact(table, name); ok && col.Computed != "" {
+				return false
+			}
+		}
+		for part, fields := range []map[string]Value{action.Values, action.Where} {
 			for column, value := range fields {
+				// A presence-only timestamp in the recorded snapshot is a
+				// sentinel, never the actual value of the inserted row.
+				if value.Kind == Reference && !exactClocks[[2]string{value.From, value.Column}] {
+					from, _ := catalog.table(value.From)
+					if f, ok := columnFact(from, value.Column); ok && columnClockDefault(catalog.Engine, f) {
+						return false
+					}
+				}
 				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) || !actionValueAllowed(catalog.Engine, table, column, value) ||
-					!referenceTypeAllowed(catalog, table, column, value) {
+					!referenceTypeAllowed(catalog, table, column, value) && !(part == 1 && connected(c) && ownGeneratedSelector(catalog.Engine, table, column, value)) {
 					return false
 				}
 			}
@@ -494,16 +520,26 @@ func checkJSONValue(decoder *json.Decoder, depth int) error {
 // evidence must preserve the caller's exact Unicode sequence.
 func decodeBoundText(raw []byte, out *string) bool {
 	data := strings.TrimSpace(string(raw))
-	if !strings.HasPrefix(data, `"`) || json.Unmarshal(raw, out) != nil {
+	return strings.HasPrefix(data, `"`) && json.Unmarshal(raw, out) == nil && validJSONUnicode(data)
+}
+
+// validJSONUnicode checks syntactically valid JSON before a decoded value
+// is used for comparison. A backslash in JSON can occur only in a string,
+// so this also covers object keys and nested strings in document bindings.
+func validJSONUnicode(data string) bool {
+	if !utf8.ValidString(data) {
 		return false
 	}
-	for i := 1; i+1 < len(data); i++ {
+	for i := 0; i+1 < len(data); i++ {
 		if data[i] != 92 {
 			continue
 		}
 		i++
 		if data[i] != 'u' {
 			continue
+		}
+		if i+5 > len(data) {
+			return false
 		}
 		first, _ := strconv.ParseUint(data[i+1:i+5], 16, 16)
 		i += 4

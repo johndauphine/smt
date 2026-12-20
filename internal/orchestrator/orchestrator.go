@@ -35,10 +35,8 @@ type Options struct {
 	// SourceOnly skips the target connection (used by inspection commands).
 	SourceOnly bool
 
-	// ApplySuggested makes structured expression render failures splice AI
-	// fixes and continue (instead of aborting), so the AI-assisted DDL becomes
-	// part of the plan. Explicit, off by default, and loud — the only path by
-	// which AI-authored content reaches schema.sql / the applied DDL (#134).
+	// ApplySuggested includes marked expression suggestions in a preview.
+	// Deprecated: requires SourceOnly. Never permitted on the apply path.
 	ApplySuggested bool
 }
 
@@ -69,6 +67,9 @@ type Orchestrator struct {
 
 // NewWithOptions constructs an Orchestrator with the given options.
 func NewWithOptions(cfg *config.Config, opts Options) (*Orchestrator, error) {
+	if opts.ApplySuggested && !opts.SourceOnly {
+		return nil, fmt.Errorf("--apply-suggested is for preview only and cannot open a target")
+	}
 	o := &Orchestrator{config: cfg, opts: opts}
 
 	if !opts.SourceOnly {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/johndauphine/smt/experimental/migration"
 	"github.com/johndauphine/smt/internal/config"
+	"github.com/johndauphine/smt/internal/logging"
 	"github.com/johndauphine/smt/internal/secrets"
 	"github.com/urfave/cli/v2"
 )
@@ -70,6 +72,21 @@ func runAICommandTest(t *testing.T, raw string, backend *aiCreateBackend, flags 
 	return writer.String(), err
 }
 
+func TestSuggestedPreviewDeprecation(t *testing.T) {
+	// A broken config proves that both the warning and the refusal happen
+	// before the CLI attempts to open a connection or resolve a provider.
+	for _, flags := range [][]string{{"--apply-suggested", "--apply"}, {"--apply", "--generation", "deterministic", "--apply-suggested"}} {
+		_, err := runAICommandTest(t, "invalid: [", nil, flags...)
+		if err == nil || !strings.Contains(err.Error(), "--apply-suggested cannot be combined with --apply") {
+			t.Errorf("flags %v reached config loading: %v", flags, err)
+		}
+	}
+	output, _ := runAICommandTest(t, "invalid: [", nil, "--apply-suggested")
+	if !strings.Contains(output, "deprecated") || !strings.Contains(output, "--generation hybrid") {
+		t.Errorf("missing preview warning: %q", output)
+	}
+}
+
 func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -79,6 +96,8 @@ func TestAICreateRefusesBeforeCredentialsOrPools(t *testing.T) {
 	}{
 		{"draft apply without AI", "", []string{"--draft-only", "--apply"}, "cannot be combined"},
 		{"auto no scratch", strings.Split(createRoutingYAML, "  scratch:")[0], nil, "both scratch"},
+		{"auto draft needs whole-script mode", createRoutingYAML, []string{"--draft-only"}, "--generation ai"},
+		{"auto file needs whole-script mode", createRoutingYAML, []string{"--source-ddl", "missing.sql"}, "--generation ai"},
 		{"AI apply", createRoutingYAML, []string{"--apply"}, "conflicts"},
 		{"legacy suggestions", createRoutingYAML + "\nai_review: {suggest_fixes: true}\n", nil, "conflicts"},
 		{"checked", createRoutingYAML, []string{"--fidelity", "checked"}, "conflicts"},
@@ -159,7 +178,7 @@ func TestAICreateDraftRoutingAndPerRoleConsent(t *testing.T) {
 				Scratch: draftValidator{t}, Artifacts: &migration.MemoryArtifacts{}}, nil
 		},
 	}
-	if _, err := runAICommandTest(t, createRoutingYAML, backend, "--draft-only"); err == nil || setup {
+	if _, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "ai", "--draft-only"); err == nil || setup {
 		t.Fatal("remote test author reached credentials without consent")
 	}
 	aliases = nil
@@ -167,7 +186,7 @@ func TestAICreateDraftRoutingAndPerRoleConsent(t *testing.T) {
 	if err := os.WriteFile(out, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	report, err := runAICommandTest(t, createRoutingYAML, backend, "--draft-only", "--allow-cloud", "--out", out)
+	report, err := runAICommandTest(t, createRoutingYAML, backend, "--generation", "ai", "--draft-only", "--allow-cloud", "--out", out)
 	data, readErr := os.ReadFile(out)
 	if err != nil || readErr != nil || string(data) != "keep" || !setup || !strings.Contains(report, "draft_only") ||
 		len(aliases) != 2 || aliases[0].Provider != "named" || aliases[1].Provider != "tester" || aliases[1].Reasoning != "low" ||
@@ -258,7 +277,7 @@ func TestDeterministicVerifyRouting(t *testing.T) {
 		flags []string
 		want  string
 	}{
-		{"auto resolves to ai", createRoutingYAML, []string{"--verify"}, "requires deterministic generation"},
+		{"auto resolves to hybrid", createRoutingYAML, []string{"--verify"}, "requires deterministic generation"},
 		{"explicit ai", createRoutingYAML, []string{"--verify", "--generation", "ai"}, "requires deterministic generation"},
 		{"no migration roles", "source: {type: mssql}\ntarget: {type: postgres}\n", []string{"--verify", "--generation", "deterministic"}, "requires ai_migration"},
 		{"apply", createRoutingYAML, []string{"--verify", "--generation", "deterministic", "--apply"}, "cannot be combined"},
@@ -375,6 +394,8 @@ func TestHybridCreateRouting(t *testing.T) {
 		flags []string
 	}{
 		{"flag", createRoutingYAML, []string{"--generation", "hybrid", "--allow-cloud"}},
+		{"configured default", createRoutingYAML, []string{"--allow-cloud"}},
+		{"auto override", createRoutingYAML + "schema_generation: {mode: ai}\n", []string{"--generation", "auto", "--allow-cloud"}},
 		{"config pin", createRoutingYAML + "schema_generation: {mode: hybrid}\n", []string{"--allow-cloud"}},
 	} {
 		described, calls = nil, nil
@@ -423,5 +444,64 @@ Gaps 2 found, 1 verified, 1 unverified. Translator calls 3.
 	writeHybridGaps(&b, migration.Report{DDLCalls: 1}, false)
 	if b.Len() != 0 {
 		t.Fatalf("plain AI report printed %q", b.String())
+	}
+}
+
+func TestHybridReportShowsInsertLimits(t *testing.T) {
+	var b bytes.Buffer
+	r := migration.Report{Required: []migration.Operation{migration.Insert}, Untested: []migration.Operation{migration.Update, migration.Delete}, Limitations: []string{"Bounded UTC instants.", "No explicit identity writes."}}
+	writeAIReport(&b, r, true)
+	for _, word := range []string{"update", "delete", "Shared insert scope", r.Limitations[0], r.Limitations[1]} {
+		if !strings.Contains(b.String(), word) {
+			t.Fatalf("missing %q in %q", word, b.String())
+		}
+	}
+	b.Reset()
+	r.Required = []migration.Operation{migration.Insert, migration.Update, migration.Delete}
+	r.Untested = nil
+	writeAIReport(&b, r, true)
+	if !strings.Contains(b.String(), "Shared write scope") || strings.Contains(b.String(), "Shared insert scope") {
+		t.Fatal(b.String())
+	}
+	b.Reset()
+	r.Limitations = nil
+	writeAIReport(&b, r, true)
+	if strings.Contains(b.String(), "Shared ") {
+		t.Fatal("unexpected scope on a native run")
+	}
+}
+
+// Simulate a renderer diagnostic during evidence reporting. Sharing the
+// original logger with stdout catches even a single extraneous log line.
+type diagnosticReportWriter struct{ bytes.Buffer }
+
+func (w *diagnosticReportWriter) Write(p []byte) (int, error) {
+	logging.Warn("synthetic renderer diagnostic")
+	return w.Buffer.Write(p)
+}
+
+func TestAIReportJSONSeparatesDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundle.json")
+	payload := fmt.Sprintf(`{"Version":%d,"Report":{"RunID":"saved","Outcome":"draft_only"}}`, migration.BundleVersion)
+	if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out diagnosticReportWriter
+	var diagnostics bytes.Buffer
+	previous := logging.SwapOutput(&out.Buffer)
+	defer logging.SetOutput(previous)
+	level := logging.GetLevel()
+	logging.SetLevel(logging.LevelWarn)
+	defer logging.SetLevel(level)
+	app := cli.App{Flags: globalFlags(), Commands: []*cli.Command{aiCommand(nil)}, Writer: &out, ErrWriter: &diagnostics, ExitErrHandler: func(*cli.Context, error) {}}
+	if err := app.RunContext(t.Context(), []string{"smt", "ai", "report", "--bundle", path, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(out.Bytes()) || !strings.Contains(diagnostics.String(), "synthetic renderer diagnostic") {
+		t.Fatalf("stdout=%q stderr=%q", out.String(), diagnostics.String())
+	}
+	logging.Warn("after report")
+	if !strings.Contains(out.String(), "after report") {
+		t.Fatal("report failed to restore logging destination")
 	}
 }

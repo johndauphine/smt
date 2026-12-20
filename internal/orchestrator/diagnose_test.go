@@ -20,6 +20,16 @@ type fakeExpressionFixSuggester struct {
 	err   error
 }
 
+func TestSuggestedPreviewRequiresSourceOnly(t *testing.T) {
+	if _, err := NewWithOptions(&config.Config{}, Options{ApplySuggested: true}); err == nil || !strings.Contains(err.Error(), "preview only") {
+		t.Fatalf("suggestions allowed with a target: %v", err)
+	}
+	o := Orchestrator{opts: Options{SourceOnly: true, ApplySuggested: true}}
+	if err := o.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "preview only") {
+		t.Fatalf("source-only preview allowed to run: %v", err)
+	}
+}
+
 func (f *fakeExpressionFixSuggester) SuggestExpressionFix(_ context.Context, req driver.FixRequest) (*driver.ExpressionFix, error) {
 	f.calls = append(f.calls, req)
 	if f.err != nil {

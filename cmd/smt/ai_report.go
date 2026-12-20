@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/johndauphine/smt/experimental/migration"
 	"github.com/johndauphine/smt/internal/exitcodes"
+	"github.com/johndauphine/smt/internal/logging"
 	"github.com/urfave/cli/v2"
 )
 
@@ -40,6 +41,12 @@ func aiCommandRuntime(replay *migration.ReplayDependencies, edge aiRuntimeIO) *c
 	return &cli.Command{Name: "ai", Usage: "Read or replay experimental migration evidence", Subcommands: []*cli.Command{
 		{Name: "report", Usage: "Inspect saved evidence offline",
 			Flags: append(flags(), &cli.BoolFlag{Name: "json", Usage: "Print a machine-readable report and authentication status"}), Action: func(c *cli.Context) error {
+				// Verifying hybrid evidence re-renders the program and can log type
+				// mapping warnings before the JSON encoder is reached.
+				if c.Bool("json") {
+					previous := logging.SwapOutput(c.App.ErrWriter)
+					defer logging.SetOutput(previous)
+				}
 				loaded, err := readAIEvidence(c)
 				if err != nil {
 					return err
@@ -268,6 +275,15 @@ func aiOperationError(err error) error {
 func writeAIReport(w io.Writer, report migration.Report, hybrid bool) {
 	fmt.Fprintf(w, "AI migration %q (%q to %q): %q\n", report.RunID, report.SourceEngine, report.TargetEngine, report.Outcome)
 	fmt.Fprintf(w, "Tables %q. Required operations %q. Untested %q.\n", report.Tables, report.Required, report.Untested)
+	if len(report.Limitations) > 0 {
+		scope := "insert"
+		if len(report.Required) > 1 {
+			scope = "write"
+		}
+		for _, note := range report.Limitations {
+			fmt.Fprintf(w, "Shared %s scope — %s\n", scope, note)
+		}
+	}
 	if report.CandidateAuthor != "" {
 		fmt.Fprintf(w, "Candidate written by %q; no translator calls.\n", report.CandidateAuthor)
 	}

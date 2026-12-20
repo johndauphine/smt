@@ -343,8 +343,8 @@ func TestMixedPairPreflight(t *testing.T) {
 		t.Fatal("portable large text keys require an independent adapter")
 	}
 	for _, col := range []ColumnFact{
-		{NativeType: "datetime2", TimeScale: pointer(7)},
-		{NativeType: "varbinary", Length: pointer(4)},
+		{NativeType: "datetime2", TimeScale: pointer(8)},
+		{NativeType: "varbinary", Length: pointer(0)},
 		{NativeType: "timestamp"},
 	} {
 		if _, ok := columnTypedShape("mssql", col); ok {
@@ -358,7 +358,7 @@ func TestMixedPairPreflight(t *testing.T) {
 	}
 	for _, col := range []ColumnFact{
 		{NativeType: "datetime(6)", TimeScale: pointer(3)},
-		{NativeType: "timestamp(6)", TimeScale: pointer(6)},
+		{NativeType: "timestamp(6)", TimeScale: pointer(7)},
 	} {
 		if _, ok := columnTypedShape("mysql", col); ok {
 			t.Fatalf("unsupported MySQL type admitted: %v", col)

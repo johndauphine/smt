@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Hybrid scratch verification supports additional native and projected
+  column types, identities, defaults, computed expressions and text checks.
+  SMT independently tests supported email constraints with malformed values.
+- Set `ai_migration.required_operations` to `[insert, update, delete]` for
+  direct write coverage. The [full CRM hybrid suite](docs/experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+  passed all nine directions on all 15 tables. The loopback lab accepts
+  `sweep --full-crm --all-writes` to reproduce this scope. Insert-only
+  remains the default.
+- The loopback lab supports `sweep --full-crm --admission-only` to check
+  all nine full CRM directions with model routes closed. Its summary now
+  includes the table count and calls by role when a report is available.
+- The [experimental stop-code reference](docs/experimental-ai-stop-codes.md)
+  describes failures and operator actions.
 - **Experimental `Verify` entry point** in
   `github.com/johndauphine/smt/experimental/migration`. It runs the
   behavioural harness on a complete candidate written by a trusted author,
@@ -39,9 +52,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside SMT's own fixed wrapper. Gaps cover a DEFAULT or CHECK outside the
   expression IR, computed columns, filtered indexes and plain columns of
   an unknown type. Output with no gaps is byte-identical to strict mode,
-  and `RendererVersion` is unchanged. This is phase 2 of the
-  [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md). Nothing
-  calls it yet.
+  as described in phase 2 of the
+  [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md).
 - **Fragment grammar** (package `internal/ddl/fragment`) for PostgreSQL,
   SQL Server and MySQL targets. `fragment.Check` accepts a model-authored
   fragment only if the whole text is one allowed value, predicate or type
@@ -49,9 +61,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   target's allowlisted functions and types. Refusals carry a fixed code
   and never the fragment's text. The grammar is fuzzed and, where test
   databases are configured, checked against real engines. This is the
-  first milestone of phase 3 of the plan. Nothing calls it yet. A
-  default gap may name no column, since PostgreSQL and SQL Server refuse
-  a column reference in a column default.
+  first milestone of phase 3 of the plan. A default gap may name no
+  column, since PostgreSQL and SQL Server refuse a column reference in
+  a column default.
 - **Hybrid programs** in `experimental/migration`, the second milestone
   of phase 3. SMT can leave numeric-column defaults and checks that are
   outside the expression IR to model-authored fragments. Every other
@@ -71,8 +83,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from its saved fills.
 - **Experimental `smt create --generation hybrid`** (phase 5). The CLI
   runs `PlanHybrid` under the AI rules: `ai_migration` roles, lab trust,
-  consent and no apply. It refuses `--draft-only` and `--source-ddl`, and
-  `auto` never selects it. The report lists each gap's status and reason
+  consent and no apply. It refuses `--draft-only` and `--source-ddl`.
+  The report lists each gap's status and reason
   and the translator calls.
 - **Anthropic Messages transport for AI migration** (phase 5). A named
   provider entry with `provider: anthropic` can serve either migration
@@ -164,6 +176,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Experimental generation default.** With `ai_migration` roles, `auto`
+  and omitted modes now select hybrid, including in saved profiles.
+  Use `--generation ai` or set `schema_generation.mode` to `ai` to keep
+  whole scripts, drafts or SQL file input. Without roles SMT still uses
+  deterministic generation. Hybrid stops on unsupported catalogs.
+- Deprecated `smt create --apply-suggested` for removal in the next major
+  version. It warns on preview and fails with `--apply` before connecting.
 - **Connected test proposals may add rejection cases.** Up to eight
   independent cases whose IDs start with the reserved `reject_` prefix can
   follow the one case per table, with their own limit, so negative
@@ -187,6 +206,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- SQL Server `tinyint` renders as `TINYINT UNSIGNED` on MySQL, preserving
+  values through 255. Drift comparison expects the same type. Renderer
+  version 23 requires fresh evidence for renderer-bound replays.
+- Hybrid MySQL scratch builds create tables in dependency order with
+  inline foreign keys and checks, without requiring `ALTER`. The ordinary
+  deterministic renderer still emits separate constraint statements.
+- SQL Server sync plans check for multiple cascade paths and cycles
+  across managed keys before adding foreign keys, in live and snapshot modes.
+- Experimental model failures distinguish billing, model access and
+  context limits from policy errors. Debug logs omit provider error bodies.
 - SQL Server targets: `smt create` and the experimental migration program
   now refuse a schema whose foreign keys SQL Server rejects (a cascading
   cycle, a cascading self-reference, or two ON DELETE or two ON UPDATE
@@ -202,7 +231,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now records a `NONCLUSTERED` primary key (`Table.PrimaryKeyNonClustered`),
   and the renderer keeps `PRIMARY KEY NONCLUSTERED` and `CREATE CLUSTERED
   INDEX` when both source and target are SQL Server. Other sources are
-  unchanged. Found by live hybrid runs on Northwind. `RendererVersion` is 22.
+  unchanged. Found by live hybrid runs on Northwind. This change first
+  appeared in renderer version 22.
 - **Experimental scratch comparison of widened columns.** Across engines, a
   source column now matches a target column that holds every one of its
   values: wider integers (MySQL `INT UNSIGNED` as `bigint`, `BIGINT

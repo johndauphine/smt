@@ -239,44 +239,94 @@ func crmInspect(ctx context.Context, s *nativeScratchSession, spec crmSpec) (crm
 			}
 		}
 	}
+	if len(r.Features) != 0 {
+		return r, fmt.Errorf("unsupported native table features")
+	}
 	if r.Engine == "mysql" {
-		rows, err := s.builder.QueryContext(ctx, "SELECT TABLE_NAME,COLUMN_NAME,EXTRA FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND EXTRA<>'' ORDER BY TABLE_NAME,ORDINAL_POSITION", slot.Namespace)
+		rows, err := s.builder.QueryContext(ctx, `SELECT TABLE_NAME,COLUMN_NAME,EXTRA,COLUMN_DEFAULT,QUOTE(COLUMN_DEFAULT)
+			FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ?`, slot.Namespace)
 		if err != nil {
 			return r, fmt.Errorf("MySQL extra metadata unavailable")
 		}
 		defer rows.Close()
-		var explicit []CatalogGap
+		extras := make(map[[2]string]crmMySQLExtra, r.Columns)
 		for rows.Next() {
-			var table, column, extra string
-			if err := rows.Scan(&table, &column, &extra); err != nil {
+			var key [2]string
+			var row crmMySQLExtra
+			if err := rows.Scan(&key[0], &key[1], &row.extra, &row.raw, &row.quoted); err != nil {
 				return r, err
 			}
-			x := strings.ToLower(extra)
-			if strings.Contains(x, "invisible") {
-				return r, fmt.Errorf("invisible column")
+			if _, seen := extras[key]; seen || len(extras) >= r.Columns {
+				return r, fmt.Errorf("unexpected MySQL column metadata")
 			}
-			if slices.Contains(strings.Fields(x), "default_generated") {
-				r.ExpressionDefaults = append(r.ExpressionDefaults, table+"."+column)
-			}
-			if strings.Contains(x, "on update") {
-				r.AutoUpdates = append(r.AutoUpdates, table+"."+column)
-			}
-			if strings.Contains(x, "default_generated") || strings.Contains(x, "on update") {
-				explicit = append(explicit, CatalogGap{Table: table, Object: column, Reason: "column_features_require_adapter"})
-			}
+			extras[key] = row
 		}
-		if rows.Err() != nil || len(explicit) != len(r.Features) {
-			return r, fmt.Errorf("unexplained MySQL metadata gap")
+		if err := rows.Err(); err != nil {
+			return r, err
 		}
-		for _, g := range r.Features {
-			if !slices.Contains(explicit, g) {
-				return r, fmt.Errorf("unsupported MySQL column feature")
-			}
+		if err := r.checkMySQLExtras(extras); err != nil {
+			return r, err
 		}
-	} else if len(r.Features) > 0 {
-		return r, fmt.Errorf("unsupported native table features")
 	}
 	return r, nil
+}
+
+type crmMySQLExtra struct {
+	extra  string
+	raw    *string
+	quoted string
+}
+
+// Reconcile the independent MySQL inventory with the native reader. An
+// ordinary clock is a supported fact, so it must never consume a gap.
+// The fixture comparator uses COLUMN_DEFAULT's raw literal plus the
+// expression flag. Check the native reader's SQL quoting before recording it.
+func (r *crmCapture) checkMySQLExtras(extras map[[2]string]crmMySQLExtra) error {
+	for _, t := range r.Tables {
+		for i := range t.ColumnFacts {
+			c := &t.ColumnFacts[i]
+			row, ok := extras[[2]string{t.Name, c.Name}]
+			if !ok || c.HasDefault != (row.raw != nil) {
+				return fmt.Errorf("missing or changed MySQL metadata on %s.%s", t.Name, c.Name)
+			}
+			key := strings.ToLower(t.Name) + "." + c.Name
+			want := ""
+			switch {
+			case c.Identity != nil:
+				want = "auto_increment"
+			case c.Computed != "":
+				want = "VIRTUAL GENERATED"
+				if c.StoredComputed {
+					want = "STORED GENERATED"
+				}
+			case c.OnUpdateClock:
+				if !columnClockDefault("mysql", *c) || c.TimeScale == nil {
+					return fmt.Errorf("unsupported MySQL update clock on %s", key)
+				}
+				want = "DEFAULT_GENERATED on update " + (typedShape{timeScale: *c.TimeScale}).currentTimestamp()
+				r.AutoUpdates = append(r.AutoUpdates, key)
+			case strings.EqualFold(row.extra, "DEFAULT_GENERATED") && c.HasDefault:
+				want = "DEFAULT_GENERATED"
+			}
+			if !strings.EqualFold(row.extra, want) {
+				return fmt.Errorf("unexpected MySQL column feature on %s", key)
+			}
+			if row.raw == nil {
+				continue
+			}
+			expected := *row.raw
+			if strings.HasPrefix(want, "DEFAULT_GENERATED") {
+				r.ExpressionDefaults = append(r.ExpressionDefaults, key)
+			} else if !slices.Contains([]string{"tinyint", "smallint", "mediumint", "int", "bigint", "decimal"}, crmBase(*c)) {
+				expected = row.quoted
+			}
+			if c.Default != expected {
+				return fmt.Errorf("inconsistent MySQL default on %s", key)
+			}
+			c.Default = *row.raw
+		}
+	}
+	return nil
 }
 
 func TestFullCRMBuild(t *testing.T) {

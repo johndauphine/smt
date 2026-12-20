@@ -27,6 +27,8 @@ func TestParity_DefaultCoverageTable(t *testing.T) {
 		{"mssql getdate", "(getdate())", MSSQL, ColInfo{}, "CURRENT_TIMESTAMP", "GETDATE()", "CURRENT_TIMESTAMP(6)"},
 		{"mssql sysdatetime", "(sysdatetime())", MSSQL, ColInfo{}, "CURRENT_TIMESTAMP", "SYSDATETIME()", "CURRENT_TIMESTAMP(6)"},
 		{"pg now", "now()", Postgres, ColInfo{}, "CURRENT_TIMESTAMP", "SYSDATETIME()", "CURRENT_TIMESTAMP(6)"},
+		{"pg instant", "CURRENT_TIMESTAMP", Postgres, ColInfo{TZAware: true}, "CURRENT_TIMESTAMP", "SYSDATETIMEOFFSET()", "CURRENT_TIMESTAMP(6)"},
+		{"mssql native offset", "(sysdatetimeoffset())", MSSQL, ColInfo{TZAware: true}, "CURRENT_TIMESTAMP", "SYSDATETIMEOFFSET()", "CURRENT_TIMESTAMP(6)"},
 		{"mysql current_timestamp(6)", "CURRENT_TIMESTAMP(6)", MySQL, ColInfo{DatetimePrecision: &six}, "CURRENT_TIMESTAMP", "SYSDATETIME()", "CURRENT_TIMESTAMP(6)"},
 		{"mssql getutcdate", "(getutcdate())", MSSQL, ColInfo{}, "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')", "GETUTCDATE()", "UTC_TIMESTAMP(6)"},
 		{"mssql sysutcdatetime tz-aware col", "(sysutcdatetime())", MSSQL, ColInfo{TZAware: true}, "CURRENT_TIMESTAMP", "SYSUTCDATETIME()", "UTC_TIMESTAMP(6)"},

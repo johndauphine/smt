@@ -173,9 +173,10 @@ type ColInfo struct {
 
 // Opts parameterizes Render.
 type Opts struct {
-	Target string // canonical target dialect (Postgres/MSSQL/MySQL)
-	Source string // canonical source dialect; may be empty
-	Kind   string // "default" or "check"
+	SharedProjection bool   // restricted scratch projections of checked text
+	Target           string // canonical target dialect (Postgres/MSSQL/MySQL)
+	Source           string // canonical source dialect; may be empty
+	Kind             string // "default" or "check"
 
 	// Col describes the column owning a DEFAULT (zero value for checks).
 	Col ColInfo

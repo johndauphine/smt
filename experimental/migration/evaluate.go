@@ -108,11 +108,16 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 			a.Stage, a.Issue = StageBuild, "target_build_rejected"
 			return a, nil
 		}
+		if a.Build.Fidelity == FidelityDifference && names.Profile.sharedProjection() {
+			// The projection is a prerequisite for all writes, including
+			// setup and independent controls. Keep the failed build as evidence.
+			break
+		}
 		if reference[i].Issue != "" {
 			issue = reference[i].Issue
 		}
 		if issue == "" {
-			entry.Verdict, entry.Step = compareCase(reference[i].First, observations)
+			entry.Verdict, entry.Step = compareEvidence(catalog, names.Profile.sharedProjection(), reference[i].First, observations)
 			if entry.Verdict == Unverified {
 				entry.Issue = "unclassified_observable_effect"
 			}
@@ -186,6 +191,7 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 		return nil, "", dependencyError(ctx, stage, "scratch_unavailable")
 	}
 	if req.Side == SourceSide && build.Fidelity != FidelityPass {
+		logging.Debug("source catalog differs: %s", build.Detail)
 		return nil, "", &RunError{StageReference, "source_copy_not_faithful"}
 	}
 	if build.Fidelity != FidelityPass && build.Fidelity != FidelityDifference && build.Fidelity != BuildRejected {
@@ -201,6 +207,11 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 	}
 	if build.Fidelity == BuildRejected {
 		return nil, "build_rejected", nil
+	}
+	if build.Fidelity == FidelityDifference && req.Names.Profile.sharedProjection() {
+		// A shared binding is only valid against the checked projection.
+		// Stop before both Observe and the independent prefix rehearsal.
+		return nil, "target_catalog_differs", nil
 	}
 	call := test
 	call.Case = cloneCase(test.Case)
@@ -301,6 +312,10 @@ func verifiedReason(catalog Catalog, r *Reason) bool {
 }
 
 func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnapshot, bool) {
+	return normalizeTableValues(catalog, observations, false)
+}
+
+func normalizeTableValues(catalog Catalog, observations []TableSnapshot, documents bool) ([]TableSnapshot, bool) {
 	if len(observations) != len(catalog.Tables) {
 		return nil, false
 	}
@@ -315,6 +330,15 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 			key string
 			row map[string]Value
 		}
+		// The domain depends only on the frozen table, not on any row.
+		domains := make(map[string]typedShape)
+		if len(observed.Rows) > 0 {
+			for _, fact := range table.ColumnFacts {
+				if shape, ok := checkedDomain(catalog.Engine, table, fact); ok {
+					domains[fact.Name] = shape
+				}
+			}
+		}
 		rows := make([]keyedRow, 0, len(observed.Rows))
 		for _, raw := range observed.Rows {
 			if len(raw) != len(table.Columns) {
@@ -326,14 +350,20 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				if value.From != "" || value.Column != "" {
 					return nil, false
 				}
-				fact, _ := columnFact(table, col)
-				shape, typed := columnTypedShape(catalog.Engine, fact)
+				shape, typed := domains[col]
 				switch {
 				case !typed && value.Kind == Number && validNumber(value.Text):
 					value.Text = canonicalNumber(value.Text)
 				case value.Kind == Null && value.Text == "":
 				case typed && typedValueFits(shape, value):
 					value = canonicalTyped(value)
+					if documents && (shape.special == "json" || shape.special == "jsonb") {
+						text, ok := canonicalDocument(value.Text)
+						if !ok {
+							return nil, false
+						}
+						value.Text = text
+					}
 				default:
 					return nil, false
 				}
@@ -369,6 +399,10 @@ func canonicalNumber(raw string) string {
 }
 
 func compareCase(source, target []StepObservation) (Verdict, int) {
+	return compareEvidence(Catalog{}, false, source, target)
+}
+
+func compareEvidence(c Catalog, shared bool, source, target []StepObservation) (Verdict, int) {
 	warningStep := 0
 	for i, src := range source {
 		if i >= len(target) {
@@ -382,7 +416,7 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 			return InvalidWrite, i + 1
 		case src.Kind == Rejected && *src.Reason != *dst.Reason:
 			return ReasonMismatch, i + 1
-		case *src.Affected != *dst.Affected || jsonDigest(src.Tables) != jsonDigest(dst.Tables):
+		case *src.Affected != *dst.Affected || !sameEffects(c, shared, src.Tables, dst.Tables):
 			return EffectMismatch, i + 1
 		}
 		if warningStep == 0 && (slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified)) {
@@ -396,6 +430,18 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 		return Unverified, warningStep
 	}
 	return MatchedAcceptance, len(source)
+}
+
+func sameEffects(c Catalog, shared bool, a, b []TableSnapshot) bool {
+	if jsonDigest(a) == jsonDigest(b) {
+		return true
+	}
+	if !shared {
+		return false
+	}
+	left, ok := normalizeTableValues(c, a, true)
+	right, valid := normalizeTableValues(c, b, true)
+	return ok && valid && jsonDigest(left) == jsonDigest(right)
 }
 
 func scratchWarningUnverified(warning ScratchWarning) bool { return warning.Level == "Warning" }

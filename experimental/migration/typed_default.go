@@ -8,7 +8,7 @@ import (
 )
 
 // typedDefaultClass is a typed column's default inside the expression IR
-// (phase 5, milestone 4, increment B). Two kinds are admitted:
+// used for source reconstruction and structural comparison. It covers
 //
 //   - a literal in the column's typed domain: neutral-alphabet text, an ISO
 //     date, a time, a local timestamp within the column's fractional
@@ -17,7 +17,11 @@ import (
 //   - a clock: the current local or UTC timestamp on a local timestamp
 //     column, the current date on a date column and the current time on a
 //     time column. Its value differs between runs and engines, so scratch
-//     snapshots mask it (see clockMask) and only its presence is compared.
+//     snapshots compare only its presence (see clockMask) unless a
+//     connected write provides deterministic clock values (connectedClocks).
+//   - native UUID generators, fixed codes, ordered enum or set labels
+//     and empty PostgreSQL JSON objects and arrays. Generated UUIDs must
+//     be overridden with concrete test values on every insert.
 //
 // Any other default on a typed column, including NULL spelled out, the
 // UTC date or time, and every expression outside the IR, stays a catalog
@@ -35,6 +39,41 @@ type typedDefaultClass struct {
 // typedDefault classifies raw, a typed column's default as its catalog
 // reports it in engine's dialect.
 func typedDefault(engine string, shape typedShape, raw string) (typedDefaultClass, bool) {
+	if shape.special != "" {
+		spelling := strings.ToLower(strings.TrimSpace(raw))
+		switch shape.special {
+		case "enum", "set":
+			if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' && shape.validMember(raw[1:len(raw)-1]) {
+				value := raw[1 : len(raw)-1]
+				return typedDefaultClass{label: shape.special + ":" + value, node: expr.Lit{Kind: expr.LitString, Str: value}}, true
+			}
+		case "char":
+			n, ok := unwrapParen(expr.ParseDefault(raw, driver.Canonicalize(engine))).(expr.Lit)
+			if ok && n.Kind == expr.LitString && !n.Bare && fixedCode(n.Str, shape.length) {
+				quoted := "'" + n.Str + "'"
+				if raw == quoted || engine == "postgres" && raw == quoted+"::bpchar" || engine == "mssql" && raw == "("+quoted+")" {
+					return typedDefaultClass{label: "char:" + n.Str, node: n}, true
+				}
+			}
+		case "uuid_char":
+			if engine == "mysql" && spelling == "uuid()" {
+				return typedDefaultClass{label: "uuid:mysql", node: expr.Call{Fn: expr.UuidGen}}, true
+			}
+		case "uuid":
+			if engine == "postgres" && spelling == "gen_random_uuid()" || engine == "mssql" && (spelling == "(newid())" || spelling == "newid()") {
+				return typedDefaultClass{label: "uuid:random", node: expr.Call{Fn: expr.UuidGen}}, true
+			}
+		case "jsonb", "text[]", "bigint[]":
+			if engine == "postgres" && (spelling == "'{}'::"+shape.special || spelling == "'{}'") {
+				return typedDefaultClass{label: shape.special + ":{}", node: expr.Lit{Kind: expr.LitString, Str: "{}"}}, true
+			}
+		case "timestamp":
+			if strings.EqualFold(spelling, shape.currentTimestamp()) {
+				return clockDefault(LocalTimestamp, expr.Call{Fn: expr.NowDateTime})
+			}
+		}
+		return typedDefaultClass{}, false
+	}
 	n := expr.ParseDefault(raw, driver.Canonicalize(engine))
 	if n == nil || !expr.Closed(n) {
 		return typedDefaultClass{}, false
@@ -50,6 +89,9 @@ func typedDefault(engine string, shape typedShape, raw string) (typedDefaultClas
 		}
 		return typedLiteralDefault(shape, v.Str)
 	case expr.Call:
+		if shape.kind == OffsetTimestamp && v.Fn == expr.NowDateTime && nativeInstantClock(engine, raw) {
+			return typedDefaultClass{label: "clock:instant", node: v, clock: true}, true
+		}
 		return clockDefault(shape.kind, v)
 	case expr.Cast:
 		// A local clock cast to the column's own date or time class. A UTC
@@ -159,13 +201,13 @@ func clockDefault(kind ValueKind, call expr.Call) (typedDefaultClass, bool) {
 	default:
 		return typedDefaultClass{}, false
 	}
-	return typedDefaultClass{label: label, node: expr.Call{Fn: call.Fn, Keyword: true}, clock: true}, true
+	return typedDefaultClass{label: label, node: expr.Call{Fn: call.Fn, Raw: call.Raw, Keyword: true}, clock: true}, true
 }
 
 // typedDefaultSQL renders an admitted typed default in engine's dialect,
 // through the same expression renderer the deterministic DDL uses.
 func typedDefaultSQL(engine string, shape typedShape, class typedDefaultClass) (string, error) {
-	info := expr.ColInfo{Textual: shape.kind == Text, Boolean: shape.kind == Boolean}
+	info := expr.ColInfo{Textual: shape.kind == Text, Boolean: shape.kind == Boolean, TZAware: shape.kind == OffsetTimestamp}
 	if shape.kind == LocalTimestamp || shape.kind == Time {
 		scale := int(shape.timeScale)
 		info.DatetimePrecision = &scale
@@ -205,8 +247,12 @@ func typedDefaultGaps(c Catalog) []CatalogGap {
 	}
 	for _, table := range c.Tables {
 		for _, col := range table.ColumnFacts {
-			if _, typed := columnTypedShape(c.Engine, col); typed && col.HasDefault {
+			shape, typed := columnTypedShape(c.Engine, col)
+			if typed && col.HasDefault {
 				out = append(out, CatalogGap{table.Name, col.Name, "typed_default_requires_hybrid"})
+			} else if columnCheck(c.Engine, table, col.Name) != "" || col.Computed != "" || c.Engine == "mysql" && col.Identity != nil ||
+				shape.special != "" || shape.length > maxNeutralLength || shape.timeScale > 6 || shape.kind == Time && c.Engine != "postgres" {
+				out = append(out, CatalogGap{table.Name, col.Name, "column_requires_hybrid"})
 			}
 		}
 	}
@@ -221,4 +267,17 @@ func columnClockDefault(engine string, col ColumnFact) bool {
 	}
 	class, ok := typedDefault(engine, shape, col.Default)
 	return ok && class.clock
+}
+
+// nativeInstantClock checks the actual native spelling before the general
+// expression parser can discard casts or an explicit precision.
+func nativeInstantClock(engine, raw string) bool {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	switch engine {
+	case "postgres":
+		return name == "now()" || name == "current_timestamp"
+	case "mssql":
+		return name == "sysdatetimeoffset()" || name == "(sysdatetimeoffset())"
+	}
+	return false
 }

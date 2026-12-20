@@ -18,8 +18,8 @@ func TestNeutralTextShapes(t *testing.T) {
 	}{
 		{"postgres", ColumnFact{NativeType: "character varying(20)", Length: pointer(20), Collation: "other:default"}, true, 20, "character varying"},
 		{"postgres", ColumnFact{NativeType: "text", Collation: "other:en_US"}, true, -1, "text"},
-		{"postgres", ColumnFact{NativeType: "character(5)", Length: pointer(5), Collation: "other:default"}, false, 0, ""},
-		{"postgres", ColumnFact{NativeType: "character varying(4001)", Length: pointer(4001), Collation: "other:default"}, false, 0, ""},
+		{"postgres", ColumnFact{NativeType: "character(256)", Length: pointer(256), Collation: "other:default"}, false, 0, ""},
+		{"postgres", ColumnFact{NativeType: "character varying(8001)", Length: pointer(8001), Collation: "other:default"}, false, 0, ""},
 		{"postgres", ColumnFact{NativeType: "text", Collation: ""}, false, 0, ""},
 		{"mssql", ColumnFact{NativeType: "nvarchar", Length: pointer(40), Collation: "SQL_Latin1_General_CP1_CI_AS"}, true, 20, "nvarchar"},
 		{"mssql", ColumnFact{NativeType: "nvarchar", Length: pointer(-1), Collation: "SQL_Latin1_General_CP1_CI_AS"}, true, -1, "nvarchar"},
@@ -29,8 +29,8 @@ func TestNeutralTextShapes(t *testing.T) {
 		{"mssql", ColumnFact{NativeType: "ntext", Length: pointer(16), Collation: "Latin1_General_CI_AS"}, false, 0, ""},
 		{"mysql", ColumnFact{NativeType: "varchar(50)", Length: pointer(50), Collation: "utf8mb4_0900_ai_ci"}, true, 50, "varchar"},
 		{"mysql", ColumnFact{NativeType: "mediumtext", Collation: "utf8mb4_0900_ai_ci"}, true, -1, "mediumtext"},
-		{"mysql", ColumnFact{NativeType: "char(2)", Length: pointer(2), Collation: "utf8mb4_0900_ai_ci"}, false, 0, ""},
-		{"mysql", ColumnFact{NativeType: "enum('a','b')", Length: pointer(1), Collation: "utf8mb4_0900_ai_ci"}, false, 0, ""},
+		{"mysql", ColumnFact{NativeType: "char(256)", Length: pointer(256), Collation: "utf8mb4_0900_ai_ci"}, false, 0, ""},
+		{"mysql", ColumnFact{NativeType: "enum('a','b')", Length: pointer(2), Collation: "utf8mb4_0900_ai_ci"}, false, 0, ""},
 	}
 	for _, c := range cases {
 		shape, ok := columnTypedShape(c.engine, c.col)

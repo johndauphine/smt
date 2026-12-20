@@ -68,14 +68,12 @@ func irCheckCanonical(engine string, table Table, definition string, project fun
 // fallback scope. columns resolves each identifier to its in-scope column
 // with the caller's name; the canonical pass proves every node is in scope.
 func irCheckParse(engine string, table Table, definition string, name func(string) (string, bool)) (expr.Node, func(string) (checkColumn, bool), bool) {
-	definition = strings.TrimSpace(definition)
-	if len(definition) > 5 && strings.EqualFold(definition[:5], "CHECK") {
-		definition = definition[5:]
-	}
+	definition = nativeCheckBody(engine, definition)
 	n := expr.ParseCheck(definition, driver.Canonicalize(engine))
 	if n == nil || !expr.Closed(n) {
 		return nil, nil, false
 	}
+	patternCol, kind := textCheck(engine, n)
 	var classes checkClasses
 	columns := func(ident string) (checkColumn, bool) {
 		for _, col := range table.ColumnFacts {
@@ -96,6 +94,9 @@ func irCheckParse(engine string, table Table, definition string, name func(strin
 			}
 			classes.boolean = classes.boolean || found.boolean
 			classes.numeric = classes.numeric || found.numeric
+			if patternCol == col.Name && typed && shape.kind == Text && (kind == "email" || kind == "color") {
+				found.pattern = kind
+			}
 			classes.text = classes.text || typed && shape.kind == Text
 			bound, ok := name(col.Name)
 			found.name = bound
@@ -139,15 +140,18 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("column %q.%q: %w", table.Name, col.Name, err)
 			}
-			if shape, ok := columnTypedShape(c.Engine, *col); !ok || shape.kind != Text {
+			shape, typed := checkedDomain(c.Engine, *table, *col)
+			if !typed || shape.kind != Text {
 				col.Collation = ""
+			} else if shape.check != "" {
+				col.Collation = "checked_" + shape.check
 			} else if shape.neutral {
 				// The models see one marker, explained in their instructions,
 				// in place of the many non-binary collation names.
 				col.Collation = "neutral"
 			}
 			col.NativeType = native
-			if shape, typed := columnTypedShape(c.Engine, table.ColumnFacts[j]); typed && col.HasDefault {
+			if typed && col.HasDefault {
 				class, ok := typedDefault(c.Engine, shape, col.Default)
 				if !ok {
 					return "", fmt.Errorf("column %q.%q: typed default is outside the literal and clock scope", table.Name, col.Name)
@@ -163,7 +167,13 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 					return "", fmt.Errorf("column %q.%q: %w", table.Name, col.Name, err)
 				}
 			}
-			col.Computed = ""
+			if col.Computed != "" {
+				g, err := generatedExpression(c.Engine, c.Tables[i], c.Tables[i].ColumnFacts[j])
+				if err != nil {
+					return "", err
+				}
+				col.Computed = g.SQL(dialectFor(c.Engine).QuoteIdentifier)
+			}
 		}
 		for j := range table.Objects {
 			o := &table.Objects[j]

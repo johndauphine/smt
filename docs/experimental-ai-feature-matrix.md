@@ -18,8 +18,9 @@ PostgreSQL 16.13. Results cover these fixtures and pinned lab settings.
 | MySQL → PostgreSQL | MySQL identity view | Unavailable | Passed | Passed |
 | MySQL → MySQL | MySQL identity view | Unavailable | Passed | Passed |
 
-MySQL auto-increment carries seed and session semantics outside the admitted
-catalog. The MySQL qualification scenarios use explicit parent IDs. MySQL
+The original MySQL qualification scenarios used explicit parent IDs.
+See [hybrid column support](#hybrid-column-support) for the newer
+auto-increment scope. MySQL
 requires administrator-owned replacement-proof cleanup evidence. PostgreSQL
 and SQL Server currently combine the advisory lease with stable native object
 IDs. Their IDs are checked before each drop. Those checks and drop statements
@@ -344,8 +345,10 @@ digits, at most the declared length. The test author sees such columns
 with collation `neutral`. Under that alphabet, the allowlisted collations
 agree on equality, uniqueness and foreign-key matching. They need not
 agree on order. One character is also one byte, one UTF-16 unit and one
-code point on every engine. The source scratch rebuild keeps the source
-column's character set under a binary collation. A reference into
+code point on every engine. The source scratch rebuild normally uses a
+binary collation for neutral fields. Hybrid PostgreSQL preserves the
+database default for declarations wider than the binary adapter's
+4,096-character limit. A reference into
 a neutral column must come from a neutral column no longer than it.
 
 Because test values are neutral, the scratch comparison cannot see a
@@ -362,19 +365,47 @@ smaller than the source's: MySQL `TEXT` and `MEDIUMTEXT` hold less than
 `LONGTEXT`, SQL Server `MAX` and PostgreSQL `text`.
 
 Across engines, neutral columns may form keys when every key column is
-bounded and the key fits SQL Server's 900-byte limit, counting two bytes
-a neutral character and 17 bytes for each other key column. On a MySQL
-target, a foreign key must also fit MySQL's 3072-byte index at four bytes
-a character, and a table's bounded neutral columns must fit 60,000 bytes.
-Same-engine pairs keep their source limits.
+bounded and the key fits SQL Server's 900-byte limit. Count two bytes per
+character and the declared width of bounded binary fields. MySQL indexes,
+including foreign key indexes, must fit 3,072 bytes at four bytes per
+character. The shared projection counts UUIDs as 16 bytes on SQL Server
+and 36 characters on MySQL. Reserve 17 bytes for other key columns.
+MySQL has a conservative 60,000-byte budget for bounded neutral columns
+including length prefixes. The shared projection also counts the remaining
+columns toward that budget. Same-engine pairs keep their source limits.
 
-A CHECK or filtered-index predicate that touches a neutral column stays
-in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
+For a column that remains neutral, a CHECK or filtered-index predicate
+stays in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
 neutral columns, neutral string literals and `NULL`, combined with `AND`,
 `OR` and `NOT`. Ordering comparisons, `LIKE`, functions such as `UPPER`
 and numeric or hexadecimal literals keep the table outside the scope, as
 do PostgreSQL casts to any type other than `text` or `varchar` and any
 predicate the expression parser does not recognize.
+
+### Checked text in hybrid mode
+
+Only a recognized source CHECK can give a column a wider test alphabet.
+Filtered indexes and unrelated columns keep the neutral rules above.
+The hybrid renderer requires a matching engine and a supported source
+collation for these checks. It compares the stored check and collation
+again after building each scratch copy. For the PostgreSQL database
+default, the checked domain requires matching locale settings for
+sorting and character classification. Case-insensitive equality can
+accept mixed case even where the CHECK compares a value with its uppercase
+form. The source database determines the verdict.
+
+| Model marker | Source rule | Test domain |
+|---|---|---|
+| `checked_upper`, `checked_lower` | A column equals its own `UPPER` or `LOWER` value | ASCII letters, digits, hyphen and underscore |
+| `checked_color` | Six hexadecimal digits following `#`, optionally guarded by a null check on the same column | ASCII letters, digits and `#` with exact width for fixed codes |
+| `checked_email` | PostgreSQL's anchored address pattern excluding whitespace and additional at signs | ASCII letters, digits, `@._+-`, spaces and tabs for negative probes |
+
+The PostgreSQL address pattern uses a POSIX whitespace class and a
+literal dot in brackets in executable SQL. SQL Server's bracketed LIKE
+pattern is specific to color codes. Other regular expressions stay
+outside this adapter. MySQL's catalog escaping is decoded only for
+simple introduced labels and the fixed color pattern. Renaming a column
+to `email` has no effect.
 
 ## Typed defaults
 
@@ -546,7 +577,7 @@ Owner decisions made during these batches:
   every source value matches (for example `INT UNSIGNED`→`bigint`,
   `TINYTEXT`→`text`). Signed MySQL `tinyint` renders as `SMALLINT` on SQL
   Server, whose `tinyint` is unsigned.
-- **MySQL→MySQL is deferred** as a known limit. The scratch builder role
+- **MySQL→MySQL was deferred in phase 5.** The scratch builder role
   holds no ALTER privilege, and adding a foreign key or check with
   `ALTER TABLE` needs it. The INDEX grant was added (owner approval), so
   `CREATE INDEX` now builds.
@@ -559,7 +590,7 @@ batches (2–4) ran before the fixes below and were not rerun, by owner
 decision; the OpenAI batch ran on the fixed build. They are not a
 same-build comparison.
 
-### OpenAI gpt-6.3-astra, both roles (current build)
+### OpenAI gpt-6.3-astra, both roles (phase 5 build)
 
 Three runs per direction, on 4 of the 10 reduced directions that reach
 the test author.
@@ -591,8 +622,8 @@ the test author.
 
 Each CRM run with a MySQL source found its one gap, and the translator
 answered in one call. The failures were SMT faults or a billing stop, not
-translation errors. Every fault above was fixed and reviewed before the
-OpenAI batch, which ran on the fixed build.
+translation errors. The MySQL `ALTER` limitation remained open through
+the end of phase 5.
 
 ### Local models (LM Studio)
 
@@ -606,14 +637,235 @@ Local endpoints may now wait up to 30 minutes per request (cloud endpoints
 stay at 3), so a slow local model is no longer cut off. The local models
 finished but wrote test sets that break SMT's insert-only contract.
 
-### Known gaps recorded for follow-up
+## Full CRM hybrid admission
 
-- SQL Server `tinyint` to a MySQL signed `TINYINT` loses 128–255.
-- `smt sync` can add a foreign key that makes a second SQL Server cascade
-  path with keys already on the target; only `create` and the experimental
-  program check.
-- Anthropic billing errors read as `test_author_policy`, and OpenAI
-  `model_not_found` reads as `test_author_unavailable`.
+### 20 December 2026 · connected writes
+
+The compiled `smt create --generation hybrid` verified all nine directions
+on the first attempt. Zero needed automatic recovery and zero failed. Each
+direction ran once with a full 15-table native CRM source, dedicated
+metadata and scratch servers, and OpenAI `gpt-6.3-astra` configured for
+both roles. SMT handled every proposal, candidate selection and replay.
+No tests or candidates were edited, excluded, discarded or resubmitted.
+
+The [lab sweep](../labs/loopback/README.md#full-crm-admission) used
+`--full-crm --all-writes --max-test-repairs 2`, one repeat and a budget of
+three candidate attempts. Each cell counts matched steps in one connected
+scenario. The last two columns count additional independent cases for
+**each** target.
+
+| Source | SQL Server | MySQL | PostgreSQL | Check rejections | Email controls |
+|---|---:|---:|---:|---:|---:|
+| SQL Server | 60/60 | 60/60 | 60/60 | 8/8 | 0 |
+| MySQL | 60/60 | 60/60 | 60/60 | 2/2 | 0 |
+| PostgreSQL | 60/60 | 60/60 | 60/60 | 8/8 | 6/6 |
+
+Across the connected scenarios, 135 inserts, 135 direct updates and 135
+child-first deletes succeeded. The 135 required-column null probes were
+rejected on the intended column with no changes to any observed table.
+Every scenario finished with all tables empty. The 54 independent check
+rejections and 18 email controls also matched in reason and resulting state.
+
+The test author made nine proposals. Only the three MySQL sources needed
+translation calls, one apiece for `order_items.chk_oi_disc`. SMT verified
+each fragment. Fresh model-free replays matched all nine selected programs,
+source observations and verdicts. Offline reporting authenticated every
+bundle against its original digest. No lease remained after the sweep.
+
+A subsequent review tightened signed range checks, JSON Unicode validation
+and selector preflight. The revised CLI authenticated all nine original
+bundles and reproduced the selected SQL and observations in nine fresh
+scratch replays with zero model calls. It rejected all 81 in-memory
+variations with missing or inconsistent evidence.
+
+The six cross-engine directions use the [shared write domain](#shared-write-domain).
+Both MySQL cross-engine suites explicitly changed five automatic timestamp
+columns each. Automatic refresh, unexercised cascades and collation behaviour
+outside the frozen values remain unverified. The separate fixture benchmark
+remains available for additional coverage.
+
+### 20 December 2026 · shared insert qualification
+
+All nine directions passed on the first attempt. There were zero automatic
+recoveries, failures or excluded cases. One fresh unattended run per pair
+used the compiled `smt create --generation hybrid`, the full 15-table live
+source catalog, isolated scratch databases and OpenAI `gpt-6.3-astra` in
+both roles. The same budget of two test repairs and three candidate
+attempts applied to every pair. No operator selected a candidate, changed
+a test or retried a direction.
+
+| Source → target | SQL Server | MySQL | PostgreSQL | Extra controls per direction |
+|---|---:|---:|---:|---:|
+| SQL Server | 9/9 | 9/9 | 9/9 | 0 |
+| MySQL | 3/3 | 3/3 | 3/3 | 0 |
+| PostgreSQL | 9/9 | 9/9 | 9/9 | 6/6 |
+
+The cells count matched model cases. Each direction included one connected
+scenario with successful inserts on all 15 tables. The other 54 cases
+matched rejections, including the reason and resulting data. All 18
+additional email controls also matched. Nine test-author calls generated
+the suites. Only the MySQL sources needed translator calls, one each for
+`order_items.chk_oi_disc`. SMT verified all three fragments.
+
+Each selected program reproduced its catalog, writes and verdict on
+fresh scratch databases with no model calls. Offline checks authenticated
+each bundle against its original run digest. A subsequent CLI fix routes
+renderer warnings to standard error during `ai report --json`. The fixed
+reader reproduced all nine reports from the same evidence.
+
+The [shared insert domain](#shared-insert-domain) applies to all six
+cross-engine directions in this earlier batch. It covered inserts only.
+The connected write batch above measures the expanded scope separately.
+
+### Earlier batch after text support
+
+
+On 20 December 2026 the [admission sweep](../labs/loopback/README.md#full-crm-admission)
+of the compiled CLI inspected all 15 unchanged tables per direction with
+both model routes closed. The [checked text adapter](#checked-text-in-hybrid-mode)
+cleared the remaining catalog findings. The per-direction counts track
+the progression through column support and text checks.
+
+| Source | Earlier findings | After column support | After text support |
+|---|---:|---:|---:|
+| SQL Server | 78 | 3 | 0 |
+| MySQL | 96 | 4 | 0 |
+| PostgreSQL | 60 | 5 | 0 |
+
+All three catalogs use case comparisons on company and department codes
+and category slugs. The MySQL customer check also constrains the names
+required by each customer type. PostgreSQL checks customer and employee
+email addresses. Only these two fields in the full CRM have an explicit
+email constraint.
+
+The earlier autonomous Astra batch ran `smt create --generation hybrid`
+once per direction with the full schema, isolated scratch databases,
+insert scope, up to two pre-freeze repairs and three candidate attempts.
+The same model served both roles. SMT made three test-author calls and
+one translator call. No test or DDL repairs were needed.
+
+**Three first-attempt passes, zero automatic recoveries, six preflight
+blocks.** All 21 eligible model cases matched. Each passing direction
+showed a successful insert on every table and a matching model-free
+replay. Updates and deletes remain untested.
+
+| Source and target | Model cases matched | Additional controls | Translator gaps verified |
+|---|---:|---:|---:|
+| SQL Server | 9 of 9 | 0 | None required |
+| MySQL | 3 of 3 | 0 | 1 of 1, the order-item discount check |
+| PostgreSQL | 9 of 9 | 6 of 6 | None required |
+
+The six PostgreSQL controls probed a second at sign, missing dot and
+whitespace separately for customers and employees. Both source runs
+and the target identified `chk_cust_email` or `chk_emp_email` as
+appropriate, with the same resulting data.
+
+After this batch, review added a pre-freeze repair for a missing positive
+email example, a PostgreSQL default locale check and explicit guards on
+non-hybrid verification. The reviewed executable authenticated the three
+original selections and replayed them on fresh scratch databases. All
+three reproduced their original verdict with zero model calls. The new
+missing-example repair has scripted regression coverage. Those three
+replays used the original selections.
+
+In that earlier batch six cross-engine pairs stopped at `typed_catalog_target_adapter_unavailable`.
+Five first encountered the comparison rules of the company code.
+PostgreSQL to MySQL first encountered an offset timestamp. The catalogs
+also contained other declarations the earlier adapter could not project,
+including SQL Server money and legacy types, MySQL ENUM and SET, and
+PostgreSQL arrays and JSONB. These directions reached neither model.
+Keep the separate [full CRM benchmark](live-acceptance.md#full-15-table-crm-acceptance).
+
+### Shared insert domain
+
+Renderer 26 adds a bounded fallback when the native type or collation
+checks block a cross-engine hybrid insert suite. The reference copy keeps
+the original declarations. SMT compares the target catalog with the
+expected projection before running any test writes on the target. It retains the native
+catalog fingerprint and compares the effects after every attempted write.
+
+| Area | Scope of comparison |
+|---|---|
+| Text checks and keys | Use the supported ASCII alphabets and a specific target collation. PostgreSQL requires a recognized libc default locale with matching collation and character classification settings. Check expressions and bound columns must match, including case conversions, hex colors and email checks. Case, accent, padding and uniqueness rules outside the suite remain unverified. |
+| Time | Test dates, including omitted literal defaults, use 2001 through 2036 and at most six fractional digits, within each column's precision. References cannot narrow time precision or bind a masked clock. Legacy SQL Server datetimes use whole minutes. Compare instants in UTC, including MySQL TIMESTAMP in a pinned UTC session. Stored offsets are outside the comparison. Clock defaults compare presence. MySQL automatic updates receive no update verdict. |
+| Generated values | Unit identity sequences use the target generator. Explicit identity writes stay outside this scope. MySQL unsigned BIGINT identity values must fit signed BIGINT on PostgreSQL. Bind fixed UUIDs. A virtual expression may be stored. Check operands, arithmetic, result precision and scale, and the actual generated values. Division requires a decimal operand that survives projection. SMT refuses to drop a numeric cast that supplies the only decimal operand. |
+| Storage | Preserve money as exact decimals, compare observed floating-point values without a tolerance, and use target large text or binary storage for legacy types. Native capacity limits and general rounding behaviour remain unverified. |
+| Documents and labels | Compare JSON values independent of object key order and spacing, preserving number spellings and array order. Reject malformed Unicode in keys and values. PostgreSQL one-dimensional text and bigint arrays use JSON on MySQL and text on SQL Server. MySQL ENUM and SET tests use declared labels stored in target text. Invalid labels require separate qualification. |
+| Names and indexes | Fold MySQL identifiers consistently and reject collisions. Allow an additional MySQL nonunique ascending support index only when its name and ordered columns match a foreign key and it is absent from the explicit index bindings. |
+
+An insert-only pass applies to the frozen inserts and rejection cases.
+
+### Shared write domain
+
+The same storage, value and collation limits apply when all three operations
+are requested and the entire schema admits a [connected scenario](experimental-ai-migration.md#connected-tables).
+The source copy retains its own declarations. SMT verifies the projected
+target catalog before evaluating any writes. It records the write scope in
+the report and rechecks it when authenticating saved evidence.
+
+1. Insert one row per table, parents first. Use the observed primary key
+   for every subsequent selector, including all composite parts. A MySQL
+   unsigned BIGINT generator with unit seed and increment can select its
+   own row. A key outside signed 64-bit binding range stops verification.
+   The compiler must be able to bind every key component. For example,
+   a MySQL target needs a concrete instant to project an offset timestamp
+   into UTC. A reference to an inserted key cannot supply that value
+   before execution, so that key blocks the shared write scope.
+2. Update one row per table. At least one assigned column must change.
+   Explicit clock changes use two fixed values and compare exactly.
+   Implicit clocks compare presence. Cross-engine MySQL `ON UPDATE`
+   timestamps receive explicit values, leaving automatic refresh unverified.
+3. Attempt to clear a required, writable non-key field wherever available.
+   Both engines must reject the same column for the same reason, affect
+   zero rows and leave every observed table unchanged. The sequence continues.
+4. Delete each row, children first. Verify the affected count and remaining
+   state after every step. This order leaves unexercised cascade paths open.
+
+Independent rejection cases in the shared write domain use inserts only.
+A short scenario, a missing selector or a partial operation list cannot use
+this fallback. The separate CRM benchmark still covers additional negatives.
+
+### Hybrid column support
+
+The following scope applies to live catalogs with hybrid scratch
+generation. The whole-script SQL grammar is unchanged.
+
+| Area | What SMT checks |
+|---|---|
+| Exact storage | SQL Server and MySQL bounded binary types, MySQL blob tiers, native floating-point widths, and SQL Server legacy text, image, date/time and monetary types retain their native declarations on the same engine. The money snapshot keeps all four decimal places. |
+| Structured data | MySQL JSON, ordered ENUM and SET labels, PostgreSQL JSONB, one-dimensional text and bigint array values, PostgreSQL UUIDs and SQL Server unique identifiers. Text array elements use lowercase ASCII alphanumerics excluding `null`. |
+| Text | Fixed CHAR codes through 255 characters use exact-width uppercase ASCII letters and digits. Varying neutral strings through 8,000 characters are available on the same engine, with a 4,000-character limit on NVARCHAR and portable declarations. |
+| Temporal | Local time on all engines, MySQL TIMESTAMP with native current-time defaults and matching automatic updates, and SQL Server temporal precision through seven fractional digits. |
+| Defaults | Empty PostgreSQL JSON objects and arrays, fixed codes, enum or set labels, native UUID generators and offset-aware clocks. Random UUID columns require explicit values in every insert. Implicit clock snapshots compare presence. Explicit changes in connected writes compare actual values. |
+| Identity | Hybrid generation carries SQL Server seed and increment and PostgreSQL mode, start, increment, bounds and cache. MySQL requires fresh InnoDB counter metadata and unit session offset and step. Advanced or custom counters and cycling sequences are refused. |
+| Computed | Bound exact numeric arithmetic, including a conditional NULL branch, and two non-null text columns joined by one space on PostgreSQL and MySQL. Read-back checks the expression tree and storage mode. Generated columns cannot be assigned in test writes. |
+
+These domains are deliberately limited. A matching engine is required
+for the new native storage shapes except PostgreSQL and SQL Server UUIDs.
+Seven fractional digits cannot be transferred to a six-digit target.
+Existing collation rules, text predicate checks and per-engine key and row
+budgets still apply. Model fragments cannot supply generated expressions.
+
+A separate synthetic ledger exercised one scripted insert per engine
+through native hybrid scratch, including read-back and model-free replay.
+All three same-engine runs verified. This diagnostic included a calculated
+total of `37.5`, a fixed currency default, and engine-specific values
+including SQL Server `922337203685477.5807` and `12:12:12.1234567`.
+It establishes no full CRM, update, delete or cross-engine verdict.
+
+### Separate deterministic and MySQL checks
+
+The ordinary deterministic CRM matrix passed nine of nine. The column
+comparison passed criteria 1–6 across 176 columns. A separate MySQL probe
+read back SQL Server `tinyint` values 0, 127, 128 and 255 as unsigned.
+Computed-column equivalence is outside those six criteria.
+
+On MySQL 8.4.13 a restricted builder created a four-table synthetic
+schema both without gaps and with fixed test expressions. Both programs
+kept three foreign keys, a check and a unique index while `ALTER` was
+denied. Writer probes confirmed the default, check and foreign-key
+rejections and cascading deletes. This tests statement layout. The [full CRM results](#full-crm-hybrid-admission)
+cover insert behaviour separately.
 
 ## Offset timestamps
 
@@ -628,11 +880,12 @@ outside 0001 to 9999, which a SQL Server target cannot store, as with
 dates and local timestamps; test values stay inside that range.
 
 MySQL has no offset type: its `TIMESTAMP` depends on the session time
-zone. A pair whose target is MySQL is therefore refused for a schema
-holding such a column. Every default on an offset column stays the
-catalog gap `typed_default_or_identity_requires_adapter`: the expression
-renderer maps a PostgreSQL clock default to SQL Server `SYSDATETIME()`,
-local wall-clock time, so the instant could not be verified.
+zone. The native pair rules refuse a MySQL target for offset columns.
+The [shared insert domain](#shared-insert-domain) permits a bounded UTC
+projection. SQL Server self-pairs also retain precision 7.
+PostgreSQL `CURRENT_TIMESTAMP` and `now()` on an offset column map to
+SQL Server `SYSDATETIMEOFFSET()`. SMT checks the native clock class on
+read-back. Explicit clock casts or precision changes are refused.
 
 ## Additional PostgreSQL coverage
 
