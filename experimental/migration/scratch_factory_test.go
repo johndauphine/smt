@@ -473,14 +473,18 @@ func TestNativeScratchRoutesEndToEnd(t *testing.T) {
 				if count == 1 {
 					return postgresRoutes, nil
 				}
-				if r.Correction == nil || !strings.Contains(r.Correction.Detail, "identity") || r.Correction.Verdict != InvalidWrite || r.Correction.Action.Values["routeid"].Text != "100" {
+				// Identity mode is not compared across engines (owner
+				// decision, phase 5), so the BY DEFAULT candidate passes the
+				// structure check and the explicit-id insert case alone
+				// proves the difference: the source refuses routeid 100.
+				if r.Correction == nil || r.Correction.Verdict != InvalidWrite || r.Correction.Action.Values["routeid"].Text != "100" {
 					t.Fatalf("correction lacks independent identity evidence: %+v", r.Correction)
 				}
 				return pgAlways, nil
 			})})
 	r := result.Bundle.Report
 	if err != nil || r.Outcome != VerifiedForSuite || count != 2 || r.Selected == nil || *r.Selected != 1 ||
-		r.Attempts[0].Build.Fidelity != FidelityDifference ||
+		r.Attempts[0].Build.Fidelity != FidelityPass ||
 		!slices.Equal(r.Untested, []Operation{Update, Delete}) ||
 		len(source.created) != 0 || len(target.created) != 0 || source.lock || target.lock {
 		t.Fatalf("native scratch fixture failed: %+v, %v", r, err)
