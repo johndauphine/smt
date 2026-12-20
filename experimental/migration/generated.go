@@ -28,13 +28,13 @@ func generatedExpression(engine string, t Table, col ColumnFact) (*expr.Generate
 	if _, err := numericColumnShape(engine, col); err != nil {
 		return nil, err
 	}
-	return expr.ParseGenerated(col.Computed, engine, func(name string) bool {
+	return expr.ParseGenerated(col.Computed, engine, func(name string) (bool, bool) {
 		input, ok := columnFact(t, name)
 		if !ok || name == col.Name || input.Computed != "" || input.StoredComputed || booleanColumn(engine, input) {
-			return false
+			return false, false
 		}
-		_, err := numericColumnShape(engine, input)
-		return err == nil
+		shape, err := numericColumnShape(engine, input)
+		return err == nil, err == nil && shape.precision > 0
 	})
 }
 

@@ -72,6 +72,56 @@ func TestSharedDocumentUnicode(t *testing.T) {
 	}
 }
 
+func TestSharedTemporalReferences(t *testing.T) {
+	c := Catalog{Version: CatalogVersion, Engine: "mssql", Tables: []Table{
+		{Name: "a", Columns: []string{"dt"}, ColumnFacts: []ColumnFact{{Name: "dt", NativeType: "datetime2", TimeScale: pointer(6)}}},
+		{Name: "b", Columns: []string{"dt"}, ColumnFacts: []ColumnFact{{Name: "dt", NativeType: "datetime2", TimeScale: pointer(0)}}},
+	}}
+	p := EngineProfile{Engine: "postgres", SharedInserts: true}
+	test := Case{ID: "reference", Steps: []Action{
+		{Op: Insert, Table: "a", Values: map[string]Value{"dt": {Kind: LocalTimestamp, Text: "2025-01-01T12:00:00.123456"}}},
+		{Op: Insert, Table: "b", Values: map[string]Value{"dt": {Kind: Reference, From: "a", Column: "dt"}}},
+	}}
+	scope := []Operation{Insert}
+	if !validCase(test, c, scope) {
+		t.Fatal("invalid reference fixture")
+	}
+	if f := reviewSharedCases([]Case{test}, c, p); f.Issue != "outside_shared_insert_domain" || f.Step != 2 || f.Column != "dt" {
+		t.Errorf("narrowing reference accepted: %+v", f)
+	}
+	for _, n := range []int64{6, 7} {
+		c.Tables[1].ColumnFacts[0].TimeScale = pointer(n)
+		if f := reviewSharedCases([]Case{test}, c, p); f.Issue != "" {
+			t.Errorf("lossless reference refused: %+v", f)
+		}
+	}
+	first := &c.Tables[0].ColumnFacts[0]
+	first.HasDefault, first.Default = true, "(sysutcdatetime())"
+	if !columnClockDefault(c.Engine, *first) {
+		t.Fatal("invalid clock fixture")
+	}
+	for range 2 {
+		if validCase(test, c, scope) {
+			t.Error("presence mask used as a reference value")
+		}
+		delete(test.Steps[0].Values, "dt")
+	}
+}
+
+func TestSharedTemporalLiteralDefault(t *testing.T) {
+	col := ColumnFact{Name: "dt", NativeType: "date", Default: "'1999-01-01'::date", HasDefault: true}
+	c := Catalog{Engine: "postgres", Tables: []Table{{Name: "a", ColumnFacts: []ColumnFact{col}}}}
+	test := Case{Steps: []Action{{Op: Insert, Table: "a", Values: map[string]Value{}}}}
+	p := EngineProfile{Engine: "mysql", SharedInserts: true}
+	if f := reviewSharedCases([]Case{test}, c, p); f.Issue != "outside_shared_insert_domain" || f.Column != "dt" {
+		t.Fatalf("omitted out-of-scope default accepted: %+v", f)
+	}
+	test.Steps[0].Values["dt"] = Value{Kind: Date, Text: "2026-01-01"}
+	if f := reviewSharedCases([]Case{test}, c, p); f.Issue != "" {
+		t.Fatalf("explicit date refused: %+v", f)
+	}
+}
+
 func TestSharedWriteSelectorDomain(t *testing.T) {
 	c, scope, scenario := writeScenario(t)
 	p := EngineProfile{Engine: "mysql", SharedWrites: true}

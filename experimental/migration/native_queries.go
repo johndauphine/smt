@@ -1,13 +1,21 @@
 package migration
 
+// PostgreSQL 15 added database locale providers. Older catalogs lack
+// datlocprovider, so read the field by name through the catalog row's JSON.
+// A non-libc provider can use a locale unrelated to datcollate/datctype.
+const postgresLibcLocale = `db.datcollate=db.datctype AND
+	COALESCE((pg_catalog.to_jsonb(db)->>'datlocprovider')='c',
+		pg_catalog.current_setting('server_version_num')::integer < 150000)`
+
 // Each table-level query takes schema and table as bound values. These are
 // system metadata queries. No identifiers from the source are interpolated.
 var postgresCatalogQueries = catalogQueries{
 	minimumMajor: 12,
 	settingNames: []string{"lc_collate", "timezone", "server_encoding", "standard_conforming_strings"},
-	environment: `SELECT pg_catalog.current_setting('server_version'), d.datcollate,
+	environment: `SELECT pg_catalog.current_setting('server_version'),
+	CASE WHEN ` + postgresLibcLocale + ` THEN db.datcollate ELSE 'unsupported:'||db.datcollate END,
 	pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('server_encoding'), pg_catalog.current_setting('standard_conforming_strings')
-	FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()`,
+	FROM pg_catalog.pg_database db WHERE db.datname=pg_catalog.current_database()`,
 	tables: `SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 	WHERE n.nspname=$1 AND c.relkind IN ('r','p','f') ORDER BY c.relname`,
 	columns: `SELECT a.attname,a.attnum,CASE WHEN typ.typnamespace='pg_catalog'::pg_catalog.regnamespace
@@ -19,7 +27,7 @@ var postgresCatalogQueries = catalogQueries{
 	WHEN coll.collisdeterministic AND coll.collname='default' AND
 		(coll.collnamespace<>'pg_catalog'::pg_catalog.regnamespace OR EXISTS (
 			SELECT 1 FROM pg_catalog.pg_database db WHERE db.datname=pg_catalog.current_database()
-			AND db.datcollate<>db.datctype))
+			AND NOT (` + postgresLibcLocale + `)))
 	THEN 'other:custom_default'
 	WHEN coll.collisdeterministic THEN 'other:'||coll.collname ELSE 'nondeterministic:'||coll.collname END,CASE WHEN a.attgenerated<>'' THEN COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'') ELSE '' END,
 	a.attgenerated='s', CASE a.attidentity WHEN 'a' THEN 'always' WHEN 'd' THEN 'by_default' END,

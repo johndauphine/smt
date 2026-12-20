@@ -365,11 +365,14 @@ smaller than the source's: MySQL `TEXT` and `MEDIUMTEXT` hold less than
 `LONGTEXT`, SQL Server `MAX` and PostgreSQL `text`.
 
 Across engines, neutral columns may form keys when every key column is
-bounded and the key fits SQL Server's 900-byte limit, counting two bytes
-a neutral character and 17 bytes for each other key column. On a MySQL
-target, a foreign key must also fit MySQL's 3072-byte index at four bytes
-a character, and a table's bounded neutral columns must fit 60,000 bytes.
-Same-engine pairs keep their source limits.
+bounded and the key fits SQL Server's 900-byte limit. Count two bytes per
+character and the declared width of bounded binary fields. MySQL indexes,
+including foreign key indexes, must fit 3,072 bytes at four bytes per
+character. The shared projection counts UUIDs as 16 bytes on SQL Server
+and 36 characters on MySQL. Reserve 17 bytes for other key columns.
+MySQL has a conservative 60,000-byte budget for bounded neutral columns
+including length prefixes. The shared projection also counts the remaining
+columns toward that budget. Same-engine pairs keep their source limits.
 
 For a column that remains neutral, a CHECK or filtered-index predicate
 stays in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
@@ -778,14 +781,14 @@ Keep the separate [full CRM benchmark](live-acceptance.md#full-15-table-crm-acce
 Renderer 26 adds a bounded fallback when the native type or collation
 checks block a cross-engine hybrid insert suite. The reference copy keeps
 the original declarations. SMT compares the target catalog with the
-expected projection before awarding a verdict. It retains the native
+expected projection before running any test writes on the target. It retains the native
 catalog fingerprint and compares the effects after every attempted write.
 
 | Area | Scope of comparison |
 |---|---|
-| Text checks and keys | Use the supported ASCII alphabets and a specific target collation. PostgreSQL requires a recognized default locale. Check expressions and bound columns must match, including case conversions, hex colors and email checks. Case, accent, padding and uniqueness rules outside the suite remain unverified. |
-| Time | Test dates use 2001 through 2036 and at most six fractional digits, within each column's precision. Legacy SQL Server datetimes use whole minutes. Compare instants in UTC, including MySQL TIMESTAMP in a pinned UTC session. Stored offsets are outside the comparison. Clock defaults compare presence. MySQL automatic updates receive no update verdict. |
-| Generated values | Unit identity sequences use the target generator. Explicit identity writes stay outside this scope. MySQL unsigned BIGINT identity values must fit signed BIGINT on PostgreSQL. Bind fixed UUIDs. A virtual expression may be stored. Check operands, arithmetic, result precision and scale, and the actual generated values. |
+| Text checks and keys | Use the supported ASCII alphabets and a specific target collation. PostgreSQL requires a recognized libc default locale with matching collation and character classification settings. Check expressions and bound columns must match, including case conversions, hex colors and email checks. Case, accent, padding and uniqueness rules outside the suite remain unverified. |
+| Time | Test dates, including omitted literal defaults, use 2001 through 2036 and at most six fractional digits, within each column's precision. References cannot narrow time precision or bind a masked clock. Legacy SQL Server datetimes use whole minutes. Compare instants in UTC, including MySQL TIMESTAMP in a pinned UTC session. Stored offsets are outside the comparison. Clock defaults compare presence. MySQL automatic updates receive no update verdict. |
+| Generated values | Unit identity sequences use the target generator. Explicit identity writes stay outside this scope. MySQL unsigned BIGINT identity values must fit signed BIGINT on PostgreSQL. Bind fixed UUIDs. A virtual expression may be stored. Check operands, arithmetic, result precision and scale, and the actual generated values. Division requires a decimal operand that survives projection. SMT refuses to drop a numeric cast that supplies the only decimal operand. |
 | Storage | Preserve money as exact decimals, compare observed floating-point values without a tolerance, and use target large text or binary storage for legacy types. Native capacity limits and general rounding behaviour remain unverified. |
 | Documents and labels | Compare JSON values independent of object key order and spacing, preserving number spellings and array order. Reject malformed Unicode in keys and values. PostgreSQL one-dimensional text and bigint arrays use JSON on MySQL and text on SQL Server. MySQL ENUM and SET tests use declared labels stored in target text. Invalid labels require separate qualification. |
 | Names and indexes | Fold MySQL identifiers consistently and reject collisions. Allow an additional MySQL nonunique ascending support index only when its name and ordered columns match a foreign key and it is absent from the explicit index bindings. |

@@ -178,6 +178,21 @@ func TestNativeMixedColumnFeatureGuards(t *testing.T) {
 	}
 }
 
+func TestPostgresDefaultLocaleProvider(t *testing.T) {
+	for _, query := range []string{postgresCatalogQueries.environment, postgresCatalogQueries.columns} {
+		for _, guard := range []string{"db.datcollate=db.datctype", "to_jsonb(db)->>'datlocprovider')='c'", "server_version_num')::integer < 150000"} {
+			if !strings.Contains(query, guard) {
+				t.Fatalf("missing PostgreSQL locale guard %q", guard)
+			}
+		}
+	}
+	c := sharedFixture("postgres", emailCheck)
+	c.Settings[0].Value = "unsupported:en_US.utf8"
+	if sharedEnvironment(c) {
+		t.Fatal("accepted a non-libc database under the libc locale name")
+	}
+}
+
 func TestNativeMetadataConformance(t *testing.T) {
 	for _, tt := range []struct {
 		engine  string

@@ -135,15 +135,14 @@ type typedShape struct {
 // an unbounded target type and no longer share its length.
 const maxNeutralLength = 4000
 
-// Cross-engine byte budgets for neutral text (see typedPairAllowed).
-// maxKeyColumnBytes covers the widest other key column in scope, a
-// DECIMAL(38) at 17 bytes. maxNeutralRowBytes leaves room under MySQL's
-// 65,535-byte row for the table's other columns.
+// Cross-engine storage budgets. Count bounded text and binary at their
+// projected widths. Reserve 17 bytes for other scalar columns (DECIMAL(38))
+// and leave space under MySQL's row limit for storage overhead.
 const (
-	maxKeyBytes        = 900
-	maxMySQLKeyBytes   = 3072
-	maxKeyColumnBytes  = 17
-	maxNeutralRowBytes = 60000
+	maxKeyBytes          = 900
+	maxMySQLKeyBytes     = 3072
+	maxKeyColumnBytes    = 17
+	maxProjectedRowBytes = 60000
 )
 
 // neutralText reports whether text is a valid test value for a neutral
@@ -634,6 +633,22 @@ func typedPairAllowed(c Catalog, target string) bool {
 	return pairDomainsAllowed(c, target, false)
 }
 
+// Widths for a SQL Server key and MySQL index, respectively. In the
+// shared domain, MySQL stores UUIDs as 36-character strings. Binary
+// declarations already measure bytes and have no character multiplier.
+func projectedWidths(s typedShape, shared bool) (int64, int64) {
+	switch {
+	case shared && s.special == "uuid":
+		return 16, 4 * 36
+	case shared && s.kind == Bytes && s.length > 0:
+		return s.length, s.length
+	case (s.neutral || shared && s.kind == Text) && s.length > 0:
+		return 2 * s.length, 4 * s.length
+	default:
+		return maxKeyColumnBytes, maxKeyColumnBytes
+	}
+}
+
 func pairDomainsAllowed(c Catalog, target string, shared bool) bool {
 	if c.Engine == target {
 		return true
@@ -652,24 +667,21 @@ func pairDomainsAllowed(c Catalog, target string, shared bool) bool {
 				return refuse("offset timestamp %q.%q has no MySQL shape", t.Name, col.Name)
 			}
 		}
-		// Neutral text shares its length unit and comparison semantics on
-		// every engine, but keys and rows still meet byte limits. A
-		// cross-engine key may hold no unbounded neutral column, and must fit
-		// SQL Server's 900-byte key at two bytes a neutral character and
-		// maxKeyColumnBytes for each other column (MySQL's 3072-byte key at
-		// four bytes a character is then also met). A MySQL row must fit
-		// its 65,535 bytes at four bytes a bounded neutral character.
-		var rowBytes int64
-		for _, col := range t.ColumnFacts {
-			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.neutral && shape.length > 0 {
-				rowBytes += 4*shape.length + 2
+		if target == "mysql" {
+			var rowBytes int64
+			for _, col := range t.ColumnFacts {
+				s, _ := columnTypedShape(c.Engine, col)
+				if shared || s.neutral && s.length > 0 {
+					_, width := projectedWidths(s, shared)
+					rowBytes += width + 2 // include the variable-length prefix
+				}
+			}
+			if rowBytes > maxProjectedRowBytes {
+				return refuse("table %q exceeds the MySQL row budget", t.Name)
 			}
 		}
-		if target == "mysql" && rowBytes > maxNeutralRowBytes {
-			return refuse("table %q exceeds the MySQL neutral row budget", t.Name)
-		}
 		for _, obj := range t.Objects {
-			var keyBytes int64
+			var keyBytes, mysqlBytes int64
 			for _, name := range obj.Columns {
 				col, _ := columnFact(t, name)
 				shape, ok := columnTypedShape(c.Engine, col)
@@ -678,20 +690,18 @@ func pairDomainsAllowed(c Catalog, target string, shared bool) bool {
 					return refuse("%q on %q keys a large value %q", obj.Name, t.Name, name)
 				case ok && shape.neutral && shape.length < 0:
 					return refuse("%q on %q keys unbounded neutral text %q", obj.Name, t.Name, name)
-				case ok && (shape.neutral || shared && shape.kind == Text && shape.length > 0):
-					keyBytes += 2 * shape.length
-				default:
-					keyBytes += maxKeyColumnBytes
 				}
+				width, mysqlWidth := projectedWidths(shape, shared)
+				keyBytes += width
+				mysqlBytes += mysqlWidth
 			}
 			switch {
 			case obj.Kind == CheckObject:
 			case obj.Kind != ForeignObject && keyBytes > maxKeyBytes:
 				return refuse("%q on %q exceeds the key budget", obj.Name, t.Name)
-			case obj.Kind == ForeignObject && target == "mysql" && 2*keyBytes > maxMySQLKeyBytes:
-				// MySQL indexes every foreign key: 3072 bytes at four bytes
-				// a neutral character (twice the two-byte count above).
-				return refuse("%q on %q exceeds the MySQL foreign key budget", obj.Name, t.Name)
+			case target == "mysql" && mysqlBytes > maxMySQLKeyBytes:
+				// InnoDB also indexes the referencing side of foreign keys.
+				return refuse("%q on %q exceeds the MySQL index budget", obj.Name, t.Name)
 			}
 		}
 		for _, col := range t.ColumnFacts {

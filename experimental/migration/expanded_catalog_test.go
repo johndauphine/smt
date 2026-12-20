@@ -372,6 +372,15 @@ func TestGeneratedArithmeticDirections(t *testing.T) {
 				if len(program.gaps) != 0 || !strings.Contains(program.script(), quote("units")+" * ("+quote("price")+" + 1)") {
 					t.Fatal(program.script())
 				}
+				// This catalog qualifies for strict hybrid generation. An
+				// integer-only division still needs a cross-engine refusal.
+				div := cloneCatalog(c)
+				div.Tables[0].ColumnFacts[2].Computed = "units / 2"
+				div.Description = describeCatalog(div)
+				_, err = renderHybridProgram(div, profile, map[string]string{})
+				if (err == nil) != (source == target) {
+					t.Fatalf("strict integer division %s to %s: %v", source, target, err)
+				}
 			})
 		}
 	}

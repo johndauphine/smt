@@ -365,6 +365,14 @@ func convertProgramTable(source, target string, table Table, admitted map[hybrid
 			}
 		}
 		if generated != nil {
+			// Strict pairs keep the native expression, but a target engine
+			// can interpret the same arithmetic differently. Apply the same
+			// safety check used by adaptSharedColumn without changing the SQL.
+			if source != target && !shared {
+				if _, err := generated.ProjectGenerated(target); err != nil {
+					return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+				}
+			}
 			column.IsComputed, column.Generation = true, generated
 			column.ComputedPersisted = table.ColumnFacts[i].StoredComputed
 		}

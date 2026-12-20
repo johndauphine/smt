@@ -19,14 +19,20 @@ func reviewSharedCases(cases []Case, c Catalog, target EngineProfile) TestFeedba
 			for _, f := range t.ColumnFacts {
 				v, assigned := step.Values[f.Name]
 				predicate, selected := step.Where[f.Name]
-				if !assigned && !selected {
-					continue
-				}
 				s, _ := columnTypedShape(c.Engine, f)
+				if !assigned && step.Op == Insert && f.HasDefault {
+					// The database supplies an omitted temporal literal. Apply
+					// the same bounds as for a value written by the test author.
+					if d, ok := typedDefault(c.Engine, s, f.Default); ok && !d.clock &&
+						(s.kind == Date || s.kind == Time || s.kind == LocalTimestamp) {
+						v = Value{Kind: s.kind, Text: strings.TrimPrefix(d.label, string(s.kind)+":")}
+						assigned = true
+					}
+				}
 				// Generated identities can select their own row. Only an
 				// assignment would override the generator.
-				badValue := assigned && (f.Identity != nil || !sharedValueFits(s, v, target.Engine))
-				badKey := selected && !sharedValueFits(s, predicate, target.Engine)
+				badValue := assigned && (f.Identity != nil || !sharedInputFits(c, s, v, target.Engine))
+				badKey := selected && !sharedInputFits(c, s, predicate, target.Engine)
 				if target.SharedInserts && step.Op != Insert || badValue || badKey {
 					issue := "outside_shared_insert_domain"
 					if target.SharedWrites {
@@ -38,6 +44,20 @@ func reviewSharedCases(cases []Case, c Catalog, target EngineProfile) TestFeedba
 		}
 	}
 	return TestFeedback{}
+}
+
+// A reference bypasses the literal precision check. Both databases could
+// round the same value, so require a lossless binding before compilation.
+func sharedInputFits(c Catalog, s typedShape, v Value, engine string) bool {
+	if v.Kind == Reference && (s.kind == LocalTimestamp || s.kind == OffsetTimestamp || s.kind == Time) {
+		t, _ := c.table(v.From)
+		col, _ := columnFact(t, v.Column)
+		origin, ok := columnTypedShape(c.Engine, col)
+		if !ok || origin.kind != s.kind || origin.timeScale > s.timeScale {
+			return false
+		}
+	}
+	return sharedValueFits(s, v, engine)
 }
 
 func sharedValueFits(s typedShape, v Value, engine string) bool {

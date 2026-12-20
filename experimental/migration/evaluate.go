@@ -108,6 +108,11 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 			a.Stage, a.Issue = StageBuild, "target_build_rejected"
 			return a, nil
 		}
+		if a.Build.Fidelity == FidelityDifference && names.Profile.sharedProjection() {
+			// The projection is a prerequisite for all writes, including
+			// setup and independent controls. Keep the failed build as evidence.
+			break
+		}
 		if reference[i].Issue != "" {
 			issue = reference[i].Issue
 		}
@@ -202,6 +207,11 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 	}
 	if build.Fidelity == BuildRejected {
 		return nil, "build_rejected", nil
+	}
+	if build.Fidelity == FidelityDifference && req.Names.Profile.sharedProjection() {
+		// A shared binding is only valid against the checked projection.
+		// Stop before both Observe and the independent prefix rehearsal.
+		return nil, "target_catalog_differs", nil
 	}
 	call := test
 	call.Case = cloneCase(test.Case)

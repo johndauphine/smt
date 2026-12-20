@@ -266,6 +266,7 @@ func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) 
 		return false
 	}
 	insertCounts := make(map[string]int)
+	exactClocks := connectedClocks(catalog, c)
 	for i, action := range c.Steps {
 		table, ok := catalog.table(action.Table)
 		setupInsert := action.Op == Insert && i < len(c.Steps)-1
@@ -305,6 +306,14 @@ func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) 
 		}
 		for part, fields := range []map[string]Value{action.Values, action.Where} {
 			for column, value := range fields {
+				// A presence-only timestamp in the recorded snapshot is a
+				// sentinel, never the actual value of the inserted row.
+				if value.Kind == Reference && !exactClocks[[2]string{value.From, value.Column}] {
+					from, _ := catalog.table(value.From)
+					if f, ok := columnFact(from, value.Column); ok && columnClockDefault(catalog.Engine, f) {
+						return false
+					}
+				}
 				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) || !actionValueAllowed(catalog.Engine, table, column, value) ||
 					!referenceTypeAllowed(catalog, table, column, value) && !(part == 1 && connected(c) && ownGeneratedSelector(catalog.Engine, table, column, value)) {
 					return false

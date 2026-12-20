@@ -9,7 +9,7 @@ import (
 )
 
 func TestGeneratedProjection(t *testing.T) {
-	input := func(n string) bool { return n == "price" || n == "quantity" }
+	input := func(n string) (bool, bool) { return n == "price" || n == "quantity", true }
 	quote := func(n string) string { return "[" + n + "]" }
 	original, err := ParseGenerated(`price * (quantity / (100)::numeric)`, Postgres, input)
 	if err != nil {
@@ -32,6 +32,23 @@ func TestGeneratedProjection(t *testing.T) {
 			if _, err = g.ProjectGenerated(MySQL); err == nil {
 				t.Fatal("discarded a nonliteral cast", raw)
 			}
+		}
+	}
+}
+
+func TestGeneratedIntegerDivisionProjection(t *testing.T) {
+	for _, raw := range []string{
+		"price * ((1)::numeric / (2)::numeric)",
+		"price * (units / (2)::numeric)",
+		"price * ((1)::numeric / units)",
+		"price * (units / 2)",
+	} {
+		g, err := ParseGenerated(raw, Postgres, func(n string) (bool, bool) { return n == "units" || n == "price", n == "price" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.ProjectGenerated(MSSQL); err == nil {
+			t.Errorf("unproven division projected: %s", raw)
 		}
 	}
 }

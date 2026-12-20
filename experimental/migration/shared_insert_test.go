@@ -5,6 +5,9 @@ package migration
 // declarations, constraints and the evidence behind it.
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +46,82 @@ func assertSharedBuild(t *testing.T, c, seen Catalog, names NameMap, pass bool) 
 	got, err := compareScratchCatalog(c, seen, names, true, nil)
 	if err != nil || (got.Fidelity == FidelityPass) != pass || jsonDigest(seen) != before {
 		t.Fatalf("read-back %+v %v (want pass %t)", got, err, pass)
+	}
+}
+
+// A shared-domain failure is structural. Opening a second session or
+// trying the test writes can obscure which catalog check failed.
+type sharedMismatch struct {
+	opened, observed, closed int
+	closeErr                 error
+}
+
+func (*sharedMismatch) Validate(context.Context, ValidationRequest) (bool, error) { return true, nil }
+
+func (s *sharedMismatch) Open(context.Context, ScratchRequest) (ScratchSession, Build, error) {
+	s.opened++
+	return s, Build{Fidelity: FidelityDifference, CatalogKey: "different", Detail: "invalid shared projection"}, nil
+}
+
+func (s *sharedMismatch) Observe(context.Context, FrozenCase) ([]StepObservation, error) {
+	s.observed++
+	return nil, errors.New("must refuse before observation")
+}
+
+func (s *sharedMismatch) Close(context.Context) error {
+	s.closed++
+	return s.closeErr
+}
+
+func TestSharedMismatchStopsBeforeWrites(t *testing.T) {
+	for _, writes := range []bool{false, true} {
+		names := NameMap{Profile: EngineProfile{Engine: "mysql", SharedInserts: !writes, SharedWrites: writes}}
+		test := FrozenCase{Case: Case{ID: "steps", Steps: []Action{{Op: Insert}, {Op: Insert}}}}
+		for _, cleanup := range []error{nil, errors.New("uncertain")} {
+			s := &sharedMismatch{closeErr: cleanup}
+			a, err := evaluateAttempt(t.Context(), s, names, Catalog{}, []FrozenCase{test, test}, make([]ReferenceResult, 2), "candidate", nil)
+			if s.opened != 1 || s.observed != 0 || s.closed != 1 || len(a.Cases) != 0 || a.Build.Detail != "invalid shared projection" {
+				t.Fatalf("shared writes=%t: unexpected sessions %+v, attempt %+v", writes, s, a)
+			}
+			if cleanup != nil {
+				var stop *RunError
+				if !errors.As(err, &stop) || stop.Stage != StageCleanup {
+					t.Fatalf("cleanup failure lost: %v", err)
+				}
+			} else if err != nil || a.Stage != StageStructure || a.Issue != "target_catalog_differs" {
+				t.Fatalf("lost structural verdict: %+v %v", a, err)
+			}
+		}
+	}
+}
+
+func TestSharedBinaryStorageBudgets(t *testing.T) {
+	c := Catalog{Engine: "mysql", Tables: []Table{{Name: "items",
+		Objects: []CatalogObject{{Kind: PrimaryObject, Name: "pk", Columns: []string{"code"}}}}}}
+	tbl := &c.Tables[0]
+	for _, n := range []int64{900, 901, 1000} {
+		tbl.ColumnFacts = []ColumnFact{{Name: "code", NativeType: fmt.Sprintf("varbinary(%d)", n), Length: pointer(n)}}
+		if pairDomainsAllowed(c, "mssql", true) != (n == 900) {
+			t.Errorf("incorrect SQL Server binary key budget for %d bytes", n)
+		}
+	}
+	c.Engine = "mssql"
+	tbl.Objects[0].Kind = ForeignObject
+	for _, n := range []int64{3072, 3073} {
+		tbl.ColumnFacts = []ColumnFact{{Name: "code", NativeType: "varbinary", Length: pointer(n)}}
+		if pairDomainsAllowed(c, "mysql", true) != (n == 3072) {
+			t.Errorf("incorrect MySQL binary foreign key budget for %d bytes", n)
+		}
+	}
+	tbl.Objects, tbl.ColumnFacts = nil, nil
+	for i := range 9 {
+		tbl.ColumnFacts = append(tbl.ColumnFacts, ColumnFact{Name: fmt.Sprintf("col%d", i), NativeType: "varbinary", Length: pointer(8000)})
+		if pairDomainsAllowed(c, "mysql", true) != (i < 7) {
+			t.Errorf("incorrect row budget for %d binary columns", i+1)
+		}
+	}
+	if !pairDomainsAllowed(c, "mssql", true) {
+		t.Error("same-engine row should use native budget")
 	}
 }
 
