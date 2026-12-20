@@ -21,7 +21,9 @@ func TestLocalModelTimeoutBound(t *testing.T) {
 		policy bool
 	}{
 		{"local 20 minutes", local, 20 * time.Minute, false},
+		{"local exactly 30 minutes", local, 30 * time.Minute, false},
 		{"local 31 minutes", local, 31 * time.Minute, true},
+		{"IPv6 loopback 20 minutes", withEndpoint(local, "http://[::1]:1234/v1"), 20 * time.Minute, false},
 		{"cloud 3 minutes", cloud, 3 * time.Minute, false},
 		{"cloud 4 minutes", cloud, 4 * time.Minute, true},
 	}
@@ -34,4 +36,10 @@ func TestLocalModelTimeoutBound(t *testing.T) {
 			t.Errorf("%s: refused = %t, want %t (err %v)", tc.name, refused, tc.policy, err)
 		}
 	}
+}
+
+// withEndpoint returns opts with its route pointed at endpoint.
+func withEndpoint(opts HTTPModelOptions, endpoint string) HTTPModelOptions {
+	opts.Route.Endpoint = endpoint
+	return opts
 }

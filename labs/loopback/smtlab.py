@@ -879,6 +879,14 @@ def parse_report(text: str) -> dict:
     return result
 
 
+def local_timeout(text: str) -> int:
+    """Parse --local-timeout, refusing values SMT would reject at run time."""
+    value = int(text)
+    if not 1 <= value <= 1800:
+        raise argparse.ArgumentTypeError("must be between 1 and 1800 seconds")
+    return value
+
+
 def run_uses_remote_model(run_dir: Path) -> bool:
     """True when a run's roles name a cloud provider entry."""
     text = (run_dir / "migration.yaml").read_text()
@@ -966,8 +974,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--claude-model", default="claude-opus-5-5", help="Anthropic model id")
     # SMT allows a local model up to 30 minutes per request; large suites
     # from local models can take several minutes to write.
-    t.add_argument("--local-timeout", type=int, default=1800,
-                   help="seconds per local model request (SMT allows at most 1800)")
+    t.add_argument("--local-timeout", type=local_timeout, default=1800,
+                   help="seconds per local model request, 1 to 1800 (SMT's limit)")
     t.add_argument("--openai-model", default="gpt-5", help="OpenAI model id (Responses API)")
     t.add_argument("--max-attempts", type=int, default=3)
     t.add_argument("--max-output-tokens", type=int, default=16384)

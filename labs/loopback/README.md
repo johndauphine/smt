@@ -89,8 +89,17 @@ Each attempt keeps its own data directory and transcript under
 sweep records SMT's own report fields in `summary.json`: verdict, stop
 code, catalog gaps by reason, gaps found, verified and unverified, and
 translator calls. It never retries, edits or selects anything itself. A
-sweep over runs whose roles name `claude-migration` sends source DDL (no
-data) to Anthropic and refuses to start without `--allow-remote`.
+sweep over runs whose roles name `claude-migration` or `openai-migration`
+sends source DDL (no data) to Anthropic or OpenAI and refuses to start
+without `--allow-remote`. SMT reads their keys from `ANTHROPIC_API_KEY`
+and `OPENAI_API_KEY` at call time; `trust --claude-model` and
+`--openai-model` choose the models.
+
+`trust --local-timeout` sets how long SMT waits for one local model
+request: up to 1800 seconds, the default. Cloud requests keep SMT's
+three-minute bound. A run can make several model calls (test author,
+translator, repairs and corrections), so with a slow local model one run,
+and a sweep, can take far longer than with a cloud model.
 
 ## Reduced fixtures
 
