@@ -36,41 +36,83 @@ func irCheckDescription(engine string, table Table, definition string) (string, 
 
 // irCheckSQL renders a CHECK definition that the numeric term grammar
 // (parseCatalogCheck) refuses through the expression IR, in the engine's
-// own dialect. It refuses unless the predicate parses closed and every
-// column it names is a column of the table. column renders each such
-// column, so a caller can write bound scratch names or projected names.
+// own dialect, within the fallback scope described in check_canonical.go.
+// column renders each referenced column, so a caller can write bound
+// scratch names. Anything outside the scope refuses.
 func irCheckSQL(engine string, table Table, definition string, column func(string) (string, bool)) (string, bool) {
+	n, columns, ok := irCheckParse(engine, table, definition, column)
+	if !ok {
+		return "", false
+	}
+	dialect := driver.Canonicalize(engine)
+	quote := func(name string) string {
+		col, _ := columns(name)
+		return col.name
+	}
+	text, err := expr.Render(n, expr.Opts{Target: dialect, Source: dialect, Kind: "check", Columns: irColumnInfo(engine, table), QuoteIdent: quote})
+	return text, err == nil
+}
+
+// irCheckCanonical is the read-back form of an IR check: the canonical
+// serialisation with projected names, equal across engines for
+// equivalently stored predicates.
+func irCheckCanonical(engine string, table Table, definition string, project func(string) (string, bool)) (string, bool) {
+	n, columns, ok := irCheckParse(engine, table, definition, project)
+	if !ok {
+		return "", false
+	}
+	return canonicalCheck(n, columns)
+}
+
+// irCheckParse parses a definition into a closed IR tree within the
+// fallback scope. columns resolves each identifier to its in-scope column
+// with the caller's name; the canonical pass proves every node is in scope.
+func irCheckParse(engine string, table Table, definition string, name func(string) (string, bool)) (expr.Node, func(string) (checkColumn, bool), bool) {
 	definition = strings.TrimSpace(definition)
 	if len(definition) > 5 && strings.EqualFold(definition[:5], "CHECK") {
 		definition = definition[5:]
 	}
-	dialect := driver.Canonicalize(engine)
-	n := expr.ParseCheck(definition, dialect)
+	n := expr.ParseCheck(definition, driver.Canonicalize(engine))
 	if n == nil || !expr.Closed(n) {
-		return "", false
+		return nil, nil, false
 	}
+	boolean := false
+	columns := func(ident string) (checkColumn, bool) {
+		for _, col := range table.ColumnFacts {
+			if !strings.EqualFold(col.Name, ident) {
+				continue
+			}
+			shape, ok := columnTypedShape(engine, col)
+			if !ok || (shape.kind != Text && shape.kind != Boolean) {
+				return checkColumn{}, false
+			}
+			text, ok := name(col.Name)
+			if shape.kind == Boolean {
+				boolean = true
+			}
+			return checkColumn{name: text, boolean: shape.kind == Boolean}, ok
+		}
+		return checkColumn{}, false
+	}
+	// The canonical pass walks every node, so a reference outside the
+	// table, an out-of-scope column or node refuses the whole predicate.
+	if _, ok := canonicalCheck(n, columns); !ok {
+		return nil, nil, false
+	}
+	if !checkCastsAllowed(engine, definition, boolean) {
+		return nil, nil, false
+	}
+	return n, columns, true
+}
+
+// irColumnInfo gives the renderer each column's Boolean/Textual class.
+func irColumnInfo(engine string, table Table) map[string]expr.ColInfo {
 	columns := make(map[string]expr.ColInfo, len(table.ColumnFacts))
 	for _, col := range table.ColumnFacts {
 		shape, _ := columnTypedShape(engine, col)
 		columns[strings.ToLower(col.Name)] = expr.ColInfo{Boolean: shape.kind == Boolean, Textual: shape.kind == Text}
 	}
-	unknown := false
-	quote := func(name string) string {
-		for _, col := range table.ColumnFacts {
-			if strings.EqualFold(col.Name, name) {
-				if text, ok := column(col.Name); ok {
-					return text
-				}
-				break
-			}
-		}
-		// A reference outside the table, or one with no binding, refuses
-		// the whole predicate rather than passing its text through.
-		unknown = true
-		return ""
-	}
-	text, err := expr.Render(n, expr.Opts{Target: dialect, Source: dialect, Kind: "check", Columns: columns, QuoteIdent: quote})
-	return text, err == nil && !unknown
+	return columns
 }
 
 func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
@@ -126,7 +168,9 @@ func describeForModel(c Catalog, admitted map[hybridSite]bool) (string, error) {
 					// neutral text or boolean checks that assessFacts
 					// admitted, are described in the expression IR's own
 					// rendering when they parse closed.
-					text, ok := irCheckDescription(c.Engine, *table, o.Definition)
+					// The original facts: the copy's collations are already
+					// the "neutral" marker, which has no typed shape.
+					text, ok := irCheckDescription(c.Engine, c.Tables[i], o.Definition)
 					if !ok {
 						return "", fmt.Errorf("check %q on %q: %w", o.Name, table.Name, err)
 					}

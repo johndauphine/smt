@@ -532,7 +532,7 @@ func TestNeutralCheckDescription(t *testing.T) {
 		for _, table := range shape {
 			for _, object := range table.Objects {
 				for _, check := range object.Checks {
-					found = found || strings.HasPrefix(check, "expr:") && strings.Contains(check, "'open'")
+					found = found || strings.HasPrefix(check, "expr:") && strings.Contains(check, `s:"open"`)
 				}
 			}
 		}
@@ -544,6 +544,62 @@ func TestNeutralCheckDescription(t *testing.T) {
 		c.Description = describeCatalog(c)
 		if _, err := hybridDescription(c); err == nil {
 			t.Errorf("%s: an unparsed predicate was described", engine)
+		}
+	}
+}
+
+// TestIRCheckCanonicalStoredForms pins that read-back compares an IR check
+// on its canonical form, equal for the text each engine actually stores
+// for one predicate, and that out-of-scope predicates refuse (review B1,
+// B2 and S1 on the scratch-copy fix).
+func TestIRCheckCanonicalStoredForms(t *testing.T) {
+	table := func(engine string) Table {
+		c := neutralCommerce(engine, "source")
+		table := c.Tables[0]
+		table.ColumnFacts[2].Name = "status"
+		return table
+	}
+	identity := func(name string) (string, bool) { return name, true }
+	want := `in(c:"status";s:"closed",s:"open")`
+	stored := map[string][]string{
+		"postgres": {
+			`CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'closed'::character varying])::text[])))`,
+			`CHECK (((status)::text = ANY (ARRAY[('open'::character varying)::text, ('closed'::character varying)::text])))`,
+			`CHECK ((((status)::text = 'open'::text) OR ((status)::text = 'closed'::text)))`,
+		},
+		"mssql": {`([status]='open' OR [status]='closed')`, `([status]='closed' OR [status]='open')`},
+		"mysql": {"(`status` in (_utf8mb4'open',_utf8mb4'closed'))", "(`status` in ('closed','open'))"},
+	}
+	for engine, forms := range stored {
+		for _, form := range forms {
+			got, ok := irCheckCanonical(engine, table(engine), form, identity)
+			if !ok || got != want {
+				t.Errorf("%s %s: canonical %q %v, want %q", engine, form, got, ok, want)
+			}
+		}
+	}
+	// A comma inside a literal stays one value.
+	got, ok := irCheckCanonical("mssql", table("mssql"), `([status]='a,b' OR [status]='c')`, identity)
+	if !ok || got != `in(c:"status";s:"a,b",s:"c")` {
+		t.Errorf("comma literal: %q %v", got, ok)
+	}
+	refused := map[string][]string{
+		"postgres": {
+			`CHECK (((status)::integer > 5))`,                         // a lossy cast
+			`CHECK (((status)::character varying(5) = 'open'::text))`, // a truncating cast
+			`CHECK ((customer_id > 5))`,                               // a numeric column: the term grammar's job
+			`CHECK ((status ~~ 'o%'::text))`,                          // LIKE is outside the fallback scope
+		},
+		"mssql": {`([status]=[missing])`, `([status] IN (SELECT 1))`},
+	}
+	for engine, forms := range refused {
+		for _, form := range forms {
+			if got, ok := irCheckCanonical(engine, table(engine), form, identity); ok {
+				t.Errorf("%s %s: admitted as %q", engine, form, got)
+			}
+			if got, ok := irCheckSQL(engine, table(engine), form, identity); ok {
+				t.Errorf("%s %s: rendered as %q", engine, form, got)
+			}
 		}
 	}
 }

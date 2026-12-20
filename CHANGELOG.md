@@ -110,6 +110,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   expression IR when they parse closed. Debug logs name the refusing
   object for the model description, the hybrid skeleton render and the
   typed-pair check.
+- **IR checks in the source scratch copy** (phase 5). The source scratch
+  copy and its read-back now rebuild the CHECK predicates the model
+  description admits through the expression IR, which live CRM runs
+  stopped on. The fallback is narrow: Text or Boolean columns only,
+  literals, comparisons, IN, AND/OR/NOT and IS NULL, and on PostgreSQL
+  only lossless text casts. Read-back compares a canonical form, so an IN
+  list stored as `= ANY (ARRAY[...])` or as an OR chain compares equal.
+  Debug logs (`--verbosity debug`) now record why a scratch database
+  could not open and the provider's error text; both can name lab
+  connection identities.
 - **Reduced lab fixtures** (phase 5). `labs/loopback/smtlab.py reduce`
   builds copies of the lab fixtures with exactly what SMT refuses
   removed, logging each change, for the live model runs.

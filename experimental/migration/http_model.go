@@ -256,9 +256,10 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
 	if reply.StatusCode != http.StatusOK {
-		// The provider's own error text, capped, so an operator can tell
-		// an oversized prompt or a rejected setting from a real refusal.
-		logging.Debug("model provider status %d: %.300s", reply.StatusCode, raw)
+		// The provider's own error text, capped at 300 bytes and quoted so
+		// it cannot forge log lines, so an operator can tell an oversized
+		// prompt, a rejected setting or an empty balance from a refusal.
+		logging.Debug("model provider status %d: %q", reply.StatusCode, raw[:min(len(raw), 300)])
 		return response, statusFailure(reply.StatusCode, raw)
 	}
 	if len(raw) > maxModelEnvelope {

@@ -510,8 +510,9 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				terms, err := parseCatalogCheck(c.Engine, t, obj.Definition)
 				if err != nil {
 					// The same IR fallback as the copy, compared on its
-					// rendering with projected names on both sides.
-					text, ok := irCheckSQL(c.Engine, t, obj.Definition, func(col string) (string, bool) {
+					// canonical form with projected names, so engines that
+					// store an equivalent predicate differently agree.
+					text, ok := irCheckCanonical(c.Engine, t, obj.Definition, func(col string) (string, bool) {
 						return project("column", t.Name, col)
 					})
 					if !ok {
