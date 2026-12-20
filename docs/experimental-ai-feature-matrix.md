@@ -483,7 +483,7 @@ Findings from building the copies:
 - **MySQL `AUTO_INCREMENT`:** it always reads as an incomplete identity,
   because the catalog does not report its seed and increment.
 
-## Live batch 1 (milestone 5, in progress)
+## Live batch 1 (milestone 5)
 
 These runs use the reduced copies, hybrid generation and three runs per
 direction. The Anthropic model is Claude Opus 5.5. The local model is
@@ -533,6 +533,80 @@ Known limits that fail closed:
   - integer arithmetic can overflow on one engine and not another;
   - UPPER and LOWER on non-ASCII text are compared on their structure,
     not on what they return.
+
+## Live batches 2–6 (milestone 5)
+
+Owner decisions made during these batches:
+
+- **Model roles.** The goal is to test SMT, not the models. So one strong
+  cloud model fills both roles (translator and test author): Claude Opus
+  5.5, then OpenAI gpt-6.3-astra. The owner dropped the requirement for a
+  local model after three local models failed (below).
+- **Widening.** Across engines, a target integer or text type that holds
+  every source value matches (for example `INT UNSIGNED`→`bigint`,
+  `TINYTEXT`→`text`). Signed MySQL `tinyint` renders as `SMALLINT` on SQL
+  Server, whose `tinyint` is unsigned.
+- **MySQL→MySQL is deferred** as a known limit. The scratch builder role
+  holds no ALTER privilege, and adding a foreign key or check with
+  `ALTER TABLE` needs it. The INDEX grant was added (owner approval), so
+  `CREATE INDEX` now builds.
+- **SQL Server multiple cascade paths are refused** with the foreign keys
+  named, before any DDL runs (owner choice: "refuse with clear error").
+
+### OpenAI gpt-6.3-astra, both roles (current build)
+
+Three runs per direction.
+
+| Direction | Verified first attempt / recovered / failed | Gaps found / verified / unverified | Translator calls per run |
+|---|---|---|---|
+| Northwind SQL Server→SQL Server | 3 / 0 / 0, plus 1 probe verified | 0 / 0 / 0 | 0 |
+| CRM MySQL→SQL Server | 3 / 0 / 0 | 1 / 1 / 0 | 1 |
+| CRM MySQL→PostgreSQL | 3 / 0 / 0 | 1 / 1 / 0 | 1 |
+| Sakila MySQL→SQL Server | 0 / 0 / 3 | 0 / 0 / 0 | 0 |
+
+- No run needed an automatic recovery, and SMT rejected none of the model's
+  test sets.
+- Sakila→SQL Server failed to build: `film` references `language` twice,
+  both `ON UPDATE CASCADE`, and SQL Server refuses multiple cascade paths
+  (error 1750). SMT now refuses this schema up front, naming both keys.
+  It stays unverified until the source changes one key to `NO ACTION`.
+
+### Claude Opus 5.5, both roles
+
+| Batch | Direction | Result | Cause |
+|---|---|---|---|
+| 2 | Pagila PostgreSQL→PostgreSQL | 3 / 0 / 0 verified | |
+| 2 | CRM PostgreSQL→PostgreSQL | 0 / 0 / 3 | SMT rejected 2 test sets (more than one insert per table); the source rejected the third's setup |
+| 2 | Northwind SQL Server→SQL Server | 0 / 0 / 3 | Clustered key storage differed (SMT fault, fixed in af9ff88 and d8e4370); one test set rejected |
+| 2 | Sakila MySQL→SQL Server, MySQL→MySQL | 0 / 0 / 6 | `RESTRICT` on SQL Server, unsigned widening, the missing INDEX grant (SMT faults, fixed) |
+| 3 | CRM MySQL→SQL Server, →PostgreSQL, →MySQL | 0 / 0 / 9 | Widening of unsigned integers and `TINYTEXT` (fixed in d5c5049); MySQL→MySQL hit the ALTER limit |
+| 4 | 9 runs | not scored | Anthropic credits ran out (reported as `test_author_policy`); Northwind stopped on a render prefix check, fixed in d8e4370 |
+
+Each CRM run with a MySQL source found its one gap, and the translator
+answered in one call. The failures were SMT faults or a billing stop, not
+translation errors. Every fault above was fixed and reviewed before the
+OpenAI batch, which ran on the fixed build.
+
+### Local models (LM Studio)
+
+| Model | Runs | Result |
+|---|---|---|
+| gemma 4 26B | 12 (batch 5) | 0 verified: SMT rejected 11 test sets (`expected_one_insert_per_table`, `duplicate_column`); 1 timed out at 180 s |
+| gemma 4 31B | 1 probe | Test set rejected (`invalid_action_or_scope`) after about 8 minutes |
+| Muse Glimmer 1.5 | 1 probe | Test set rejected (`expected_one_insert_per_table`) after about 5 minutes |
+
+Local endpoints may now wait up to 30 minutes per request (cloud endpoints
+stay at 3), so a slow local model is no longer cut off. The local models
+finished but wrote test sets that break SMT's insert-only contract.
+
+### Known gaps recorded for follow-up
+
+- SQL Server `tinyint` to a MySQL signed `TINYINT` loses 128–255.
+- `smt sync` can add a foreign key that makes a second SQL Server cascade
+  path with keys already on the target; only `create` and the experimental
+  program check.
+- Anthropic billing errors read as `test_author_policy`, and OpenAI
+  `model_not_found` reads as `test_author_unavailable`.
 
 ## Offset timestamps
 
