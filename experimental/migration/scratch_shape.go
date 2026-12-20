@@ -721,6 +721,10 @@ var pairedTyped = regexp.MustCompile(`^([A-Za-z]+)\((-?[0-9]+),([0-9]+)\)$`)
 // textHolds reports whether an observed text domain holds every value of
 // the expected bounded one: unbounded, or at least as long, with the same
 // kind and scale. Other typed kinds must match exactly.
+//
+// Comparing lengths across engines is sound only because bounded text pairs
+// must be neutral (typedPairAllowed refuses other bounded text): neutral
+// values are ASCII, so byte and character lengths agree.
 func textHolds(want, got string) bool {
 	w, g := pairedTyped.FindStringSubmatch(want), pairedTyped.FindStringSubmatch(got)
 	if w == nil || g == nil || w[1] != fmt.Sprint(Text) || g[1] != w[1] || w[3] != g[3] {

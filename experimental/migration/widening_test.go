@@ -65,3 +65,23 @@ func TestAcceptWideningMatchesByPosition(t *testing.T) {
 		t.Error("narrowed column b was accepted")
 	}
 }
+
+// TestProgramCheckAcceptsSQLServerKeyStorage pins that the deterministic
+// program check admits the SQL Server key storage the renderer keeps SQL
+// Server to SQL Server, and still refuses it on other engines.
+func TestProgramCheckAcceptsSQLServerKeyStorage(t *testing.T) {
+	table := programStatement{kind: programTable, table: "Region", object: "Region", primary: "pk_Region",
+		sql: "CREATE TABLE [Region] (\n    [RegionID] INT NOT NULL,\n    CONSTRAINT [pk_Region] PRIMARY KEY NONCLUSTERED ([RegionID])\n)"}
+	if err := checkProgramStatement("mssql", table); err != nil {
+		t.Errorf("NONCLUSTERED primary key refused: %v", err)
+	}
+	index := programStatement{kind: programIndex, table: "Region", object: "ix_r",
+		sql: "CREATE CLUSTERED INDEX [ix_r] ON [Region] ([RegionID])"}
+	if err := checkProgramStatement("mssql", index); err != nil {
+		t.Errorf("CLUSTERED index refused: %v", err)
+	}
+	index.sql = "CREATE CLUSTERED INDEX `ix_r` ON `Region` (`RegionID`)"
+	if err := checkProgramStatement("mysql", index); err == nil {
+		t.Error("CLUSTERED index accepted on MySQL")
+	}
+}

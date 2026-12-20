@@ -808,6 +808,10 @@ func checkProgramStatement(engine string, s programStatement) error {
 	case programIndex:
 		on := " ON " + q(s.table) + " ("
 		prefixes = []string{"CREATE INDEX " + q(s.object) + on, "CREATE UNIQUE INDEX " + q(s.object) + on}
+		if engine == "mssql" {
+			// SQL Server to SQL Server keeps a clustered index's storage.
+			prefixes = append(prefixes, "CREATE CLUSTERED INDEX "+q(s.object)+on, "CREATE UNIQUE CLUSTERED INDEX "+q(s.object)+on)
+		}
 	case programForeign:
 		prefixes = []string{"ALTER TABLE " + q(s.table) + " ADD CONSTRAINT " + q(s.object) + " FOREIGN KEY ("}
 	case programCheck:
@@ -829,7 +833,10 @@ func checkProgramStatement(engine string, s programStatement) error {
 		if tail != "" && (engine != "mysql" || tail != mysqlTableOptions) {
 			return fmt.Errorf("%w: unexpected text after the column list", errProgramLexical)
 		}
-		if s.primary != "" && !strings.Contains(s.sql[:closing], "CONSTRAINT "+q(s.primary)+" PRIMARY KEY (") {
+		primary := "CONSTRAINT " + q(s.primary) + " PRIMARY KEY ("
+		// SQL Server to SQL Server keeps a NONCLUSTERED primary key.
+		nonclustered := engine == "mssql" && strings.Contains(s.sql[:closing], "CONSTRAINT "+q(s.primary)+" PRIMARY KEY NONCLUSTERED (")
+		if s.primary != "" && !strings.Contains(s.sql[:closing], primary) && !nonclustered {
 			return fmt.Errorf("%w: primary key name differs from the bound name", errProgramLexical)
 		}
 	case programIndex, programCheck:

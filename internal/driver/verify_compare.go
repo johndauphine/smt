@@ -166,7 +166,22 @@ func renderedCanonicalType(col Column, sourceDialect, targetDialect string) (str
 	if err != nil {
 		return "", false
 	}
+	if SQLServerSignedTinyInt(ct, sourceDialect, targetDialect) {
+		typ = "SMALLINT"
+	}
 	return typ, true
+}
+
+// SQLServerSignedTinyInt reports whether the renderer writes a canonical
+// type as SMALLINT instead of TINYINT: a signed 8-bit integer from a known
+// source other than SQL Server (MySQL TINYINT, -128..127) going to SQL
+// Server, whose tinyint holds 0..255 only. The renderer and the comparator
+// both call it, so they agree on the expected type. An unknown or SQL
+// Server source keeps TINYINT.
+func SQLServerSignedTinyInt(ct canonical.CanonicalType, sourceDialect, targetDialect string) bool {
+	source := strings.ToLower(Canonicalize(strings.TrimSpace(sourceDialect)))
+	target := strings.ToLower(Canonicalize(strings.TrimSpace(targetDialect)))
+	return target == "mssql" && ct.Kind == canonical.TinyInt && !ct.Unsigned && source != "" && source != "mssql"
 }
 
 func normalizeRenderedType(s string) string {

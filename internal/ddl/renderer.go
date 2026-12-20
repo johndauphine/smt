@@ -80,7 +80,8 @@ import (
 // "22": SQL Server targets write a RESTRICT foreign-key action as NO ACTION,
 // which SQL Server accepts and enforces the same way; SQL Server to SQL
 // Server runs keep NONCLUSTERED primary keys and CLUSTERED indexes. A
-// signed MySQL or PostgreSQL tinyint renders as SMALLINT on SQL Server.
+// signed tinyint from a non-SQL Server source (e.g. MySQL) renders as
+// SMALLINT on SQL Server.
 const RendererVersion = "22"
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
@@ -1295,11 +1296,9 @@ func (r Renderer) validateClickHousePrimaryKey(t *driver.Table) error {
 func (r Renderer) canonicalColumnType(col driver.Column, dt, target string) (string, error) {
 	ct := canonical.ToCanonical(dt, driver.MetaOf(col), r.source)
 	typ, warnings, err := canonical.FromCanonicalWithWarnings(ct, target, canonical.RenderOpts{IsIdentity: col.IsIdentity})
-	if err == nil && target == "mssql" && ct.Kind == canonical.TinyInt && !ct.Unsigned &&
-		r.source != "" && r.source != "mssql" {
-		// SQL Server tinyint holds 0..255 only. A signed 8-bit source (MySQL
-		// TINYINT, -128..127) needs SMALLINT to keep its negative values. An
-		// unknown or SQL Server source keeps the legacy TINYINT.
+	if err == nil && driver.SQLServerSignedTinyInt(ct, r.source, target) {
+		// SQL Server tinyint holds 0..255 only; a signed 8-bit source needs
+		// SMALLINT to keep its negative values. Shared with the comparator.
 		typ = "SMALLINT"
 	}
 	switch {
