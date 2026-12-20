@@ -97,14 +97,6 @@ func (o *Orchestrator) renderDDLPlan(ctx context.Context, runID string) (schemad
 	if err := driver.CheckIdentifierCollisions(renderer.targetType, o.tables); err != nil {
 		return schemadiff.Plan{}, err
 	}
-	// SQL Server refuses foreign keys that form a cascading cycle or a
-	// second cascade path between two tables. Refuse up front with the keys
-	// named rather than fail mid-apply with error 1750.
-	if o.config.Migration.CreateForeignKeys {
-		if err := driver.CheckSQLServerCascadePaths(renderer.targetType, o.tables); err != nil {
-			return schemadiff.Plan{}, err
-		}
-	}
 
 	plan := schemadiff.Plan{}
 	if ddl, err := renderer.ddlRenderer.CreateSchemaDDL(); err != nil {
@@ -315,12 +307,17 @@ func (o *Orchestrator) renderCreateForeignKeyStatements(ctx context.Context, run
 	_ = o.state.UpdatePhase(runID, string(TaskCreateFKs))
 	logging.Info("[%s] loading and rendering foreign keys (concurrency=%d)", TaskCreateFKs, o.aiConcurrency())
 	results := make([][]schemadiff.Statement, len(o.tables))
+	// loaded keeps each table with the foreign keys loaded for it, so the
+	// cascade-path check below sees every key in every profile (the legacy
+	// profile loads keys only here, into per-goroutine copies).
+	loaded := make([]driver.Table, len(o.tables))
 
 	if err := runParallel(ctx, o.tables, o.aiConcurrency(), func(ctx context.Context, i int, t source.Table) error {
 		t.ForeignKeys = nil
 		if err := o.source.LoadForeignKeys(ctx, &t); err != nil {
 			return fmt.Errorf("loading FKs for %s: %w", t.Name, err)
 		}
+		loaded[i] = t
 		stmts := make([]schemadiff.Statement, 0, len(t.ForeignKeys))
 		for j := range t.ForeignKeys {
 			fk := t.ForeignKeys[j]
@@ -342,6 +339,13 @@ func (o *Orchestrator) renderCreateForeignKeyStatements(ctx context.Context, run
 		results[i] = stmts
 		return nil
 	}); err != nil {
+		return nil, err
+	}
+	// SQL Server refuses foreign keys that form a cascading cycle or a second
+	// cascade path between two tables. Refuse here, before any statement is
+	// returned or executed, with the keys named, rather than fail mid-apply
+	// with error 1750.
+	if err := driver.CheckSQLServerCascadePaths(renderer.targetType, loaded); err != nil {
 		return nil, err
 	}
 	return flattenStatements(results), nil

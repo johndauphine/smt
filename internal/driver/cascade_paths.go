@@ -3,8 +3,6 @@ package driver
 import (
 	"fmt"
 	"strings"
-
-	"github.com/johndauphine/smt/internal/logging"
 )
 
 // cascadeEdge is one foreign key whose referential action propagates a
@@ -42,14 +40,16 @@ func propagates(action string) bool {
 // cascades deletes and a second path that cascades only updates do not
 // collide. The check is a no-op for targets other than SQL Server. Tables
 // are assumed to be within a single schema; names match case-insensitively,
-// as they do on SQL Server's default collation.
+// as they do on SQL Server's default collation (a case-sensitive collation
+// holding both Foo and foo would be checked as one table). A key whose
+// parent is not among the given tables is skipped: SMT does not create that
+// parent, so the key cannot form a path within the migrated set.
 func CheckSQLServerCascadePaths(dbType string, tables []Table) error {
 	if !isMSSQLDialect(Canonicalize(dbType)) && !isMSSQLDialect(dbType) {
 		return nil
 	}
 	for _, action := range []string{"DELETE", "UPDATE"} {
 		if err := checkCascadeGraph(action, tables); err != nil {
-			logging.Warn("refusing SQL Server target: %v", err)
 			return err
 		}
 	}
@@ -61,6 +61,10 @@ func CheckSQLServerCascadePaths(dbType string, tables []Table) error {
 // Tables and foreign keys are visited in source order, so the error is
 // deterministic.
 func checkCascadeGraph(action string, tables []Table) error {
+	known := make(map[string]bool, len(tables))
+	for _, t := range tables {
+		known[strings.ToLower(t.Name)] = true
+	}
 	edges := make(map[string][]cascadeEdge)
 	var parents []string // parents in first-seen order, for determinism
 	for _, t := range tables {
@@ -73,6 +77,9 @@ func checkCascadeGraph(action string, tables []Table) error {
 				continue
 			}
 			parent := strings.ToLower(fk.RefTable)
+			if !known[parent] {
+				continue
+			}
 			if _, seen := edges[parent]; !seen {
 				parents = append(parents, parent)
 			}

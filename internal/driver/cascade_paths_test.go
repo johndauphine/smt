@@ -82,6 +82,14 @@ func TestCheckSQLServerCascadePaths(t *testing.T) {
 			},
 		},
 		{
+			// The parent is not migrated, so neither key can form a path.
+			name:   "parent outside the migrated tables is skipped",
+			target: "mssql",
+			tables: []Table{
+				fkTable("film", fk("f1", "language", "CASCADE", "CASCADE"), fk("f2", "language", "CASCADE", "CASCADE")),
+			},
+		},
+		{
 			name:   "other targets are not checked",
 			target: "postgres",
 			tables: []Table{
