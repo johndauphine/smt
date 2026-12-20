@@ -483,6 +483,57 @@ Findings from building the copies:
 - **MySQL `AUTO_INCREMENT`:** it always reads as an incomplete identity,
   because the catalog does not report its seed and increment.
 
+## Live batch 1 (milestone 5, in progress)
+
+These runs use the reduced copies, hybrid generation and three runs per
+direction. The Anthropic model is Claude Opus 5.5. The local model is
+gemma 4 26B in LM Studio, with a 64K context window.
+
+| Direction | Claude: verified on first attempt / recovered / failed | Build |
+|---|---|---|
+| Pagila PostgreSQL→PostgreSQL | 3 / 0 / 0 | c05e686 |
+| CRM SQL Server→SQL Server | 3 / 0 / 0 | 4d3e370 |
+| CRM SQL Server→PostgreSQL | 2 / 0 / 1 (the source rejected the test author's setup) | 4d3e370 |
+| Other 7 directions | not yet rerun on 4d3e370 | |
+
+- **Gemma failed all 30 runs** on the first build. SMT rejected its test
+  sets in 28 of them (one insert or one uniqueness case per table, a
+  repeated column, a value paired with the wrong column), and the test
+  author timed out at 180 seconds in the other 2.
+- **No run has needed an automatic recovery yet.** The translator made one
+  call in each CRM run with a MySQL source, for its single gap.
+
+The earlier Claude runs stopped on SMT faults, not model faults. Each fix
+below was reviewed:
+
+- the source scratch copy could not build checks described through the
+  expression IR (c91c80f, then 77e5d1f and b7294f0);
+- a unique constraint rendered as a unique index failed both the
+  comparison and rejection attribution (dfe32b0, 2d3a8a2; owner
+  decision);
+- one check read through two grammars compared as different (2d3a8a2);
+- the identity mode was compared between SQL Server and PostgreSQL
+  (4d3e370; owner decision);
+- an Anthropic credit-balance error and an LM Studio context overflow
+  were both reported as `*_policy` stops.
+
+Known limits that fail closed:
+
+- **Explicit-id inserts.** Across SQL Server and PostgreSQL these are left
+  to behaviour cases. A hybrid candidate cannot repair the skeleton's
+  `BY DEFAULT`. From PostgreSQL `BY DEFAULT` to SQL Server, no candidate
+  can match.
+- **Equivalent checks that still compare as different:**
+  - a bare Boolean column against `= 1`;
+  - Boolean term checks across engines;
+  - `a + b` against `b + a`.
+- **Clustered unique constraints** still compare as different.
+- **PostgreSQL `NULLS NOT DISTINCT`** is not read.
+- **Arithmetic and case functions:**
+  - integer arithmetic can overflow on one engine and not another;
+  - UPPER and LOWER on non-ASCII text are compared on their structure,
+    not on what they return.
+
 ## Offset timestamps
 
 PostgreSQL `timestamptz(p)` and SQL Server `datetimeoffset(p)`, with p
