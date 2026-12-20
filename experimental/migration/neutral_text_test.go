@@ -479,3 +479,35 @@ func TestNeutralCandidateFidelity(t *testing.T) {
 		t.Fatal("ordering predicate on a dotted neutral column admitted")
 	}
 }
+
+// TestNeutralCheckDescription pins that a catalog with a neutral column is
+// described to the model, and that a neutral text CHECK admitted by
+// assessFacts is described through the expression IR. Both made the whole
+// catalog unsafe for disclosure before (found by the reduced-fixture lab
+// run).
+func TestNeutralCheckDescription(t *testing.T) {
+	for _, engine := range []string{"postgres", "mssql", "mysql"} {
+		c := neutralCommerce(engine, "source")
+		name := c.Tables[0].ColumnFacts[2].Name
+		quoted := dialectFor(engine).QuoteIdentifier(name)
+		c.Tables[0].Objects = append(c.Tables[0].Objects, CatalogObject{Kind: CheckObject, Name: "ck_neutral",
+			Definition: quoted + " IN ('open', 'closed')", Columns: []string{name}, Enabled: true, Trusted: true})
+		c.Description = describeCatalog(c)
+		if gaps := assessFacts(c); len(gaps) != 0 {
+			t.Fatalf("%s: neutral check reported %v", engine, gaps)
+		}
+		text, err := hybridDescription(c)
+		if err != nil {
+			t.Fatalf("%s: description refused: %v", engine, err)
+		}
+		if !strings.Contains(text, "'open'") || !strings.Contains(text, "'closed'") {
+			t.Errorf("%s: description lacks the predicate: %s", engine, text)
+		}
+		// A predicate that does not parse closed still refuses disclosure.
+		c.Tables[0].Objects[len(c.Tables[0].Objects)-1].Definition = quoted + " IN (SELECT 1)"
+		c.Description = describeCatalog(c)
+		if _, err := hybridDescription(c); err == nil {
+			t.Errorf("%s: an unparsed predicate was described", engine)
+		}
+	}
+}

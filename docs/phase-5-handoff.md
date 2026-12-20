@@ -22,8 +22,8 @@ authoritative.
 | M1 | `smt create --generation hybrid` in the experimental CLI | Done, reviewed |
 | M2 | Anthropic Messages transport for the migration HTTP model | Done, reviewed |
 | M3 | Loopback lab kit, public schema fixtures, sweep runner, admission baseline | Done, reviewed |
-| M4 | Widen the hybrid compiler and admission scope, then re-measure | **In progress**: A, B, booleans and C done and approved; the owner decides next steps |
-| M5 | Live model runs and the per-direction feature matrix | After M4 |
+| M4 | Widen the hybrid compiler and admission scope, then re-measure | **Done**: A, B, booleans and C approved; M5 uses reduced schemas |
+| M5 | Live model runs and the per-direction feature matrix | **Next**: reduced schemas ready (10 of 18 directions) |
 
 Phase 5 is done when the
 [feature matrix](experimental-ai-feature-matrix.md) records, per
@@ -224,15 +224,21 @@ python3 labs/loopback/smtlab.py down
 
 ## Checkpoint: increment C approved
 
-- Increments A (neutral text), B (typed defaults) and booleans are
-  committed and approved by the independent reviewer. Booleans is
-  5a9bc79.
-- Increment C (offset timestamps) is 95328f6, also approved.
-- Sweep `increment-c`: 0/18 admitted. The gap counts and the largest
-  remaining reasons are in the feature matrix. Pagila cannot be admitted
-  within M4, because of inheritance, partitions and triggers.
-- Next: the open decision below, then optionally D (UUIDs), then M5 live
-  runs. Each live batch needs the owner's go-ahead.
+- **Increments approved by the independent reviewer:**
+  - A (neutral text);
+  - B (typed defaults);
+  - booleans (5a9bc79);
+  - C (offset timestamps, 95328f6).
+- **The owner chose reduced schemas** for M5. `smtlab.py reduce` builds
+  them, and the feature matrix's "Reduced schemas" section records what
+  was removed and the 10 of 18 directions that reach the test author.
+- **Reduction fixes:** building the copies found two model-description
+  bugs from increment A, now fixed. The reduction itself and those fixes
+  were committed after C; check the branch log for their review.
+- **Next:**
+  - M5's first live batch, on the 10 ready directions, after the owner's
+    go-ahead with a call estimate;
+  - optionally D (UUIDs), or fixes for the renderer naming limits.
 
 ## Resuming M4
 

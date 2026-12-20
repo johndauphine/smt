@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 const maxTypedValueBytes = 4096
@@ -607,12 +609,18 @@ func typedPairAllowed(c Catalog, target string) bool {
 	if c.Engine == target {
 		return true
 	}
+	// refuse logs why the pair is refused, for operators reading a run at
+	// debug verbosity.
+	refuse := func(format string, args ...any) bool {
+		logging.Debug("typed pair to "+target+": "+format, args...)
+		return false
+	}
 	for _, t := range c.Tables {
 		// MySQL has no offset timestamp: its TIMESTAMP reads back in the
 		// session time zone. A pair that would hold one there is refused.
 		for _, col := range t.ColumnFacts {
 			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == OffsetTimestamp && target == "mysql" {
-				return false
+				return refuse("offset timestamp %q.%q has no MySQL shape", t.Name, col.Name)
 			}
 		}
 		// Neutral text shares its length unit and comparison semantics on
@@ -629,7 +637,7 @@ func typedPairAllowed(c Catalog, target string) bool {
 			}
 		}
 		if target == "mysql" && rowBytes > maxNeutralRowBytes {
-			return false
+			return refuse("table %q exceeds the MySQL neutral row budget", t.Name)
 		}
 		for _, obj := range t.Objects {
 			var keyBytes int64
@@ -638,7 +646,7 @@ func typedPairAllowed(c Catalog, target string) bool {
 				shape, ok := columnTypedShape(c.Engine, col)
 				switch {
 				case ok && shape.neutral && shape.length < 0:
-					return false
+					return refuse("%q on %q keys unbounded neutral text %q", obj.Name, t.Name, name)
 				case ok && shape.neutral:
 					keyBytes += 2 * shape.length
 				default:
@@ -648,11 +656,11 @@ func typedPairAllowed(c Catalog, target string) bool {
 			switch {
 			case obj.Kind == CheckObject:
 			case obj.Kind != ForeignObject && keyBytes > maxKeyBytes:
-				return false
+				return refuse("%q on %q exceeds the key budget", obj.Name, t.Name)
 			case obj.Kind == ForeignObject && target == "mysql" && 2*keyBytes > maxMySQLKeyBytes:
 				// MySQL indexes every foreign key: 3072 bytes at four bytes
 				// a neutral character (twice the two-byte count above).
-				return false
+				return refuse("%q on %q exceeds the MySQL foreign key budget", obj.Name, t.Name)
 			}
 		}
 		for _, col := range t.ColumnFacts {
@@ -664,12 +672,12 @@ func typedPairAllowed(c Catalog, target string) bool {
 			// VARCHAR(n) does not have a shared unit of length across engines.
 			if shape.kind == Time || shape.kind == Text && (shape.length != -1 ||
 				c.Engine == "postgres" && !strings.EqualFold(col.NativeType, "text")) {
-				return false
+				return refuse("%s column %q.%q is not portable", shape.kind, t.Name, col.Name)
 			}
 			if shape.kind == Text || shape.kind == Bytes {
 				for _, obj := range t.Objects {
 					if slices.Contains(obj.Columns, col.Name) {
-						return false
+						return refuse("%q on %q keys large %s column %q", obj.Name, t.Name, shape.kind, col.Name)
 					}
 				}
 			}

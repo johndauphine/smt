@@ -430,6 +430,59 @@ so source rows holding 2 to 127 are never seen, and a PostgreSQL
 between `tinyint(1)` and a wider integer is now refused, though MySQL
 allows it.
 
+## Reduced schemas
+
+The owner chose to run the live model batches (milestone 5) on reduced
+copies of the lab fixtures. `smtlab.py reduce` (see the lab kit's README)
+removes what SMT refuses until each copy's same-engine direction reaches
+the test author. Each change is logged with SMT's reason, and everything
+removed counts as **unverified** for that schema.
+
+| Reduced copy | Rounds | Changes |
+|---|---|---|
+| CRM, PostgreSQL | 27 | 26 columns, 27 checks or indexes, 18 defaults |
+| CRM, MySQL | 2 | 48 columns, 4 checks or indexes, 13 identities |
+| CRM, SQL Server | 6 | 54 columns, 3 checks or indexes |
+| Pagila | 2 | 56 tables (`payment` and its partitions), 15 triggers, 26 defaults, 4 columns, 1 index |
+| Sakila | 5 | 21 columns, 13 identities, 2 indexes renamed, 2 dropped, 1 foreign key on a cycle |
+| Northwind | 2 | 22 columns (2 tables lost their last column and were dropped); 16 constraints re-enabled `WITH CHECK` |
+
+With every model role closed, **10 of the 18 directions reach the test
+author**:
+
+- CRM: PostgreSQL→PostgreSQL, SQL Server→PostgreSQL, SQL Server→SQL
+  Server, and MySQL to all three.
+- Pagila: PostgreSQL→PostgreSQL.
+- Sakila: MySQL→MySQL and MySQL→SQL Server.
+- Northwind: SQL Server→SQL Server.
+
+The other 8 stop on direction-specific limits:
+
+- **Offset timestamps on a MySQL target** (refused by design):
+  - CRM SQL Server→MySQL;
+  - CRM PostgreSQL→MySQL;
+  - Pagila→MySQL.
+- **PostgreSQL `time` is not portable:** CRM PostgreSQL→SQL Server.
+- **An index on unbounded neutral text:** Pagila→SQL Server.
+- **Hybrid renderer naming limits:**
+  - Sakila→PostgreSQL and Northwind→PostgreSQL. Their index names repeat
+    across tables, but PostgreSQL index names are unique per schema.
+  - Northwind→MySQL: the MySQL identity name pattern refuses a table.
+
+Findings from building the copies:
+
+- **Model description refusals:** catalogs with neutral columns or
+  neutral and boolean checks were refused as unsafe for model
+  disclosure. This is fixed.
+- **Checks outside the fragment grammar:** 27 CRM PostgreSQL checks pass
+  catalog admission but sit outside the hybrid fragment grammar.
+- **SQL Server `tinyint`:** it passes admission but the hybrid renderer
+  refuses it.
+- **MySQL key names:** a MySQL foreign key and its same-named supporting
+  index collide in the hybrid renderer's single name space.
+- **MySQL `AUTO_INCREMENT`:** it always reads as an incomplete identity,
+  because the catalog does not report its seed and increment.
+
 ## Offset timestamps
 
 PostgreSQL `timestamptz(p)` and SQL Server `datetimeoffset(p)`, with p

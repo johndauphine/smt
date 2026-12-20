@@ -91,3 +91,43 @@ code, catalog gaps by reason, gaps found, verified and unverified, and
 translator calls. It never retries, edits or selects anything itself. A
 sweep over runs whose roles name `claude-migration` sends source DDL (no
 data) to Anthropic and refuses to start without `--allow-remote`.
+
+## Reduced fixtures
+
+```bash
+labs/loopback/smtlab.py reduce
+```
+
+```bash
+labs/loopback/smtlab.py trust
+```
+
+```bash
+labs/loopback/smtlab.py sweep --only crm-reduced- pagila-reduced- sakila-reduced- northwind-reduced- --label my-reduced-sweep
+```
+
+SMT admits a source only when its whole catalog is in the hybrid scope.
+`reduce` (`smtlab_reduce.py`) loads each fixture again into
+`<database>_reduced` on the same metadata server. It then removes what
+SMT itself refuses, round by round, until the same-engine direction
+reaches the test author.
+
+**What the kit acts on.** It reads SMT's `Catalog gap` lines. At
+`--verbosity debug` it also reads three refusals SMT reports only in its
+log: hybrid admission, the model description and the hybrid skeleton
+render.
+
+**What it changes, mildest first:**
+
+- drop a default or an identity property;
+- re-enable an untrusted SQL Server constraint `WITH CHECK`;
+- rename a MySQL index that shares a foreign key's name;
+- otherwise drop the trigger, constraint, index, column, foreign key on
+  a cycle, or table.
+
+**No models are called.** The gap-check runs point every model role at a
+closed loopback port, so no schema leaves the machine.
+
+**Every change is logged** with its round and SMT's reason in
+`reduced/<name>-<engine>.json`. The reduced copies get their own runs
+(`<fixture>-reduced-<source>-<target>`) after `trust`.

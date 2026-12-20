@@ -102,6 +102,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report fields per run. The first sweep's hybrid admission baseline
   is in the feature matrix.
 
+- **Hybrid model description fixes** (phase 5). A catalog with a
+  collation-neutral column was refused as unsafe for model disclosure,
+  because the column's declaration was derived after its collation was
+  replaced by the `neutral` marker. CHECK constraints over neutral text or
+  booleans were refused the same way. They are now described through the
+  expression IR when they parse closed. Debug logs name the refusing
+  object for the model description, the hybrid skeleton render and the
+  typed-pair check.
+- **Reduced lab fixtures** (phase 5). `labs/loopback/smtlab.py reduce`
+  builds copies of the lab fixtures with exactly what SMT refuses
+  removed, logging each change, for the live model runs.
 - **Offset timestamps in the AI migration typed scope** (phase 5).
   PostgreSQL `timestamptz(p)` and SQL Server `datetimeoffset(p)` (p up
   to 6) are one `offset_timestamp` value kind, compared as an instant in

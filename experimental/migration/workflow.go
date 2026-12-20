@@ -224,6 +224,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		describe = hybridDescription
 	}
 	if _, err := describe(catalog); err != nil {
+		logging.Debug("model description: %v", err)
 		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
 	}
 	b.Catalog = cloneCatalog(catalog)
@@ -263,6 +264,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if b.Hybrid {
 		skeleton, err = renderHybridProgram(b.Catalog, targetProfile, nil)
 		if err != nil {
+			logging.Debug("hybrid skeleton render: %v", err)
 			return &RunError{StagePreflight, "hybrid_render_failed"}
 		}
 		req.TargetOverrides = skeleton.names
