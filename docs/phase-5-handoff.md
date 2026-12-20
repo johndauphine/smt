@@ -1,5 +1,8 @@
 # Phase 5 handoff: hybrid AI migration qualification
 
+> **Phase 5 is complete** (PR #278). The next phase is described in the
+> [phase 6 handoff](phase-6-handoff.md); start there.
+
 This note hands the rest of phase 5 of the
 [hybrid AI migration plan](hybrid-ai-migration-plan.md#phase-5-qualify) to
 a new implementer. It records where the work stands on 19 December 2026,
