@@ -249,7 +249,7 @@ func typedDefaultGaps(c Catalog) []CatalogGap {
 			shape, typed := columnTypedShape(c.Engine, col)
 			if typed && col.HasDefault {
 				out = append(out, CatalogGap{table.Name, col.Name, "typed_default_requires_hybrid"})
-			} else if col.Computed != "" || c.Engine == "mysql" && col.Identity != nil ||
+			} else if columnCheck(c.Engine, table, col.Name) != "" || col.Computed != "" || c.Engine == "mysql" && col.Identity != nil ||
 				shape.special != "" || shape.length > maxNeutralLength || shape.timeScale > 6 || shape.kind == Time && c.Engine != "postgres" {
 				out = append(out, CatalogGap{table.Name, col.Name, "column_requires_hybrid"})
 			}

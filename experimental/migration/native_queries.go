@@ -15,7 +15,13 @@ var postgresCatalogQueries = catalogQueries{
 	ic.numeric_precision,ic.numeric_scale,ic.datetime_precision,NOT a.attnotnull,false,
 	CASE WHEN a.attgenerated='' AND a.attidentity='' THEN pg_catalog.pg_get_expr(d.adbin,d.adrelid) END,
 	CASE WHEN coll.oid IS NULL THEN '' WHEN coll.collnamespace='pg_catalog'::pg_catalog.regnamespace AND coll.collname='C'
-	THEN 'pg_catalog.C' WHEN coll.collisdeterministic THEN 'other:'||coll.collname ELSE 'nondeterministic:'||coll.collname END,CASE WHEN a.attgenerated<>'' THEN COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'') ELSE '' END,
+	THEN 'pg_catalog.C'
+	WHEN coll.collisdeterministic AND coll.collname='default' AND
+		(coll.collnamespace<>'pg_catalog'::pg_catalog.regnamespace OR EXISTS (
+			SELECT 1 FROM pg_catalog.pg_database db WHERE db.datname=pg_catalog.current_database()
+			AND db.datcollate<>db.datctype))
+	THEN 'other:custom_default'
+	WHEN coll.collisdeterministic THEN 'other:'||coll.collname ELSE 'nondeterministic:'||coll.collname END,CASE WHEN a.attgenerated<>'' THEN COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),'') ELSE '' END,
 	a.attgenerated='s', CASE a.attidentity WHEN 'a' THEN 'always' WHEN 'd' THEN 'by_default' END,
 	ic.identity_start,ic.identity_increment,ic.identity_minimum,ic.identity_maximum,seq.seqcache::text,
 	COALESCE(ic.identity_cycle='YES',false),false

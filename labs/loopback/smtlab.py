@@ -54,6 +54,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -960,14 +961,34 @@ def cmd_sweep(args: argparse.Namespace) -> None:
 
 def run_sweep(args: argparse.Namespace, runs: list[Path], root: Path,
               env: dict[str, str], remote: list[str]) -> None:
+    """Set one repair budget for the entire batch before invoking SMT."""
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        configs = {}
+        for run in runs:
+            config = run / "migration.yaml"
+            if args.max_test_repairs is not None:
+                # Only the lab's generated configs, with absolute credential
+                # references. Never change the originals or the trust files.
+                lines = config.read_text().splitlines()
+                if lines.count("ai_migration:") != 1 or any(s.lstrip().startswith("max_test_repairs:") for s in lines):
+                    raise RuntimeError(f"expected an unmodified lab migration config for {run.name}")
+                config = Path(tmp) / run.name / "migration.yaml"
+                lines.insert(lines.index("ai_migration:") + 1, f"  max_test_repairs: {args.max_test_repairs}")
+                write_private(config, "\n".join(lines) + "\n")
+            configs[run] = config
+        record_sweep(args, configs, root, env, remote)
+
+
+def record_sweep(args: argparse.Namespace, configs: dict[Path, Path], root: Path,
+                 env: dict[str, str], remote: list[str]) -> None:
     """Record every requested invocation, including failed admission attempts."""
     smt = Path(args.smt).resolve()
     summary: list[dict] = []
-    for run in runs:
+    for run, config in configs.items():
         for attempt in range(1, args.repeat + 1):
             out = root / run.name / str(attempt)
             out.mkdir(mode=0o700, parents=True)
-            cmd = [str(smt), "-c", str(run / "migration.yaml"), "create", "--generation", "hybrid",
+            cmd = [str(smt), "-c", str(config), "create", "--generation", "hybrid",
                    "--lab-trust", str(run / "lab-trust.json"), "--data-dir", str(out)]
             if run.name in remote:
                 cmd.append("--allow-cloud")  # SMT's own per-invocation consent
@@ -991,6 +1012,8 @@ def run_sweep(args: argparse.Namespace, runs: list[Path], root: Path,
                         row["ddl_calls"] = report.get("DDLCalls")
                 except (OSError, ValueError):
                     LOG.warning("%s attempt %d: cannot read AI report", run.name, attempt)
+            if args.max_test_repairs is not None:
+                row["max_test_repairs"] = args.max_test_repairs
             if args.admission_only:
                 row["admission_only"] = True
             summary.append(row)
@@ -1047,6 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument("--only", nargs="*", help="run-name prefixes to include")
     selection.add_argument("--full-crm", action="store_true", help="require all nine unreduced CRM directions only")
     w.add_argument("--repeat", type=int, default=1, help="attempts per run")
+    w.add_argument("--max-test-repairs", type=int, choices=(0, 1, 2),
+                   help="set SMT's pre-freeze repair budget for every generated lab config in this sweep")
     w.add_argument("--label", help="evidence directory name")
     models = w.add_mutually_exclusive_group()
     models.add_argument("--allow-remote", action="store_true",

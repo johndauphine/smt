@@ -84,6 +84,13 @@ on `127.0.0.1:1234`), `claude-migration` (Anthropic) and `openai-migration`
 (OpenAI).
 
 `sweep` runs `smt create --generation hybrid` once per run and attempt.
+For generated lab configurations, `--max-test-repairs 2` gives SMT up to
+two extra author calls for format and catalog findings before freezing.
+The same budget applies to every direction. The kit prepares temporary
+private copies of the configurations before starting and leaves the
+originals and trust files in place. The summary records the override.
+Without this option the configured budget applies. The separate
+source-based repair is still limited to one call.
 Each attempt keeps its own data directory and transcript under
 `evidence/<label>/<run>/<attempt>`, so failed attempts are preserved. The
 sweep records SMT's own report fields in `summary.json`: verdict, stop

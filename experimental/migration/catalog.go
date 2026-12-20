@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/johndauphine/smt/internal/ddl"
 	"github.com/johndauphine/smt/internal/expr"
 )
 
@@ -228,6 +229,11 @@ func assessFacts(c Catalog) []CatalogGap {
 			}
 			ordinal = col.Ordinal
 			shape, typed := columnTypedShape(c.Engine, col)
+			if columnCheck(c.Engine, table, col.Name) != "" {
+				if _, ok := ddl.ScratchCheckCollation(c.Engine, col.Collation); !ok || !typed || shape.kind != Text || !shape.neutral && shape.special != "char" {
+					add(col.Name, "text_check_collation_unsupported")
+				}
+			}
 			if col.OnUpdateClock && (shape.special != "timestamp" || !col.HasDefault || col.Computed != "" || col.Identity != nil) {
 				add(col.Name, "column_features_require_adapter")
 			}
@@ -267,11 +273,12 @@ func assessFacts(c Catalog) []CatalogGap {
 			// CHECK through pg_get_constraintdef, which keeps the keyword.
 			predicates := []string{object.Predicate}
 			if object.Kind == CheckObject {
-				definition := strings.TrimSpace(object.Definition)
-				if len(definition) > 5 && strings.EqualFold(definition[:5], "CHECK") {
-					definition = definition[5:]
+				definition := nativeCheckBody(c.Engine, object.Definition)
+				name, kind := textCheck(c.Engine, expr.ParseCheck(definition, c.Engine))
+				if name == "" || !slices.Contains(neutral, name) || !checkCastsAllowed(c.Engine, definition, checkClasses{text: true}) ||
+					kind != "upper" && kind != "lower" && !(kind == "email" && c.Engine == "postgres") {
+					predicates = append(predicates, definition)
 				}
-				predicates = append(predicates, definition)
 			}
 			for _, predicate := range predicates {
 				if strings.TrimSpace(predicate) != "" && !neutralPredicate(c.Engine, predicate, neutral) {

@@ -127,6 +127,7 @@ type typedShape struct {
 	// special distinguishes native domains sharing a text or byte binding.
 	special string
 	members string // ordered, validated MySQL ENUM or SET members
+	check   string // a recognized same-column text predicate
 }
 
 // maxNeutralLength bounds portable neutral columns. SQL Server's
@@ -557,7 +558,7 @@ func actionValueAllowed(engine string, table Table, column string, value Value) 
 	if value.Kind == Null {
 		return true
 	}
-	if shape, ok := columnTypedShape(engine, fact); ok {
+	if shape, ok := checkedDomain(engine, table, fact); ok {
 		if value.Kind == Reference {
 			return true
 		}
@@ -689,6 +690,9 @@ func typedPairAllowed(c Catalog, target string) bool {
 		}
 		for _, col := range t.ColumnFacts {
 			shape, ok := columnTypedShape(c.Engine, col)
+			if columnCheck(c.Engine, t, col.Name) != "" {
+				return refuse("text check on %q.%q requires matching collation semantics", t.Name, col.Name)
+			}
 			if shape.joined || shape.neutral && shape.length > maxNeutralLength {
 				return refuse("wide neutral column %q.%q needs a matching engine", t.Name, col.Name)
 			}
@@ -737,8 +741,11 @@ func referenceTypeAllowed(c Catalog, table Table, column string, value Value) bo
 	from, _ := c.table(value.From)
 	source, _ := columnFact(from, value.Column)
 	destination, _ := columnFact(table, column)
-	origin, typedSource := columnTypedShape(c.Engine, source)
-	target, typedTarget := columnTypedShape(c.Engine, destination)
+	origin, typedSource := checkedDomain(c.Engine, from, source)
+	target, typedTarget := checkedDomain(c.Engine, table, destination)
+	if origin.check != target.check {
+		return false
+	}
 	if typedSource || typedTarget {
 		if origin.kind == Number || target.kind == Number || origin.joined || target.joined {
 			return false

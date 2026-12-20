@@ -155,6 +155,9 @@ func arrayValue(kind, text string) bool {
 }
 
 func (s typedShape) accepts(text string) bool {
+	if s.check != "" {
+		return s.acceptsCheckedText(text)
+	}
 	switch s.special {
 	case "enum", "set":
 		return s.validMember(text)

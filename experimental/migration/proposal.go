@@ -159,6 +159,9 @@ func reviewProposal(cases []Case, catalog Catalog, required []Operation) TestFee
 			}
 		}
 	}
+	if _, finding := emailControls(catalog, required, cases); finding.Issue != "" {
+		return finding
+	}
 	for _, op := range required {
 		for _, table := range catalog.Tables {
 			if !planned[[2]string{table.Name, string(op)}] {

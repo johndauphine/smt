@@ -12,8 +12,10 @@ The intended deployment database stays outside this workflow.
 All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
 coverage. Whole-script mode passed a live
 [15-table survey schema](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
-in all nine directions. The [full CRM hybrid admission check](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
-stopped on text predicates before any model call in all nine directions.
+in all nine directions. The [full CRM hybrid batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+verified insert behaviour and replay on all three same-engine pairs.
+Six cross-engine pairs stopped before generation on type and collation
+compatibility.
 
 ## Configure ordinary create
 
@@ -425,6 +427,24 @@ earlier suite and records the replacement under `DiscardedSuites`
 failures still stop the run. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
+
+### Text constraints in hybrid verification
+
+SMT identifies case checks, hexadecimal colors and the supported
+PostgreSQL email pattern from the source constraint. A column name alone
+never enables any of these rules. The test author receives the
+[checked text domain](experimental-ai-feature-matrix.md#checked-text-in-hybrid-mode)
+for each affected column. The renderer preserves the check and the
+comparison collation on a matching engine.
+
+For each supported email constraint in an insert suite, SMT derives
+three independent controls from one proposed valid insert. They cover a second
+at sign, a missing literal dot and embedded whitespace. Each control
+keeps the required setup and changes only the address. Both source
+observations must identify the expected check. The target must match
+the reason and resulting state. A failed control prevents verification.
+The controls are frozen, replayed and excluded from the model case
+counts. Updates and deletes require separate scope and evidence.
 
 ### Model replies and scoring
 

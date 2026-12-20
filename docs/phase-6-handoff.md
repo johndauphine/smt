@@ -32,15 +32,19 @@ note:
 
 ### Phase 6 checkpoint · 20 December 2026
 
-- The [full CRM admission check](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
-  saw 15 tables in each direction. The configured default and explicit
-  hybrid selection agreed. All nine stopped before the first model
-  call. After the [column adapters](experimental-ai-feature-matrix.md#hybrid-column-support),
-  the remaining findings per source are text predicates only. SQL Server
-  has three, MySQL four and PostgreSQL five. Next, check case-sensitive
-  comparisons, MySQL's customer check and PostgreSQL email patterns.
-  Preserve the original predicates and test both valid and invalid values.
-  Reassess pair compatibility after admission and before a paid batch.
+- The [full CRM hybrid batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+  used all 15 tables in every direction. The text fixes cleared the last
+  catalog findings. The approved single live batch had three first-attempt
+  insert passes, zero recoveries and six preflight blocks. All 21 model
+  cases and six additional PostgreSQL email controls matched. All three
+  selected programs replayed without model calls. The only translator
+  call filled the MySQL order-item discount check.
+- The six cross-engine directions still stop at
+  `typed_catalog_target_adapter_unavailable`. Five first encounter the
+  company code's comparison rules. PostgreSQL to MySQL first encounters
+  an offset timestamp. Account for independent native-type restrictions
+  before paying for another batch. Retain the full CRM benchmark and
+  separate update and delete qualification.
 - The ordinary deterministic CRM matrix passed all nine directions.
   Column checks covered criteria 1–6 across 176 columns. The separate
   boundary probe stored 0, 127, 128 and 255 on MySQL. These results
@@ -100,10 +104,10 @@ owner's choices on 20 December 2026.
    after rebuilding the CLI. The existing native fixture configurations
    already cover all nine directions. Record catalog refusals separately
    from renderer gaps. Preserve the unreduced schemas.
-2. Extend faithful catalog handling, source rehearsal and comparison for
-   the outstanding types, identities, defaults, computed expressions and
-   text predicates. Add refusal and behavioural regression tests for each
-   increment. Preserve the privilege and grammar boundaries in section 7.
+2. Extend cross-engine handling for native types, case comparisons,
+   collation, defaults, computed expressions and check predicates.
+   Add refusal and behavioural regression tests for each increment.
+   Preserve the privilege and grammar boundaries in section 7.
 3. After admission, agree the live batch scope with the owner as described
    in section 7. Match the harness's behavioural coverage, including its
    update, delete and negative cases. An insert-only pass remains scoped.

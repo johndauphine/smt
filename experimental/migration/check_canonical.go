@@ -24,7 +24,8 @@ import (
 //     compared with another column of the same kind;
 //   - the predicate uses only column references, literals, comparisons
 //     (ordering only on numeric and like-kind temporal columns), numeric
-//     +, - and * over numeric columns, UPPER and LOWER of text, IN lists,
+//     +, - and * over numeric columns, UPPER and LOWER of text,
+//     the fixed native patterns in text_check.go, IN lists,
 //     AND, OR, NOT and IS [NOT] NULL;
 //   - a PostgreSQL definition carries only lossless casts without a
 //     length: text, character varying or varchar (or their arrays) when
@@ -74,6 +75,7 @@ func checkCastsAllowed(engine, definition string, classes checkClasses) bool {
 // checkColumn is a referenced column as the canonical form sees it.
 type checkColumn struct {
 	name    string // projected or bound name
+	pattern string // closed, engine-specific pattern on this column only
 	boolean bool
 	numeric bool // exact numeric; otherwise Text unless boolean or temporal
 	// temporal is a date/time typed kind. Such a column is compared only
@@ -89,6 +91,8 @@ func canonicalCheck(n expr.Node, resolve func(string) (checkColumn, bool)) (stri
 	switch v := n.(type) {
 	case expr.Paren:
 		return canonicalCheck(v.X, resolve)
+	case expr.Like:
+		return patternCanonical(v, resolve)
 	case expr.Ident:
 		col, ok := resolve(v.Name)
 		return "c:" + strconv.Quote(col.name), ok

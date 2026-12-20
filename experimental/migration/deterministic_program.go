@@ -151,7 +151,7 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	tables := make([]driver.Table, 0, len(c.Tables))
 	indexKinds := make([][]string, 0, len(c.Tables))
 	for _, table := range c.Tables {
-		t, kinds, err := convertProgramTable(source, table, mode.admitted)
+		t, kinds, err := convertProgramTable(source, targetEngine, table, mode.admitted)
 		if err != nil {
 			return deterministicProgram{}, fmt.Errorf("table %q: %w", table.Name, err)
 		}
@@ -325,7 +325,7 @@ var (
 // constraint (which the renderer emits as a unique index), else "index".
 // In hybrid mode, admitted defaults and checks pass through unchanged for
 // the renderer to leave as gaps.
-func convertProgramTable(source string, table Table, admitted map[hybridSite]bool) (driver.Table, []string, error) {
+func convertProgramTable(source, target string, table Table, admitted map[hybridSite]bool) (driver.Table, []string, error) {
 	t := driver.Table{Name: table.Name}
 	var indexKinds []string
 	for i, col := range table.ColumnFacts {
@@ -342,6 +342,12 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 		column, err := programColumn(source, col, admitted[hybridSite{gaps.Default, table.Name, col.Name}])
 		if err != nil {
 			return driver.Table{}, nil, fmt.Errorf("column %q: %w", col.Name, err)
+		}
+		if columnCheck(source, table, col.Name) != "" {
+			if admitted == nil || source != target {
+				return driver.Table{}, nil, fmt.Errorf("text check on %q requires same-engine hybrid verification", col.Name)
+			}
+			column.CheckCollation = col.Collation
 		}
 		if admitted != nil && col.Identity != nil {
 			column.IdentityOptions, err = identityOptions(source, col)
@@ -397,8 +403,11 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 				OnUpdate:   object.OnUpdate,
 			})
 		case CheckObject:
-			if !admitted[hybridSite{gaps.Check, table.Name, object.Name}] && !expr.Closed(expr.ParseCheck(object.Definition, source)) {
-				return driver.Table{}, nil, fmt.Errorf("check %q is outside the closed expression grammar", object.Name)
+			if !admitted[hybridSite{gaps.Check, table.Name, object.Name}] {
+				object.Definition = nativeCheckBody(source, object.Definition)
+				if !expr.Closed(expr.ParseCheck(object.Definition, source)) {
+					return driver.Table{}, nil, fmt.Errorf("check %q is outside the closed expression grammar", object.Name)
+				}
 			}
 			t.CheckConstraints = append(t.CheckConstraints, driver.CheckConstraint{Name: object.Name, Definition: object.Definition})
 		default:

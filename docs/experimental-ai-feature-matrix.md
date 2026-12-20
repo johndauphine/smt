@@ -345,8 +345,10 @@ digits, at most the declared length. The test author sees such columns
 with collation `neutral`. Under that alphabet, the allowlisted collations
 agree on equality, uniqueness and foreign-key matching. They need not
 agree on order. One character is also one byte, one UTF-16 unit and one
-code point on every engine. The source scratch rebuild keeps the source
-column's character set under a binary collation. A reference into
+code point on every engine. The source scratch rebuild normally uses a
+binary collation for neutral fields. Hybrid PostgreSQL preserves the
+database default for declarations wider than the binary adapter's
+4,096-character limit. A reference into
 a neutral column must come from a neutral column no longer than it.
 
 Because test values are neutral, the scratch comparison cannot see a
@@ -369,13 +371,38 @@ target, a foreign key must also fit MySQL's 3072-byte index at four bytes
 a character, and a table's bounded neutral columns must fit 60,000 bytes.
 Same-engine pairs keep their source limits.
 
-A CHECK or filtered-index predicate that touches a neutral column stays
-in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
+For a column that remains neutral, a CHECK or filtered-index predicate
+stays in scope only when it uses `=`, `<>`, `IN` and `IS [NOT] NULL` between
 neutral columns, neutral string literals and `NULL`, combined with `AND`,
 `OR` and `NOT`. Ordering comparisons, `LIKE`, functions such as `UPPER`
 and numeric or hexadecimal literals keep the table outside the scope, as
 do PostgreSQL casts to any type other than `text` or `varchar` and any
 predicate the expression parser does not recognize.
+
+### Checked text in hybrid mode
+
+Only a recognized source CHECK can give a column a wider test alphabet.
+Filtered indexes and unrelated columns keep the neutral rules above.
+The hybrid renderer requires a matching engine and a supported source
+collation for these checks. It compares the stored check and collation
+again after building each scratch copy. For the PostgreSQL database
+default, the checked domain requires matching locale settings for
+sorting and character classification. Case-insensitive equality can
+accept mixed case even where the CHECK compares a value with its uppercase
+form. The source database determines the verdict.
+
+| Model marker | Source rule | Test domain |
+|---|---|---|
+| `checked_upper`, `checked_lower` | A column equals its own `UPPER` or `LOWER` value | ASCII letters, digits, hyphen and underscore |
+| `checked_color` | Six hexadecimal digits following `#`, optionally guarded by a null check on the same column | ASCII letters, digits and `#` with exact width for fixed codes |
+| `checked_email` | PostgreSQL's anchored address pattern excluding whitespace and additional at signs | ASCII letters, digits, `@._+-`, spaces and tabs for negative probes |
+
+The PostgreSQL address pattern uses a POSIX whitespace class and a
+literal dot in brackets in executable SQL. SQL Server's bracketed LIKE
+pattern is specific to color codes. Other regular expressions stay
+outside this adapter. MySQL's catalog escaping is decoded only for
+simple introduced labels and the fixed color pattern. Renaming a column
+to `email` has no effect.
 
 ## Typed defaults
 
@@ -609,30 +636,61 @@ finished but wrote test sets that break SMT's insert-only contract.
 
 ## Full CRM hybrid admission
 
-On 20 December 2026 the compiled CLI inspected all 15 unchanged CRM
-tables for every source and target. Automatic generation with configured
-roles and explicit `--generation hybrid` agreed on the tables, findings,
-calls and outcome in all nine directions. Each run stopped at
-`catalog_outside_hybrid_scope`. The [admission sweep](../labs/loopback/README.md#full-crm-admission)
-kept both model routes closed.
+On 20 December 2026 the [admission sweep](../labs/loopback/README.md#full-crm-admission)
+of the compiled CLI inspected all 15 unchanged tables per direction with
+both model routes closed. The [checked text adapter](#checked-text-in-hybrid-mode)
+cleared the remaining catalog findings. The per-direction counts track
+the progression through column support and text checks.
 
-| Source to each of the three targets | Earlier findings | Current findings | Remaining checks |
-|---|---:|---:|---|
-| SQL Server | 78 | 3 | Uppercase company and department codes, lowercase product category slugs |
-| MySQL | 96 | 4 | The same three case checks and the customer identity check |
-| PostgreSQL | 60 | 5 | The three case checks and customer and employee email patterns |
+| Source | Earlier findings | After column support | After text support |
+|---|---:|---:|---:|
+| SQL Server | 78 | 3 | 0 |
+| MySQL | 96 | 4 | 0 |
+| PostgreSQL | 60 | 5 | 0 |
 
-The counts are catalog findings per direction. All remaining findings are
-`text_predicate_outside_neutral_scope`. MySQL's customer check is a
-conditional constraint on customer type and names. It does not involve
-an auto-increment column.
+All three catalogs use case comparisons on company and department codes
+and category slugs. The MySQL customer check also constrains the names
+required by each customer type. PostgreSQL checks customer and employee
+email addresses. Only these two fields in the full CRM have an explicit
+email constraint.
 
-**Hybrid results** were zero first-attempt passes, zero recoveries and
-nine preflight blocks. There were zero calls in either role. No suite
-was frozen and no target translation, gap evaluation or replay ran.
-Type compatibility for a particular target is checked later, so resolving
-the text checks alone cannot establish portability. Keep the separate
-[full CRM benchmark](live-acceptance.md#full-15-table-crm-acceptance).
+The approved autonomous Astra batch ran `smt create --generation hybrid`
+once per direction with the full schema, isolated scratch databases,
+insert scope, up to two pre-freeze repairs and three candidate attempts.
+The same model served both roles. SMT made three test-author calls and
+one translator call. No test or DDL repairs were needed.
+
+**Three first-attempt passes, zero automatic recoveries, six preflight
+blocks.** All 21 eligible model cases matched. Each passing direction
+showed a successful insert on every table and a matching model-free
+replay. Updates and deletes remain untested.
+
+| Source and target | Model cases matched | Additional controls | Translator gaps verified |
+|---|---:|---:|---:|
+| SQL Server | 9 of 9 | 0 | None required |
+| MySQL | 3 of 3 | 0 | 1 of 1, the order-item discount check |
+| PostgreSQL | 9 of 9 | 6 of 6 | None required |
+
+The six PostgreSQL controls probed a second at sign, missing dot and
+whitespace separately for customers and employees. Both source runs
+and the target identified `chk_cust_email` or `chk_emp_email` as
+appropriate, with the same resulting data.
+
+After this batch, review added a pre-freeze repair for a missing positive
+email example, a PostgreSQL default locale check and explicit guards on
+non-hybrid verification. The reviewed executable authenticated the three
+original selections and replayed them on fresh scratch databases. All
+three reproduced their original verdict with zero model calls. The new
+missing-example repair has scripted regression coverage. No second
+cloud batch was run.
+
+Six cross-engine pairs stopped at `typed_catalog_target_adapter_unavailable`.
+Five first encountered the comparison rules of the company code.
+PostgreSQL to MySQL first encountered an offset timestamp. The catalogs
+also contain independently unsupported cross-engine declarations,
+including SQL Server money and legacy types, MySQL ENUM and SET, and
+PostgreSQL arrays and JSONB. These directions reached neither model.
+Keep the separate [full CRM benchmark](live-acceptance.md#full-15-table-crm-acceptance).
 
 ### Hybrid column support
 

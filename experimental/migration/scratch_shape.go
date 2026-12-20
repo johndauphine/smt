@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/johndauphine/smt/internal/ddl"
 	"github.com/johndauphine/smt/internal/ddl/gaps"
 
 	"github.com/johndauphine/smt/internal/logging"
@@ -202,7 +203,16 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 				return nil, nil, err
 			}
 			field := quote("column", name, col.Name) + " " + kind + identity
-			if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text && shape.special == "" {
+			if columnCheck(c.Engine, table, col.Name) != "" {
+				if !hybrid {
+					return nil, nil, fmt.Errorf("text check on %q requires hybrid mode", col.Name)
+				}
+				clause, ok := ddl.ScratchCheckCollation(c.Engine, col.Collation)
+				if !ok {
+					return nil, nil, fmt.Errorf("cannot preserve check collation on %q", col.Name)
+				}
+				field += clause
+			} else if shape, ok := columnTypedShape(c.Engine, col); ok && shape.kind == Text && shape.special == "" {
 				switch c.Engine {
 				case "mssql":
 					field += " COLLATE " + sqlServerTextCollation
@@ -216,7 +226,11 @@ func renderSourceStatements(c Catalog, names NameMap, hybrid bool) ([]programSta
 					}
 					field += " CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation
 				case "postgres":
-					field += ` COLLATE pg_catalog."C"`
+					// A wide VARCHAR is admitted only in its neutral domain.
+					// Preserve that domain when rebuilding the source.
+					if !hybrid || !shape.neutral || shape.length <= maxTypedValueBytes || col.Collation != "other:default" {
+						field += ` COLLATE pg_catalog."C"`
+					}
 				}
 			}
 			if !col.Nullable {
@@ -397,6 +411,7 @@ func normalizeDefault(engine, raw string) (string, error) {
 type comparisonColumn struct {
 	Name, Default          string
 	TypedDeclaration       string `json:",omitempty"`
+	CheckCollation         string `json:",omitempty"`
 	Generated              string `json:",omitempty"`
 	Stored                 bool   `json:",omitempty"`
 	OnUpdateClock          bool   `json:",omitempty"`
@@ -462,6 +477,18 @@ func comparisonShape(c Catalog, project func(kind, table, name string) (string, 
 				v.Stored = col.StoredComputed
 			}
 			if domain, typed := columnTypedShape(c.Engine, col); typed {
+				if columnCheck(c.Engine, t, col.Name) != "" {
+					v.CheckCollation = col.Collation
+					if c.Engine == "postgres" {
+						// A database-local "default" alone cannot identify the
+						// locale used for case conversion and regex classes.
+						i := slices.IndexFunc(c.Settings, func(s Setting) bool { return s.Name == "lc_collate" })
+						if i < 0 || c.Settings[i].Value == "" {
+							return nil, fmt.Errorf("missing PostgreSQL check locale")
+						}
+						v.CheckCollation += ":" + c.Settings[i].Value
+					}
+				}
 				v.TypedDeclaration, err = scratchTypeSQL(c.Engine, col)
 				if paired {
 					// Compare the allowlisted storage domain, preserving temporal

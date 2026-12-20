@@ -71,6 +71,9 @@ func shapeDifference(want, got []comparisonTable) string {
 			if col.HasDefault != seen.HasDefault || col.Default != seen.Default || col.OnUpdateClock != seen.OnUpdateClock {
 				add(at + " default differs")
 			}
+			if col.CheckCollation != seen.CheckCollation {
+				add(at + " text check collation differs")
+			}
 			if col.Generated != seen.Generated || col.Stored != seen.Stored {
 				add(at + " generated expression or storage differs")
 			}

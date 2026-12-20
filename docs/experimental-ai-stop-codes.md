@@ -56,7 +56,7 @@ deferred to a hybrid gap after the rest of the catalog passes admission.
 
 | Code | Meaning and action |
 |---|---|
-| `type_or_collation_outside_compiler_scope`, `text_encoding_unverified`, `text_predicate_outside_neutral_scope` | Check supported type, encoding, collation and predicate semantics in the [feature matrix](experimental-ai-feature-matrix.md). |
+| `type_or_collation_outside_compiler_scope`, `text_encoding_unverified`, `text_predicate_outside_neutral_scope`, `text_check_collation_unsupported` | Check supported type, encoding, collation and predicate semantics in the [feature matrix](experimental-ai-feature-matrix.md). |
 | `default_expression_outside_numeric_scope`, `typed_default_or_identity_requires_adapter`, `typed_default_requires_hybrid` | Check default and identity semantics, type and generation mode. Only admitted sites can become gaps. |
 | `identity_definition_incomplete`, `numeric_metadata_incomplete`, `column_metadata_incomplete` | Verify visibility of the full identity or column definition, including precision and scale. |
 | `check_definition_missing`, `key_columns_missing`, `object_column_binding_missing` | Missing expression, key or column binding. Inspect metadata visibility and dependencies. |
@@ -84,6 +84,8 @@ SMT may request a repair before freezing. Check `TestRepairs` and
 | `expected_insert_update_optional_null_probe_delete`, `expected_single_table_insert_update_optional_null_probe_delete`, `expected_one_required_null_probe` | The required operation sequence or null probe is missing. Check declared scope and the connected scenario contract. |
 | `predicate_requires_all_primary_key_references`, `reference_own_inserted_primary_key` | Check that each action references every key of its own earlier insert. |
 | `change_writable_non_key_column`, `update_outside_listed_columns`, `update_repeats_inserted_values` | The update must change a listed writable non-key value. Check column eligibility and values. |
+| `email_control_setup_missing`, `email_control_outside_scope` | A checked address needs a positive insert and a bounded setup for independent invalid writes. Inspect the proposed value, its width, parent references and control count. |
+| `email_control_unconfirmed` | Inspect the positive insert and both source observations. Every malformed address must be rejected by the expected named check. |
 | `connected_source_step_failed`, `source_setup_rejected` | A connected step or its setup failed on the source. Inspect the failed position and source constraints. |
 | `source_direct_write_unconfirmed`, `source_update_unconfirmed`, `source_delete_unconfirmed`, `source_update_unchanged`, `source_null_probe_unconfirmed` | Source evidence does not prove the requested effect. Inspect row counts, state and rejection attribution. |
 | `source_observation_incomplete`, `source_observations_disagree`, `prefix_observations_disagree` | Independent observations are incomplete or inconsistent. Check reproducibility, session settings and generated values. |

@@ -31,7 +31,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` Do not assign computed columns on inserts or updates. For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS), local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS) boolean ("true" or "false") for boolean, bit and tinyint(1) columns, and offset_timestamp for TIMESTAMP WITH TIME ZONE or DATETIMEOFFSET (YYYY-MM-DDTHH:MM:SS with Z or an explicit offset such as +05:30, at most ±14:00; compared as an instant). Use ordinary JSON decimal numbers for approximate numbers. Bind ENUM as one listed text label and SET as comma-separated labels in declaration order. Bind fixed CHAR codes as exactly the declared length of uppercase letters and digits. Bind native UUIDs and CHAR(36) with a UUID default as lowercase hyphenated text on every insert, even with a default. Bind JSON or JSONB as text containing valid JSON. Bind text[] and bigint[] as one-dimensional text like {red,blue} or {1,2}, using lowercase alphanumeric words other than null or signed integers. Supply exactly the declared byte length for BINARY. All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
+const typedAuthorInstructions = ` Do not assign computed columns on inserts or updates. For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS), local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS) boolean ("true" or "false") for boolean, bit and tinyint(1) columns, and offset_timestamp for TIMESTAMP WITH TIME ZONE or DATETIMEOFFSET (YYYY-MM-DDTHH:MM:SS with Z or an explicit offset such as +05:30, at most ±14:00; compared as an instant). Use ordinary JSON decimal numbers for approximate numbers. Bind ENUM as one listed text label and SET as comma-separated labels in declaration order. Bind fixed CHAR codes as exactly the declared length of uppercase letters and digits. Bind native UUIDs and CHAR(36) with a UUID default as lowercase hyphenated text on every insert, even with a default. Bind JSON or JSONB as text containing valid JSON. Bind text[] and bigint[] as one-dimensional text like {red,blue} or {1,2}, using lowercase alphanumeric words other than null or signed integers. Supply exactly the declared byte length for BINARY. All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. Use checked_upper and checked_lower text in the indicated case, checked_color as a # and six hexadecimal digits and checked_email as an address like a1@example.org. Only checked fields allow those exceptions to neutral and fixed text. Other neutral columns including those with names suggesting email still take only a-z and digits. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
 // Plan runs whole-script AI migration: the test author freezes a suite, the
 // translator writes complete candidates, and each one is rehearsed in scratch
@@ -332,6 +332,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			break
 		}
 	}
+	if !emailEvidence(*b) {
+		return &RunError{StageReference, "email_control_unconfirmed"}
+	}
 	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
 	r.SourceCoverage = summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)
 	r.Counts = countCases(b.Tests, b.Source, nil, len(r.Excluded))
@@ -525,6 +528,15 @@ func freezeSuite(b *Bundle, controls []Case, req Request, cases []Case) error {
 	r := &b.Report
 	var err error
 	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
+	if b.Hybrid {
+		probes, finding := emailControls(b.Catalog, r.Required, cases)
+		if finding.Issue != "" {
+			return &RunError{StageProposal, finding.Issue}
+		}
+		for _, probe := range probes {
+			controls = append(controls, probe.test)
+		}
+	}
 	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
 	if err != nil {
 		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
@@ -997,7 +1009,7 @@ func validReplayBundle(b Bundle) bool {
 		}
 	}
 	frozen, _, err := freeze(cases, controls, b.Catalog, r.Required)
-	if err != nil || !validSavedBindings(b) ||
+	if err != nil || !validSavedBindings(b) || !emailEvidence(b) ||
 		compileFrozen(frozen, b.Catalog, b.SourceNames, b.TargetNames, r.Required) != nil ||
 		!validHoldoutEvidence(b, frozen, selected) ||
 		!slices.Equal(untested(r.Required), r.Untested) || !slices.Equal(catalogTableNames(b.Catalog), r.Tables) {

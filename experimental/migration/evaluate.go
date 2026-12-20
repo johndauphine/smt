@@ -316,6 +316,15 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 			key string
 			row map[string]Value
 		}
+		// The domain depends only on the frozen table, not on any row.
+		domains := make(map[string]typedShape)
+		if len(observed.Rows) > 0 {
+			for _, fact := range table.ColumnFacts {
+				if shape, ok := checkedDomain(catalog.Engine, table, fact); ok {
+					domains[fact.Name] = shape
+				}
+			}
+		}
 		rows := make([]keyedRow, 0, len(observed.Rows))
 		for _, raw := range observed.Rows {
 			if len(raw) != len(table.Columns) {
@@ -327,8 +336,7 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				if value.From != "" || value.Column != "" {
 					return nil, false
 				}
-				fact, _ := columnFact(table, col)
-				shape, typed := columnTypedShape(catalog.Engine, fact)
+				shape, typed := domains[col]
 				switch {
 				case !typed && value.Kind == Number && validNumber(value.Text):
 					value.Text = canonicalNumber(value.Text)

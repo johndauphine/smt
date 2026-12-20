@@ -66,6 +66,31 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual([summary[0][k] for k in ("tables", "test_calls", "ddl_calls")], [15, 0, 0])
         self.assertNotIn("test_calls", summary[1])
 
+    def test_repairs_are_configured_up_front_and_only_for_the_sweep(self):
+        original = "ai_migration:\n  translator: {provider: openai-migration}\n"
+        for name in self.names:
+            smtlab.write_private(self.home / "runs" / name / "migration.yaml", original)
+        configs = []
+
+        def invoke(cmd, **_):
+            config = Path(cmd[cmd.index("-c") + 1])
+            configs.append(config)
+            self.assertEqual(config.read_text(), original.replace("ai_migration:\n",
+                                                                  "ai_migration:\n  max_test_repairs: 2\n"))
+            self.assertEqual(Path(cmd[cmd.index("--lab-trust") + 1]).parent,
+                             self.home / "runs" / config.parent.name)
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with mock.patch.object(subprocess, "run", side_effect=invoke):
+            self.assertEqual(smtlab.main(["sweep", "--full-crm", "--admission-only", "--label", "repair",
+                                          "--max-test-repairs", "2"]), 0)
+        self.assertEqual([p.parent.name for p in configs], sorted(self.names))
+        for path in configs:
+            self.assertFalse(path.exists())
+            self.assertEqual((self.home / "runs" / path.parent.name / path.name).read_text(), original)
+        summary = json.loads((self.home / "evidence/repair/summary.json").read_text())
+        self.assertEqual([row["max_test_repairs"] for row in summary], [2] * 9)
+
     def test_incomplete_or_remote_sweep_refused_before_command(self):
         with mock.patch.object(subprocess, "run") as run:
             self.assertNotEqual(smtlab.main(["sweep", "--full-crm"]), 0)

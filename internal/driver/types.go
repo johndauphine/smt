@@ -131,6 +131,7 @@ type Column struct {
 	// IdentityOptions belongs only to verified scratch programs.
 	IdentityOptions   *IdentityOptions `json:"-"`
 	Generation        *expr.Generated  `json:"-"`
+	CheckCollation    string           `json:"-"`                       // scratch-only, validated by the renderer
 	IsUnsigned        bool             `json:"is_unsigned,omitempty"`   // true for MySQL unsigned numeric columns
 	DisplayWidth      int              `json:"display_width,omitempty"` // MySQL integer display width, captured only for tinyint(1) (the boolean convention); other widths are deprecated and intentionally not captured
 	OrdinalPos        int              `json:"ordinal_position"`

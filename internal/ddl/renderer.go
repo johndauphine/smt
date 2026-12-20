@@ -86,7 +86,29 @@ import (
 // MySQL hybrid scratch programs render constraints inline.
 // "24": preserve offsets on foreign clocks for datetimeoffset. Hybrid
 // scratch programs also retain native legacy types and identity options.
-const RendererVersion = "24"
+// "25": same-engine hybrid programs preserve collations for text checks.
+const RendererVersion = "25"
+
+// ScratchCheckCollation returns only declarations whose comparison rules
+// the hybrid scratch adapter can preserve. Never interpolate catalog SQL.
+func ScratchCheckCollation(engine, name string) (string, bool) {
+	switch engine {
+	case "mssql":
+		switch name {
+		case "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CI_AS", "Latin1_General_100_BIN2", "Latin1_General_100_CI_AS", "Latin1_General_100_CS_AS":
+			return " COLLATE " + name, true
+		}
+	case "mysql":
+		switch name {
+		case "utf8mb4_0900_ai_ci", "utf8mb4_0900_as_cs", "utf8mb4_0900_as_ci", "utf8mb4_0900_bin", "utf8mb4_bin", "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_unicode_520_ci":
+			return " CHARACTER SET utf8mb4 COLLATE " + name, true
+		}
+	case "postgres":
+		// Both scratch sides use the attested database default.
+		return "", name == "other:default"
+	}
+	return "", false
+}
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
 // cannot represent as Nullable(T). Rewriting it to Array(Nullable(T)) would
@@ -483,6 +505,13 @@ func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.C
 	b.WriteString(r.quote(colName))
 	b.WriteString(" ")
 	b.WriteString(colType)
+	if r.gapTarget() && col.CheckCollation != "" {
+		clause, ok := ScratchCheckCollation(r.target, col.CheckCollation)
+		if !ok || r.source != r.target {
+			return "", "", fmt.Errorf("cannot preserve check collation on %q", colName)
+		}
+		b.WriteString(clause)
+	}
 	if col.IsIdentity {
 		switch r.target {
 		case "mssql":
