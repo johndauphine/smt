@@ -124,7 +124,8 @@ apply operation.
 The experimental CLI and Go workflow enforce this reviewed boundary through
 independent administrator trust, verified transport, durable lease records
 and exact candidate validation. Qualify engine pairs with dedicated synthetic
-labs before making any support claim. Hybrid mode is not implemented yet. The
+labs before making any support claim. Hybrid mode is experimental: `smt create --generation hybrid`
+runs it under the same rules, and phase 5 qualifies it. The
 [hybrid AI migration plan](docs/hybrid-ai-migration-plan.md) describes it.
 
 ## Contribution and safety principles

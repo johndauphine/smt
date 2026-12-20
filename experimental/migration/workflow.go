@@ -31,7 +31,7 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
+const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS), local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS) boolean ("true" or "false") for boolean, bit and tinyint(1) columns, and offset_timestamp for TIMESTAMP WITH TIME ZONE or DATETIMEOFFSET (YYYY-MM-DDTHH:MM:SS with Z or an explicit offset such as +05:30, at most ±14:00; compared as an instant). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
 // Plan runs whole-script AI migration: the test author freezes a suite, the
 // translator writes complete candidates, and each one is rehearsed in scratch
@@ -208,6 +208,11 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return g.Reason == "default_expression_outside_numeric_scope" && admitted[hybridSite{gaps.Default, g.Table, g.Object}]
 		})
 	}
+	if !b.Hybrid && (candidate == nil || candidate.author != DeterministicAuthor) {
+		// Typed defaults are rendered by SMT; a whole-script candidate has
+		// no grammar for them.
+		r.CatalogGaps = append(r.CatalogGaps, typedDefaultGaps(catalog)...)
+	}
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
@@ -219,6 +224,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		describe = hybridDescription
 	}
 	if _, err := describe(catalog); err != nil {
+		logging.Debug("model description: %v", err)
 		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
 	}
 	b.Catalog = cloneCatalog(catalog)
@@ -258,6 +264,7 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if b.Hybrid {
 		skeleton, err = renderHybridProgram(b.Catalog, targetProfile, nil)
 		if err != nil {
+			logging.Debug("hybrid skeleton render: %v", err)
 			return &RunError{StagePreflight, "hybrid_render_failed"}
 		}
 		req.TargetOverrides = skeleton.names
@@ -600,14 +607,32 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. Use only CREATE TABLE statements in parent-first order. Put every foreign key constraint and every secondary INDEX name (columns) inside its CREATE TABLE. No ALTER TABLE, standalone indexes, AUTO_INCREMENT, ENGINE or table options."
 		}
 		if hasTypedColumns(b.Catalog) {
-			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text, binary and local timestamps use exactly these target declarations respectively: "
+			r.Instructions += " Declare each text column with collation neutral with its shown length and no COLLATE clause as "
 			switch r.TargetEngine {
 			case "postgres":
-				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE.`
+				r.Instructions += "VARCHAR(n), or TEXT when its length is unbounded."
+			case "mysql":
+				r.Instructions += "VARCHAR(n) CHARACTER SET utf8mb4, or LONGTEXT CHARACTER SET utf8mb4 when its length is unbounded."
+			case "mssql":
+				r.Instructions += "NVARCHAR(n), or NVARCHAR(MAX) when its length is unbounded."
+			}
+			r.Instructions += " Declare each boolean column as "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += "BOOLEAN."
+			case "mysql":
+				r.Instructions += "TINYINT(1)."
+			case "mssql":
+				r.Instructions += "BIT."
+			}
+			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text that is not neutral, binary and local timestamps use exactly these target declarations respectively: "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE. Declare offset timestamps as TIMESTAMP(p) WITH TIME ZONE.`
 			case "mysql":
 				r.Instructions += "LONGTEXT CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation + ", LONGBLOB, DATETIME(p)."
 			case "mssql":
-				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p)."
+				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p). Declare offset timestamps as DATETIMEOFFSET(p)."
 			}
 		}
 		r.TargetNames = slices.Clone(b.TargetNames.Names)

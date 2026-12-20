@@ -50,11 +50,28 @@ ai:
       model: replace-with-the-loaded-model-id
 ```
 
-OpenAI Responses is also supported. Configure a named entry with an explicit
-model and credential. Every remote route requires per-invocation
-`--allow-cloud`, including during a draft. SMT displays the resolved
-destinations and schema selectors before disclosure. Both transports disable
-redirects. OpenAI Responses sets `store: false`.
+OpenAI Responses and the Anthropic Messages API are also supported.
+Configure a named entry with an explicit model and credential. Every remote
+route requires per-invocation `--allow-cloud`, including during a draft. SMT
+displays the resolved destinations and schema selectors before disclosure.
+Every transport disables redirects. OpenAI Responses sets `store: false`.
+
+```yaml
+ai:
+  providers:
+    claude-migration:
+      provider: anthropic
+      api_key: ${env:ANTHROPIC_API_KEY}
+      model: claude-opus-5-5
+```
+
+The Anthropic route sends the key in `x-api-key` and pins API version
+`2026-10-21`. A role's `reasoning` maps to `output_config.effort`: `low`,
+`medium` or `high`. Leave it unset for the model's default. Current Claude
+models cannot turn thinking off, so `reasoning: off` is refused. The
+request's output bound covers thinking and text together, so raise
+`ai_migration.max_output_tokens` above the 8192 default for Claude roles
+on larger schemas; a reply cut off at the bound is reported as truncated.
 
 ## Use a source SQL file
 
@@ -145,6 +162,32 @@ smt -c migration.yaml create --generation deterministic --verify \
   are not yet carried through.
 
 Nothing is written to or applied on the configured target.
+
+## Hybrid generation
+
+Hybrid generation is experimental. SMT's deterministic renderer writes all
+the DDL it can. The translator writes only fragments at the gaps the
+renderer refuses: column defaults and check predicates. Each fragment must
+pass the fragment grammar for its gap and target before SMT places it.
+
+```sh
+smt -c migration.yaml create --generation hybrid \
+  --lab-trust /absolute/private/admin-trust.json \
+  --data-dir /absolute/private/evidence
+```
+
+- The configuration and consent are those of AI generation: an
+  `ai_migration` block with both roles, and `--allow-cloud` when a role is
+  remote. Select `hybrid` explicitly; `auto` never picks it.
+- It needs native scratch and a live source catalog, so `--draft-only` and
+  `--source-ddl` are refused. Nothing is applied.
+- The report lists every gap with its status and reason, then
+  `Gaps N found, N verified, N unverified. Translator calls N.`, also for
+  a schema with no gaps, which makes no translator call. Any unverified gap caps the run at
+  `incomplete`, so SQL is written with `--out` only when every gap is
+  verified.
+- `smt ai replay` renders the selected attempt again from the saved
+  catalog and fills, without a model.
 
 ## Independent administrator prerequisites
 
@@ -338,8 +381,12 @@ and operations. It cannot establish equivalence for every possible write.
 
 ### Model replies and scoring
 
-The OpenAI Responses and LM Studio adapters request a strict JSON schema for
-test generation. Use a model and server that support structured outputs.
+The OpenAI Responses, Anthropic Messages and LM Studio adapters request a
+strict JSON schema for test generation and hybrid fragments. Use a model and
+server that support structured outputs. The Anthropic API compiles a subset
+of JSON Schema, so that adapter drops length, count and pattern bounds from
+the schema it sends. SMT's own decoder still enforces every one of them on
+the reply.
 Each `values` or `where` list contains unique column names paired with exact
 values. An omitted column can take its default, while an explicit JSON null
 tests a null write. A setup step can reference a key from one prior insert in

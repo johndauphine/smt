@@ -376,7 +376,38 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 			fact, _ := columnFact(table, logical)
 			shape, _ := columnTypedShape(s.catalog.Engine, fact)
 			projection := d.QuoteIdentifier(col)
+			if columnClockDefault(s.catalog.Engine, fact) {
+				// A clock default differs between runs and engines: compare
+				// only whether a value is present (see clockMask).
+				projection = "CASE WHEN " + projection + " IS NULL THEN NULL ELSE " + clockMask(shape.kind) + " END"
+				cols = append(cols, projection)
+				kinds = append(kinds, shape.kind)
+				continue
+			}
 			switch shape.kind {
+			case Boolean:
+				// Read a boolean by value. Any other integer a MySQL
+				// tinyint(1) holds reads as itself and fails the lexical
+				// check, so it cannot pass for true.
+				switch s.names.Profile.Engine {
+				case "postgres":
+					projection = "CASE WHEN " + projection + " THEN 'true' WHEN NOT " + projection + " THEN 'false' END"
+				case "mssql":
+					// bit holds only 0 and 1. A CHAR branch would pad
+					// 'true' to the CASE's widest type.
+					projection = "CASE " + projection + " WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"
+				default:
+					projection = "CASE " + projection + " WHEN 1 THEN 'true' WHEN 0 THEN 'false' ELSE CAST(" + projection + " AS CHAR) END"
+				}
+			case OffsetTimestamp:
+				// Read the instant as UTC wall-clock time; typedObservation
+				// marks it "Z".
+				switch s.names.Profile.Engine {
+				case "postgres":
+					projection = "CAST((" + projection + " AT TIME ZONE 'UTC') AS pg_catalog.text)"
+				case "mssql":
+					projection = "CONVERT(varchar(33), CAST(SWITCHOFFSET(" + projection + ", '+00:00') AS datetime2(6)), 126)"
+				}
 			case Date, Time, LocalTimestamp:
 				switch s.names.Profile.Engine {
 				case "postgres":
@@ -539,7 +570,15 @@ func (s *nativeScratchSession) logicalReason(a Action, r nativeRejection) *Reaso
 			if s.names.Profile.Engine == "postgres" && r.detail != "" && r.detail != table.Name {
 				continue
 			}
-			if logical, ok := s.logicalName(kind, logicalTable, obj.Name); ok && matchesNativeObject(table.Name, obj.Name, r, false) {
+			logical, ok := s.logicalName(kind, logicalTable, obj.Name)
+			if !ok && (obj.Kind == UniqueObject || obj.Kind == UniqueIndexObject) {
+				// The owner's unique equivalence (see comparisonShape): the
+				// renderer writes a unique constraint as a unique index of
+				// the same name, so its binding may be of the other kind.
+				other := map[string]string{"constraint": "index", "index": "constraint"}[kind]
+				logical, ok = s.logicalName(other, logicalTable, obj.Name)
+			}
+			if ok && matchesNativeObject(table.Name, obj.Name, r, false) {
 				found = append(found, Reason{category, logicalTable, logical})
 			}
 		}
@@ -674,8 +713,12 @@ func typedObservation(kind ValueKind, raw any) (Value, bool) {
 	default:
 		return Value{}, false
 	}
-	if kind == LocalTimestamp && len(text) > 10 && text[10] == ' ' {
+	if (kind == LocalTimestamp || kind == OffsetTimestamp) && len(text) > 10 && text[10] == ' ' {
 		text = text[:10] + "T" + text[11:]
+	}
+	if kind == OffsetTimestamp {
+		// Snapshots project the instant as UTC wall-clock time.
+		text += "Z"
 	}
 	return canonicalTyped(Value{Kind: kind, Text: text}), typedLexical(kind, text)
 }

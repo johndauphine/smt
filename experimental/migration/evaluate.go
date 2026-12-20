@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 // collectReference observes each test twice on the source copy. A hybrid
@@ -120,6 +122,9 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 		a.Cases = append(a.Cases, entry)
 	}
 	if a.Build.Fidelity == FidelityDifference {
+		// The reason code alone cannot tell a candidate fault from a
+		// comparison limit; the detail names the differing objects.
+		logging.Debug("target catalog differs: %s", a.Build.Detail)
 		a.Stage, a.Issue = StageStructure, "target_catalog_differs"
 	} else {
 		a.Stage = StageBehavior
@@ -171,6 +176,9 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 		}()
 	}
 	if openErr != nil || session == nil {
+		// The run reports only the reason code; the cause goes to the
+		// debug log so an operator can tell a lab fault from a refusal.
+		logging.Debug("scratch open on the %v side: %v", req.Side, openErr)
 		stage := StageBuild
 		if req.Side == SourceSide {
 			stage = StageReference
@@ -324,7 +332,7 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				case !typed && value.Kind == Number && validNumber(value.Text):
 					value.Text = canonicalNumber(value.Text)
 				case value.Kind == Null && value.Text == "":
-				case typed && value.Kind == shape.kind && typedLexical(value.Kind, value.Text):
+				case typed && typedValueFits(shape, value):
 					value = canonicalTyped(value)
 				default:
 					return nil, false

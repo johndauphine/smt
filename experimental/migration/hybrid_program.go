@@ -92,10 +92,12 @@ func hybridAdmission(c Catalog) (map[hybridSite]bool, error) {
 	admitted := map[hybridSite]bool{}
 	for _, table := range c.Tables {
 		for _, col := range table.ColumnFacts {
-			if !col.HasDefault || numericDefault(col.Default) {
+			// A typed default is either a literal or clock SMT renders, or a
+			// catalog finding that refuses the catalog below.
+			if _, typed := columnTypedShape(c.Engine, col); typed || !col.HasDefault || numericDefault(col.Default) {
 				continue
 			}
-			if _, typed := columnTypedShape(c.Engine, col); typed || !numericType(col.NativeType) ||
+			if !numericType(col.NativeType) ||
 				col.Identity != nil || col.Computed != "" || col.StoredComputed {
 				return nil, fmt.Errorf("default on %q.%q is outside the hybrid scope", table.Name, col.Name)
 			}

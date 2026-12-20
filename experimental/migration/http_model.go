@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 type HTTPModelKind string
@@ -22,7 +24,16 @@ type HTTPModelKind string
 const (
 	OpenAIResponses HTTPModelKind = "openai"
 	LMStudioChat    HTTPModelKind = "lmstudio"
+	// AnthropicMessages is the Claude Messages API. It authenticates with
+	// x-api-key, pins the API version and asks for structured output through
+	// output_config.format.
+	AnthropicMessages HTTPModelKind = "anthropic"
 )
+
+// anthropicVersion is the Messages API version SMT is written against. It
+// is pinned so that a provider default never changes the request or reply
+// shape under a qualified run.
+const anthropicVersion = "2026-10-21"
 
 type ProviderFailure string
 
@@ -78,6 +89,9 @@ const maxModelEnvelope = 2 << 20
 
 var modelIdentifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 
+// maxLocalModelTimeout bounds one request to a model on the local machine.
+const maxLocalModelTimeout = 30 * time.Minute
+
 func ModelEndpoint(kind HTTPModelKind, route ProviderRoute) (string, bool, error) {
 	_, local, err := ProviderOrigin(route)
 	if err != nil {
@@ -90,6 +104,8 @@ func ModelEndpoint(kind HTTPModelKind, route ProviderRoute) (string, bool, error
 		suffix = "/v1/responses"
 	case LMStudioChat:
 		suffix = "/v1/chat/completions"
+	case AnthropicMessages:
+		suffix = "/v1/messages"
 	default:
 		return "", false, fmt.Errorf("unsupported migration model transport")
 	}
@@ -113,7 +129,8 @@ func NewHTTPModel(opts HTTPModelOptions) (*HTTPModel, error) {
 	if !local && (opts.Consent.LocalOnly || !containsEndpoint(opts.Consent.AllowedEndpoints, endpoint)) {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
-	if len(opts.Key) > 8192 || strings.ContainsAny(opts.Key, "\r\n\x00") || (opts.Kind == OpenAIResponses && opts.Key == "") {
+	cloud := opts.Kind == OpenAIResponses || opts.Kind == AnthropicMessages
+	if len(opts.Key) > 8192 || strings.ContainsAny(opts.Key, "\r\n\x00") || (cloud && opts.Key == "") {
 		return nil, &ProviderError{Kind: ProviderCredential}
 	}
 	switch opts.Reasoning {
@@ -124,10 +141,22 @@ func NewHTTPModel(opts HTTPModelOptions) (*HTTPModel, error) {
 	if opts.Kind == LMStudioChat && opts.Reasoning != "" && opts.Reasoning != "off" {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
+	// Current Claude models cannot turn thinking off; effort is the only
+	// control, so "off" would be a setting the route silently ignores.
+	if opts.Kind == AnthropicMessages && opts.Reasoning == "off" {
+		return nil, &ProviderError{Kind: ProviderPolicy}
+	}
 	if opts.Timeout == 0 {
 		opts.Timeout = 90 * time.Second
 	}
-	if opts.Timeout < time.Second || opts.Timeout > 3*time.Minute {
+	// Cloud endpoints stay within three minutes. A local model on this
+	// machine may need far longer for a large suite, and holding its
+	// connection open discloses nothing, so it may take up to 30 minutes.
+	maxTimeout := 3 * time.Minute
+	if local {
+		maxTimeout = maxLocalModelTimeout
+	}
+	if opts.Timeout < time.Second || opts.Timeout > maxTimeout {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
 	u, _ := url.Parse(endpoint)
@@ -201,7 +230,13 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if m.options.Key != "" {
+	switch {
+	case m.options.Kind == AnthropicMessages:
+		// The Messages API takes the key in x-api-key and requires a
+		// pinned API version; it never sees an Authorization header.
+		req.Header.Set("x-api-key", m.options.Key)
+		req.Header.Set("anthropic-version", anthropicVersion)
+	case m.options.Key != "":
 		req.Header.Set("Authorization", "Bearer "+m.options.Key)
 	}
 	reply, err := m.client.Do(req)
@@ -231,6 +266,10 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
 	if reply.StatusCode != http.StatusOK {
+		// The provider's own error text, capped at 300 bytes and quoted so
+		// it cannot forge log lines, so an operator can tell an oversized
+		// prompt, a rejected setting or an empty balance from a refusal.
+		logging.Debug("model provider status %d: %q", reply.StatusCode, raw[:min(len(raw), 300)])
 		return response, statusFailure(reply.StatusCode, raw)
 	}
 	if len(raw) > maxModelEnvelope {
@@ -239,9 +278,12 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 	if !utf8.Valid(raw) {
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
-	if m.options.Kind == OpenAIResponses {
+	switch m.options.Kind {
+	case OpenAIResponses:
 		response, err = decodeOpenAIResponse(raw, request.MaxOutputTokens)
-	} else {
+	case AnthropicMessages:
+		response, err = decodeAnthropicResponse(raw, request.MaxOutputTokens)
+	default:
 		response, err = decodeLocalResponse(raw, request.MaxOutputTokens)
 	}
 	response.ColumnLists = request.Role == TestAuthor
@@ -310,6 +352,24 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 		}
 		return json.Marshal(body)
 	}
+	if m.options.Kind == AnthropicMessages {
+		// One system prompt and one user turn: no prefill, no tools, no
+		// thinking override and no sampling parameters, which current
+		// Claude models reject. max_tokens bounds thinking and text together.
+		body := map[string]any{"model": m.options.Route.Model, "max_tokens": r.MaxOutputTokens, "system": instructions,
+			"messages": []map[string]string{{"role": "user", "content": string(content)}}}
+		output := map[string]any{}
+		if m.options.Reasoning != "" {
+			output["effort"] = m.options.Reasoning
+		}
+		if strict != nil {
+			output["format"] = map[string]any{"type": "json_schema", "schema": anthropicSchema(strict["schema"])}
+		}
+		if len(output) != 0 {
+			body["output_config"] = output
+		}
+		return json.Marshal(body)
+	}
 	body := map[string]any{"model": m.options.Route.Model, "stream": false, "max_tokens": r.MaxOutputTokens,
 		"messages": []map[string]string{{"role": "system", "content": instructions}, {"role": "user", "content": string(content)}}}
 	if strict != nil {
@@ -324,7 +384,10 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 func statusFailure(status int, data []byte) error {
 	var it struct{ Error struct{ Code, Type string } }
 	_ = json.Unmarshal(data, &it)
-	billing := it.Error.Code == "insufficient_quota" || it.Error.Code == "billing_hard_limit_reached" || it.Error.Type == "insufficient_quota"
+	// OpenAI reports quota in error.code; Anthropic sends billing_error
+	// in error.type (with HTTP 402, already covered by the status check).
+	billing := it.Error.Code == "insufficient_quota" || it.Error.Code == "billing_hard_limit_reached" ||
+		it.Error.Type == "insufficient_quota" || it.Error.Type == "billing_error"
 	var kind ProviderFailure
 	switch {
 	case status == http.StatusPaymentRequired || billing:
@@ -448,6 +511,99 @@ func decodeLocalResponse(data []byte, limit int) (ModelResponse, error) {
 	}
 	result.Call.Finish = "stop"
 	return checkedModelText(result, c.Message.Content, limit)
+}
+
+// decodeAnthropicResponse reads a Messages API reply. Thinking blocks are
+// skipped unread (they carry no SQL and SMT never records them); every other
+// block must be text. The stop reason decides success: only end_turn is a
+// complete answer.
+func decodeAnthropicResponse(data []byte, limit int) (ModelResponse, error) {
+	var reply struct {
+		Type, Role, Model string
+		StopReason        string `json:"stop_reason"`
+		Content           []struct{ Type, Text string }
+		Usage             *struct {
+			Input  int `json:"input_tokens"`
+			Output int `json:"output_tokens"`
+		}
+	}
+	var result ModelResponse
+	if json.Unmarshal(data, &reply) != nil || reply.Type != "message" || reply.Role != "assistant" {
+		return result, &ProviderError{Kind: ProviderInvalidReply}
+	}
+	if modelIdentifier.MatchString(reply.Model) {
+		result.Call.ReportedModel = reply.Model
+	}
+	if reply.Usage != nil {
+		// output_tokens includes thinking; the API does not split it out.
+		result.Call.Usage = ModelUsage{Input: reply.Usage.Input, Output: reply.Usage.Output, Known: true}
+	}
+	// Finish carries the shared labels callModel accepts ("stop",
+	// "length"), never the provider's own stop-reason text.
+	switch reply.StopReason {
+	case "end_turn":
+		result.Call.Finish = "stop"
+	case "refusal":
+		return result, &ProviderError{Kind: ProviderRefused}
+	case "max_tokens", "model_context_window_exceeded":
+		result.Call.Finish = "length"
+		return result, &ProviderError{Kind: ProviderTruncated}
+	default:
+		// tool_use, pause_turn and stop_sequence cannot follow a request
+		// with no tools and no stop sequences.
+		return result, &ProviderError{Kind: ProviderInvalidReply}
+	}
+	var out strings.Builder
+	for _, block := range reply.Content {
+		switch block.Type {
+		case "thinking", "redacted_thinking":
+		case "text":
+			out.WriteString(block.Text)
+		default:
+			return result, &ProviderError{Kind: ProviderInvalidReply}
+		}
+	}
+	return checkedModelText(result, out.String(), limit)
+}
+
+// anthropicSchema copies a strict reply schema into the subset the Messages
+// API compiles: it drops length, count and numeric bounds and regex patterns,
+// and caps minItems at 1. The dropped bounds are not lost: SMT's own decoder
+// enforces the full schema (case IDs, step and case counts, one fragment per
+// gap) on every reply, so the provider grammar only has to be no stricter.
+func anthropicSchema(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			switch k {
+			case "maxItems", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "pattern":
+				continue
+			case "minItems":
+				if n, ok := item.(int); ok && n > 1 {
+					item = 1
+				}
+				out[k] = item
+				continue
+			}
+			out[k] = anthropicSchema(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = anthropicSchema(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = anthropicSchema(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func checkedModelText(r ModelResponse, text string, limit int) (ModelResponse, error) {

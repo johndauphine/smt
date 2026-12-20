@@ -163,6 +163,11 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	if err := driver.CheckIdentifierCollisions(targetEngine, tables); err != nil {
 		return deterministicProgram{}, err
 	}
+	// SQL Server refuses cascading cycles and multiple cascade paths; stop
+	// with the foreign keys named instead of a late scratch build failure.
+	if err := driver.CheckSQLServerCascadePaths(targetEngine, tables); err != nil {
+		return deterministicProgram{}, err
+	}
 
 	// An empty schema renders every name unqualified. The leased session
 	// pins the namespace, so the bytes never embed one.
@@ -330,6 +335,9 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 				return driver.Table{}, nil, fmt.Errorf("more than one primary key")
 			}
 			t.PrimaryKey = slices.Clone(object.Columns)
+			// SQL Server catalogs record key storage as the definition. The
+			// renderer keeps it only when the source is SQL Server too.
+			t.PrimaryKeyNonClustered = object.Definition == "NONCLUSTERED"
 			for _, name := range object.Columns {
 				if i := slices.IndexFunc(t.Columns, func(c driver.Column) bool { return c.Name == name }); i >= 0 {
 					t.PKColumns = append(t.PKColumns, t.Columns[i])
@@ -340,9 +348,10 @@ func convertProgramTable(source string, table Table, admitted map[hybridSite]boo
 			// path and no descending key parts. Both differences are reported
 			// by the scratch comparison, not hidden here.
 			t.Indexes = append(t.Indexes, driver.Index{
-				Name:     object.Name,
-				Columns:  slices.Clone(object.Columns),
-				IsUnique: object.Kind != IndexObject,
+				Name:        object.Name,
+				Columns:     slices.Clone(object.Columns),
+				IsUnique:    object.Kind != IndexObject,
+				IsClustered: object.Definition == "CLUSTERED",
 			})
 			kind := "index"
 			if object.Kind == UniqueObject {
@@ -386,8 +395,16 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 		IsIdentity: col.Identity != nil,
 	}
 	if shape, typed := columnTypedShape(source, col); typed {
-		if col.HasDefault || col.Identity != nil {
-			return driver.Column{}, fmt.Errorf("typed columns take no default or identity")
+		if col.Identity != nil {
+			return driver.Column{}, fmt.Errorf("typed columns take no identity")
+		}
+		if col.HasDefault {
+			// assessFacts admits only a literal or clock inside the IR; the
+			// renderer translates it as smt create does.
+			if _, ok := typedDefault(source, shape, col.Default); !ok {
+				return driver.Column{}, fmt.Errorf("typed default is outside the literal and clock scope")
+			}
+			column.DefaultExpression, column.HasDefault = col.Default, true
 		}
 		return programTypedColumn(source, shape, column)
 	}
@@ -413,6 +430,22 @@ func programColumn(source string, col ColumnFact, gapDefault bool) (driver.Colum
 // produce for that column.
 func programTypedColumn(source string, shape typedShape, column driver.Column) (driver.Column, error) {
 	scale := int(shape.timeScale)
+	if shape.kind == Text && shape.neutral {
+		// Neutral text keeps its own type and length, as smt create's readers
+		// report them: characters for bounded types, -1 for SQL Server MAX and
+		// CHARACTER_MAXIMUM_LENGTH for the MySQL text tiers.
+		column.DataType = shape.native
+		switch {
+		case shape.length > 0:
+			column.MaxLength = int(shape.length)
+		case source == "mssql":
+			column.MaxLength = -1
+		case source == "mysql":
+			column.MaxLength = map[string]int{"tinytext": 255, "text": 65535,
+				"mediumtext": 16777215, "longtext": 4294967295}[shape.native]
+		}
+		return column, nil
+	}
 	switch shape.kind {
 	case Text:
 		switch {
@@ -432,6 +465,19 @@ func programTypedColumn(source string, shape typedShape, column driver.Column) (
 		}
 	case Date:
 		column.DataType = "date"
+	case OffsetTimestamp:
+		column.DataType = map[string]string{"mssql": "datetimeoffset", "postgres": "timestamp with time zone"}[source]
+		if column.DataType == "" {
+			return driver.Column{}, fmt.Errorf("offset timestamps have no %s shape", source)
+		}
+		column.DatetimePrecision = &scale
+	case Boolean:
+		// The names smt create's readers report; MySQL marks tinyint(1)
+		// through DisplayWidth.
+		column.DataType = map[string]string{"mssql": "bit", "mysql": "tinyint", "postgres": "boolean"}[source]
+		if source == "mysql" {
+			column.DisplayWidth = 1
+		}
 	case Time:
 		if source != "postgres" {
 			return driver.Column{}, fmt.Errorf("time columns are a postgres shape only")
@@ -767,6 +813,10 @@ func checkProgramStatement(engine string, s programStatement) error {
 	case programIndex:
 		on := " ON " + q(s.table) + " ("
 		prefixes = []string{"CREATE INDEX " + q(s.object) + on, "CREATE UNIQUE INDEX " + q(s.object) + on}
+		if engine == "mssql" {
+			// SQL Server to SQL Server keeps a clustered index's storage.
+			prefixes = append(prefixes, "CREATE CLUSTERED INDEX "+q(s.object)+on, "CREATE UNIQUE CLUSTERED INDEX "+q(s.object)+on)
+		}
 	case programForeign:
 		prefixes = []string{"ALTER TABLE " + q(s.table) + " ADD CONSTRAINT " + q(s.object) + " FOREIGN KEY ("}
 	case programCheck:
@@ -788,7 +838,10 @@ func checkProgramStatement(engine string, s programStatement) error {
 		if tail != "" && (engine != "mysql" || tail != mysqlTableOptions) {
 			return fmt.Errorf("%w: unexpected text after the column list", errProgramLexical)
 		}
-		if s.primary != "" && !strings.Contains(s.sql[:closing], "CONSTRAINT "+q(s.primary)+" PRIMARY KEY (") {
+		primary := "CONSTRAINT " + q(s.primary) + " PRIMARY KEY ("
+		// SQL Server to SQL Server keeps a NONCLUSTERED primary key.
+		nonclustered := engine == "mssql" && strings.Contains(s.sql[:closing], "CONSTRAINT "+q(s.primary)+" PRIMARY KEY NONCLUSTERED (")
+		if s.primary != "" && !strings.Contains(s.sql[:closing], primary) && !nonclustered {
 			return fmt.Errorf("%w: primary key name differs from the bound name", errProgramLexical)
 		}
 	case programIndex, programCheck:

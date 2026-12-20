@@ -204,7 +204,11 @@ func allowedMySQLGrants(statements []string, database string, builder bool) bool
 	}
 	var allowed []string
 	if builder {
-		allowed = []string{"SELECT", "CREATE", "DROP", "REFERENCES", "LOCK TABLES"}
+		// INDEX lets a deterministic program's separate CREATE INDEX run;
+		// mysqlIdentityDelta already accepts the table rebuild it may cause,
+		// as it does for ADD FOREIGN KEY. Whole-script candidates stay
+		// limited to inline indexes by allowedMySQLProgram.
+		allowed = []string{"SELECT", "CREATE", "DROP", "REFERENCES", "INDEX", "LOCK TABLES"}
 	} else {
 		allowed = []string{"SELECT", "INSERT", "UPDATE", "DELETE"}
 	}

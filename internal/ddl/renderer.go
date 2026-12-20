@@ -77,7 +77,12 @@ import (
 // default, and truncate operations, including explicit session-affinity
 // batches for destructive MySQL and SQLite paths.
 // "21": opt-in SQL Server to PostgreSQL fidelity constraints; legacy SQL is unchanged.
-const RendererVersion = "21"
+// "22": SQL Server targets write a RESTRICT foreign-key action as NO ACTION,
+// which SQL Server accepts and enforces the same way; SQL Server to SQL
+// Server runs keep NONCLUSTERED primary keys and CLUSTERED indexes. A
+// signed tinyint from a non-SQL Server source (e.g. MySQL) renders as
+// SMALLINT on SQL Server.
+const RendererVersion = "22"
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
 // cannot represent as Nullable(T). Rewriting it to Array(Nullable(T)) would
@@ -339,8 +344,14 @@ func (r Renderer) createTableDDL(t *driver.Table) (string, map[string]string, er
 			// warning while this core renderer keeps the valid type/table syntax.
 			lines = append(lines, fmt.Sprintf("    PRIMARY KEY (%s)", strings.Join(cols, ", ")))
 		} else {
-			lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
-				r.quote(r.PrimaryKeyName(t)), strings.Join(cols, ", ")))
+			// A NONCLUSTERED primary key is kept only SQL Server to SQL
+			// Server; other sources have no such storage choice to carry.
+			storage := ""
+			if r.target == "mssql" && r.source == "mssql" && t.PrimaryKeyNonClustered {
+				storage = "NONCLUSTERED "
+			}
+			lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY %s(%s)",
+				r.quote(r.PrimaryKeyName(t)), storage, strings.Join(cols, ", ")))
 		}
 	}
 
@@ -781,6 +792,11 @@ func (r Renderer) createIndexDDL(t *driver.Table, idx *driver.Index) (string, er
 	if idx.IsUnique {
 		b.WriteString("UNIQUE ")
 	}
+	// The clustered index is the table's physical order on SQL Server; keep
+	// it SQL Server to SQL Server, where the source made that choice.
+	if r.target == "mssql" && r.source == "mssql" && idx.IsClustered {
+		b.WriteString("CLUSTERED ")
+	}
 	fmt.Fprintf(&b, "INDEX %s ON %s (%s)", r.quote(r.normalize(idx.Name)), r.qualify(r.normalize(t.Name)), strings.Join(cols, ", "))
 	if len(idx.IncludeCols) > 0 && r.target == "mssql" {
 		includeCols := make([]string, len(idx.IncludeCols))
@@ -901,11 +917,11 @@ func (r Renderer) CreateForeignKeyDDL(t *driver.Table, fk *driver.ForeignKey) (s
 		strings.Join(cols, ", "),
 		r.qualifyForeignKeyReference(fk.RefSchema, fk.RefTable),
 		strings.Join(refCols, ", "))
-	if action := referentialAction(fk.OnDelete); action != "" {
+	if action := r.referentialAction(fk.OnDelete); action != "" {
 		b.WriteString(" ON DELETE ")
 		b.WriteString(action)
 	}
-	if action := referentialAction(fk.OnUpdate); action != "" {
+	if action := r.referentialAction(fk.OnUpdate); action != "" {
 		b.WriteString(" ON UPDATE ")
 		b.WriteString(action)
 	}
@@ -1280,6 +1296,11 @@ func (r Renderer) validateClickHousePrimaryKey(t *driver.Table) error {
 func (r Renderer) canonicalColumnType(col driver.Column, dt, target string) (string, error) {
 	ct := canonical.ToCanonical(dt, driver.MetaOf(col), r.source)
 	typ, warnings, err := canonical.FromCanonicalWithWarnings(ct, target, canonical.RenderOpts{IsIdentity: col.IsIdentity})
+	if err == nil && driver.SQLServerSignedTinyInt(ct, r.source, target) {
+		// SQL Server tinyint holds 0..255 only; a signed 8-bit source needs
+		// SMALLINT to keep its negative values. Shared with the comparator.
+		typ = "SMALLINT"
+	}
 	switch {
 	case errors.Is(err, canonical.ErrUnknownType):
 		return r.unknownType(dt)
@@ -1491,11 +1512,20 @@ func boolLiteral(target string, value bool) string {
 	}
 }
 
-func referentialAction(rule string) string {
+// referentialAction renders a foreign-key action for the target. SQL Server
+// has no RESTRICT keyword: its NO ACTION already refuses the change when a
+// referencing row exists, which is what RESTRICT means on MySQL and
+// PostgreSQL, so RESTRICT is written as NO ACTION there.
+func (r Renderer) referentialAction(rule string) string {
 	switch strings.ToUpper(strings.TrimSpace(rule)) {
 	case "":
 		return ""
-	case "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT":
+	case "RESTRICT":
+		if r.target == "mssql" {
+			return "NO ACTION"
+		}
+		return "RESTRICT"
+	case "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT":
 		return strings.ToUpper(strings.TrimSpace(rule))
 	default:
 		return ""

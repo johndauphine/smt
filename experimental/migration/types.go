@@ -181,8 +181,12 @@ const (
 	Date           ValueKind = "date"
 	Time           ValueKind = "time"
 	LocalTimestamp ValueKind = "local_timestamp"
-	Null           ValueKind = "null"
-	Reference      ValueKind = "reference"
+	Boolean        ValueKind = "boolean" // "true" or "false"
+	// OffsetTimestamp is ISO 8601 with "Z" or an explicit ±HH:MM offset,
+	// compared as an instant (see canonicalTyped).
+	OffsetTimestamp ValueKind = "offset_timestamp"
+	Null            ValueKind = "null"
+	Reference       ValueKind = "reference"
 )
 
 // Value preserves exact numeric input spelling. A reference resolves against
