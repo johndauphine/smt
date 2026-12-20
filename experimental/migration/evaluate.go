@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 // collectReference observes each test twice on the source copy. A hybrid
@@ -171,6 +173,9 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 		}()
 	}
 	if openErr != nil || session == nil {
+		// The run reports only the reason code; the cause goes to the
+		// debug log so an operator can tell a lab fault from a refusal.
+		logging.Debug("scratch open on the %v side: %v", req.Side, openErr)
 		stage := StageBuild
 		if req.Side == SourceSide {
 			stage = StageReference

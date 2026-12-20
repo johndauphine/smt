@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 type HTTPModelKind string
@@ -254,6 +256,9 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
 	if reply.StatusCode != http.StatusOK {
+		// The provider's own error text, capped, so an operator can tell
+		// an oversized prompt or a rejected setting from a real refusal.
+		logging.Debug("model provider status %d: %.300s", reply.StatusCode, raw)
 		return response, statusFailure(reply.StatusCode, raw)
 	}
 	if len(raw) > maxModelEnvelope {
