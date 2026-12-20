@@ -89,6 +89,9 @@ const maxModelEnvelope = 2 << 20
 
 var modelIdentifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 
+// maxLocalModelTimeout bounds one request to a model on the local machine.
+const maxLocalModelTimeout = 30 * time.Minute
+
 func ModelEndpoint(kind HTTPModelKind, route ProviderRoute) (string, bool, error) {
 	_, local, err := ProviderOrigin(route)
 	if err != nil {
@@ -146,7 +149,14 @@ func NewHTTPModel(opts HTTPModelOptions) (*HTTPModel, error) {
 	if opts.Timeout == 0 {
 		opts.Timeout = 90 * time.Second
 	}
-	if opts.Timeout < time.Second || opts.Timeout > 3*time.Minute {
+	// Cloud endpoints stay within three minutes. A local model on this
+	// machine may need far longer for a large suite, and holding its
+	// connection open discloses nothing, so it may take up to 30 minutes.
+	maxTimeout := 3 * time.Minute
+	if local {
+		maxTimeout = maxLocalModelTimeout
+	}
+	if opts.Timeout < time.Second || opts.Timeout > maxTimeout {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
 	u, _ := url.Parse(endpoint)

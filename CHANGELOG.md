@@ -214,6 +214,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CREATE INDEX` failed with error 1142. The role is still exact, so
   existing MySQL scratch slots need the grant added. Whole-script
   candidates remain limited to inline indexes.
+- **Experimental local model timeout.** A migration model on the local
+  machine may now wait up to 30 minutes per request (cloud endpoints stay
+  at three), so slower local models can finish a large test suite. The
+  loopback lab's `trust --local-timeout` sets it (default 1800 seconds) and
+  can write an `openai-migration` provider entry (`--openai-model`).
 
 - The AI migration SQL Server metadata read-only check accepts SQL Server
   2022's `VIEW SECURITY DEFINITION` and `VIEW PERFORMANCE DEFINITION`
