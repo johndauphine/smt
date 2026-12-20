@@ -457,6 +457,12 @@ func buildSnapshotSyncPlan(prev, curr schemadiff.Snapshot, cfg *config.Config) (
 		return diff, schemadiff.Plan{}, err
 	}
 	rendered := diff.Normalize(norm).WithTargetSchema(cfg.Target.Schema)
+	if cfg.Migration.CreateForeignKeys {
+		current := schemadiff.NormalizeIdentifiers(curr.Tables, norm)
+		if err := rendered.CheckAddedCascadePaths(targetDialect, current); err != nil {
+			return diff, schemadiff.Plan{}, err
+		}
+	}
 
 	plan, err := schemadiff.RenderDeterministicWithOptions(rendered, schemadiff.RenderOptions{
 		TargetSchema:      cfg.Target.Schema,

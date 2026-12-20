@@ -198,7 +198,11 @@ func ComputeLiveDiffWithFidelity(desired, existing []driver.Table, source, targe
 		return Diff{}, fidelity.Assessment{}, err
 	}
 	if profile == fidelity.Legacy {
-		return ComputeLiveDiff(desired, existing, source, target, opts), fidelity.Assessment{}, nil
+		diff := ComputeLiveDiff(desired, existing, source, target, opts)
+		if err := diff.CheckAddedCascadePaths(target, desired); err != nil {
+			return Diff{}, fidelity.Assessment{}, err
+		}
+		return diff, fidelity.Assessment{}, nil
 	}
 	comparison, err := prepareFidelityComparison(desired, existing, source, target, opts, profile)
 	if err != nil {
@@ -220,6 +224,9 @@ func ComputeLiveDiffWithFidelity(desired, existing []driver.Table, source, targe
 		return Diff{}, comparison.assessment, &FidelityEvolutionError{Reason: strings.Join(reasons, "; ") + "; validating or replacing restrictions on existing rows requires an explicit supported transition"}
 	}
 	diff := ComputeLiveDiff(comparison.desired, comparison.existing, source, target, opts)
+	if err := diff.CheckAddedCascadePaths(target, desired); err != nil {
+		return Diff{}, comparison.assessment, err
+	}
 	if len(diff.ChangedTables) != 0 || len(diff.Unsupported) != 0 || len(diff.RemovedTables) != 0 {
 		return Diff{}, comparison.assessment, &FidelityEvolutionError{Reason: "existing-table changes and removals require source-semantics and restriction ownership evidence; only new tables and verified no-op comparisons are supported"}
 	}
