@@ -76,21 +76,30 @@ func irCheckParse(engine string, table Table, definition string, name func(strin
 	if n == nil || !expr.Closed(n) {
 		return nil, nil, false
 	}
-	boolean := false
+	var classes checkClasses
 	columns := func(ident string) (checkColumn, bool) {
 		for _, col := range table.ColumnFacts {
 			if !strings.EqualFold(col.Name, ident) {
 				continue
 			}
-			shape, ok := columnTypedShape(engine, col)
-			if !ok || (shape.kind != Text && shape.kind != Boolean) {
+			// Typed shapes first, so MySQL tinyint(1) stays Boolean; exact
+			// numerics (integers, decimal, numeric; never floats) have no
+			// typed shape and are classified by numericType.
+			shape, typed := columnTypedShape(engine, col)
+			found := checkColumn{boolean: typed && shape.kind == Boolean, numeric: !typed && numericType(col.NativeType)}
+			if typed && (shape.kind == Date || shape.kind == Time || shape.kind == LocalTimestamp || shape.kind == OffsetTimestamp) {
+				found.temporal = shape.kind
+				classes.temporal = true
+			}
+			if !found.boolean && !found.numeric && found.temporal == "" && (!typed || shape.kind != Text) {
 				return checkColumn{}, false
 			}
-			text, ok := name(col.Name)
-			if shape.kind == Boolean {
-				boolean = true
-			}
-			return checkColumn{name: text, boolean: shape.kind == Boolean}, ok
+			classes.boolean = classes.boolean || found.boolean
+			classes.numeric = classes.numeric || found.numeric
+			classes.text = classes.text || typed && shape.kind == Text
+			bound, ok := name(col.Name)
+			found.name = bound
+			return found, ok
 		}
 		return checkColumn{}, false
 	}
@@ -99,7 +108,7 @@ func irCheckParse(engine string, table Table, definition string, name func(strin
 	if _, ok := canonicalCheck(n, columns); !ok {
 		return nil, nil, false
 	}
-	if !checkCastsAllowed(engine, definition, boolean) {
+	if !checkCastsAllowed(engine, definition, classes) {
 		return nil, nil, false
 	}
 	return n, columns, true

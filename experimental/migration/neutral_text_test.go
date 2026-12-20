@@ -578,17 +578,63 @@ func TestIRCheckCanonicalStoredForms(t *testing.T) {
 			}
 		}
 	}
+	// A numeric column with an IS NULL alternative, as each engine stores
+	// CRM's salary check; and a keyword after a cast.
+	numeric := map[string]string{
+		"postgres": `CHECK (((credit_limit IS NULL) OR (credit_limit >= (0)::numeric)))`,
+		"mssql":    `([credit_limit] IS NULL OR [credit_limit]>=(0.00))`,
+		"mysql":    "((`credit_limit` is null) or (`credit_limit` >= 0))",
+	}
+	for engine, form := range numeric {
+		got, ok := irCheckCanonical(engine, table(engine), form, identity)
+		if !ok || got != `or(cmp(c:"credit_limit">=n:0) is null(c:"credit_limit"))` {
+			t.Errorf("%s %s: canonical %q %v", engine, form, got, ok)
+		}
+	}
+	if _, ok := irCheckCanonical("postgres", table("postgres"), `CHECK (((status)::text IS NOT NULL))`, identity); !ok {
+		t.Error("a keyword after a text cast refused")
+	}
+	// Like-kind temporal columns compare with each other, never a literal.
+	dated := neutralCommerce("mssql", "source").Tables[0]
+	dated.ColumnFacts = append(dated.ColumnFacts,
+		ColumnFact{Name: "issue_date", NativeType: "date"}, ColumnFact{Name: "due_date", NativeType: "date"})
+	if got, ok := irCheckCanonical("mssql", dated, `([due_date]>=[issue_date])`, identity); !ok || got != `cmp(c:"due_date">=c:"issue_date")` {
+		t.Errorf("date columns: %q %v", got, ok)
+	}
+	if got, ok := irCheckCanonical("mssql", dated, `([due_date]>='2020-01-01')`, identity); ok {
+		t.Errorf("a date literal admitted as %q", got)
+	}
+	// Numeric arithmetic over columns, and UPPER over text.
+	priced := neutralCommerce("mssql", "source").Tables[0]
+	priced.ColumnFacts = append(priced.ColumnFacts,
+		ColumnFact{Name: "subtotal", NativeType: "decimal(12,2)"}, ColumnFact{Name: "tax", NativeType: "decimal(12,2)"})
+	if got, ok := irCheckCanonical("mssql", priced, `([credit_limit]=([subtotal]+[tax]))`, identity); !ok || got != `cmp(c:"credit_limit"=+(c:"subtotal" c:"tax"))` {
+		t.Errorf("arithmetic: %q %v", got, ok)
+	}
+	if got, ok := irCheckCanonical("mssql", priced, `([display_name]=upper([display_name]))`, identity); !ok || got != `cmp(c:"display_name"=upper(c:"display_name"))` {
+		t.Errorf("upper: %q %v", got, ok)
+	}
+	if got, ok := irCheckCanonical("mssql", priced, `([credit_limit]=([subtotal]/[tax]))`, identity); ok {
+		t.Errorf("division admitted as %q", got)
+	}
 	// A comma inside a literal stays one value.
 	got, ok := irCheckCanonical("mssql", table("mssql"), `([status]='a,b' OR [status]='c')`, identity)
 	if !ok || got != `in(c:"status";s:"a,b",s:"c")` {
 		t.Errorf("comma literal: %q %v", got, ok)
 	}
+	// Refused: a lossy or truncating cast, a quoted type, bpchar (it
+	// ignores trailing spaces), ordering on text, a literal of another
+	// class, LIKE, an unknown column and a subquery.
 	refused := map[string][]string{
 		"postgres": {
 			`CHECK (((status)::integer > 5))`,                         // a lossy cast
 			`CHECK (((status)::character varying(5) = 'open'::text))`, // a truncating cast
-			`CHECK ((customer_id > 5))`,                               // a numeric column: the term grammar's job
-			`CHECK ((status ~~ 'o%'::text))`,                          // LIKE is outside the fallback scope
+			`CHECK (((credit_limit)::integer = 5))`,
+			`CHECK (((status)::"TEXT" = 'open'::text))`,
+			`CHECK (((status)::bpchar = 'open'::bpchar))`,
+			`CHECK (((status)::text > 'a'::text))`,
+			`CHECK ((credit_limit = 'a'::text))`,
+			`CHECK ((status ~~ 'o%'::text))`, // LIKE is outside the fallback scope
 		},
 		"mssql": {`([status]=[missing])`, `([status] IN (SELECT 1))`},
 	}

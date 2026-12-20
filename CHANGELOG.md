@@ -113,9 +113,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **IR checks in the source scratch copy** (phase 5). The source scratch
   copy and its read-back now rebuild the CHECK predicates the model
   description admits through the expression IR, which live CRM runs
-  stopped on. The fallback is narrow: Text or Boolean columns only,
-  literals, comparisons, IN, AND/OR/NOT and IS NULL, and on PostgreSQL
-  only lossless text casts. Read-back compares a canonical form, so an IN
+  stopped on. The fallback is bounded: text, boolean and exact numeric
+  columns with literals of their own class, like-kind date/time columns
+  compared only with each other, numeric `+ - *`, UPPER/LOWER of text,
+  comparisons (ordering only on numbers and dates), IN, AND/OR/NOT and
+  IS NULL; on PostgreSQL only lossless text or numeric casts. Read-back compares a canonical form, so an IN
   list stored as `= ANY (ARRAY[...])` or as an OR chain compares equal.
   Debug logs (`--verbosity debug`) now record why a scratch database
   could not open and the provider's error text; both can name lab

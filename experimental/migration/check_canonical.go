@@ -16,40 +16,55 @@ import (
 // expression IR. The fallback is deliberately narrow, because its output
 // is executed and compared:
 //
-//   - every referenced column has the Text or Boolean typed shape;
-//   - the predicate uses only column references, string/number/boolean/
-//     NULL literals, comparisons, IN lists, AND, OR, NOT and IS [NOT] NULL;
-//   - a PostgreSQL definition carries no cast except a lossless text-family
-//     cast (text, character varying, bpchar, or their arrays) without a
-//     length, and none at all over a Boolean column.
+//   - every referenced column has the Text or Boolean typed shape or is an
+//     exact numeric (numericType: integers, decimal, numeric), and each
+//     literal matches its column's class (strings for
+//     Text, booleans or 0/1 for Boolean, numbers for numeric columns);
+//   - a Date, Time or timestamp column appears only in IS [NOT] NULL or
+//     compared with another column of the same kind;
+//   - the predicate uses only column references, literals, comparisons
+//     (ordering only on numeric and like-kind temporal columns), numeric
+//     +, - and * over numeric columns, UPPER and LOWER of text, IN lists,
+//     AND, OR, NOT and IS [NOT] NULL;
+//   - a PostgreSQL definition carries only lossless casts without a
+//     length: text, character varying or varchar (or their arrays) when
+//     every referenced column is Text, numeric when every one is numeric,
+//     and none over a Boolean column. Quoted type names refuse.
 //
 // Engines store the same predicate in different text: PostgreSQL writes an
 // IN list as "= ANY (ARRAY[...])", SQL Server as an OR chain of equalities,
 // and booleans as true/false or 1/0. Read-back therefore compares the
 // canonical form below, never rendered text.
 
-// pgCast finds each PostgreSQL cast and what follows its type name.
-var pgCast = regexp.MustCompile(`::\s*("?[a-z_]+(?: [a-z_]+)*"?)\s*(\[\])?\s*(\(?)`)
+// pgCast finds each admitted PostgreSQL cast, spelled exactly as the
+// catalog stores it (case-sensitive, unquoted), and the byte after it.
+var pgCast = regexp.MustCompile(`::(text|character varying|varchar|numeric)(\[\])?([^A-Za-z0-9_"(]|$)`)
 
-// losslessTextCasts are the casts a text column or literal may carry.
-var losslessTextCasts = map[string]bool{"text": true, "character varying": true, "varchar": true, "bpchar": true}
+// checkClasses records which column classes a predicate references.
+type checkClasses struct{ text, boolean, numeric, temporal bool }
 
 // checkCastsAllowed reports whether every cast in a PostgreSQL definition
-// is a lossless text-family cast. Other engines store no casts in checks.
-func checkCastsAllowed(engine, definition string, boolean bool) bool {
+// is lossless for the classes referenced. Other engines store no casts in
+// checks. A cast the pattern does not match, such as one with a length
+// (character varying(5) truncates) or a quoted type, refuses because the
+// match count falls short of the "::" count.
+func checkCastsAllowed(engine, definition string, classes checkClasses) bool {
 	if engine != "postgres" || !strings.Contains(definition, "::") {
 		return true
 	}
-	if boolean {
+	if classes.boolean || classes.temporal {
 		return false
 	}
-	matches := pgCast.FindAllStringSubmatch(strings.ToLower(definition), -1)
+	matches := pgCast.FindAllStringSubmatch(definition, -1)
 	if len(matches) != strings.Count(definition, "::") {
 		return false
 	}
 	for _, m := range matches {
-		// A length, as in character varying(5), truncates: refuse it.
-		if !losslessTextCasts[strings.Trim(m[1], `"`)] || m[3] == "(" {
+		if m[1] == "numeric" {
+			if classes.text || !classes.numeric {
+				return false
+			}
+		} else if classes.numeric || !classes.text {
 			return false
 		}
 	}
@@ -60,6 +75,11 @@ func checkCastsAllowed(engine, definition string, boolean bool) bool {
 type checkColumn struct {
 	name    string // projected or bound name
 	boolean bool
+	numeric bool // exact numeric; otherwise Text unless boolean or temporal
+	// temporal is a date/time typed kind. Such a column is compared only
+	// with another column of the same kind, never with a literal, so no
+	// literal format or time zone enters the comparison.
+	temporal ValueKind
 }
 
 // canonicalCheck serialises a closed predicate in a form that is equal for
@@ -73,7 +93,8 @@ func canonicalCheck(n expr.Node, resolve func(string) (checkColumn, bool)) (stri
 		col, ok := resolve(v.Name)
 		return "c:" + strconv.Quote(col.name), ok
 	case expr.Lit:
-		return canonicalLiteral(v, false)
+		// A bare literal predicate is outside the scope.
+		return "", false
 	case expr.Unary:
 		switch v.Op {
 		case "NOT", "IS NULL", "IS NOT NULL":
@@ -86,7 +107,7 @@ func canonicalCheck(n expr.Node, resolve func(string) (checkColumn, bool)) (stri
 		if !ok {
 			return "", false
 		}
-		values, ok := canonicalValues(v.List, col.boolean)
+		values, ok := canonicalValues(v.List, col)
 		if !ok {
 			return "", false
 		}
@@ -122,27 +143,59 @@ func checkIdent(n expr.Node, resolve func(string) (checkColumn, bool)) (checkCol
 	return resolve(id.Name)
 }
 
-// canonicalLiteral writes one literal; on a Boolean column 1 and 0 are the
-// booleans SQL Server and MySQL store for true and false.
-func canonicalLiteral(l expr.Lit, boolean bool) (string, bool) {
-	switch l.Kind {
-	case expr.LitString:
-		return "s:" + strconv.Quote(l.Str), true
-	case expr.LitBool:
-		return "b:" + strconv.FormatBool(l.Bool), true
-	case expr.LitNull:
+// canonicalLiteral writes one literal compared with col, refusing a
+// literal of another class. On a Boolean column 1 and 0 are the booleans
+// SQL Server and MySQL store for true and false; numbers are normalised
+// so 0, 0.00 and +0 agree.
+func canonicalLiteral(l expr.Lit, col checkColumn) (string, bool) {
+	switch {
+	case l.Kind == expr.LitNull:
 		return "null", true
-	case expr.LitNumber:
-		if boolean && (l.Num == "1" || l.Num == "0") {
-			return "b:" + strconv.FormatBool(l.Num == "1"), true
-		}
-		return "n:" + l.Num, true
+	case col.boolean && l.Kind == expr.LitBool:
+		return "b:" + strconv.FormatBool(l.Bool), true
+	case col.boolean && l.Kind == expr.LitNumber && (l.Num == "1" || l.Num == "0"):
+		return "b:" + strconv.FormatBool(l.Num == "1"), true
+	case col.temporal != "":
+		return "", false
+	case col.numeric && l.Kind == expr.LitNumber:
+		number, ok := checkNumber(l.Num)
+		return "n:" + number, ok
+	case !col.boolean && !col.numeric && l.Kind == expr.LitString:
+		return "s:" + strconv.Quote(l.Str), true
 	}
 	return "", false
 }
 
+// checkNumber normalises a plain decimal literal; exponents refuse.
+func checkNumber(text string) (string, bool) {
+	text = strings.TrimPrefix(text, "+")
+	negative := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	whole, fraction, _ := strings.Cut(text, ".")
+	if whole == "" && fraction == "" {
+		return "", false
+	}
+	for _, r := range whole + fraction {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	whole = strings.TrimLeft(whole, "0")
+	fraction = strings.TrimRight(fraction, "0")
+	if whole == "" {
+		whole = "0"
+	}
+	if fraction != "" {
+		whole += "." + fraction
+	}
+	if negative && whole != "0" {
+		whole = "-" + whole
+	}
+	return whole, true
+}
+
 // canonicalValues writes an IN list as a sorted, de-duplicated set.
-func canonicalValues(list []expr.Node, boolean bool) ([]string, bool) {
+func canonicalValues(list []expr.Node, col checkColumn) ([]string, bool) {
 	var values []string
 	for _, item := range list {
 		for {
@@ -156,7 +209,7 @@ func canonicalValues(list []expr.Node, boolean bool) ([]string, bool) {
 		if !ok {
 			return nil, false
 		}
-		text, ok := canonicalLiteral(l, boolean)
+		text, ok := canonicalLiteral(l, col)
 		if !ok {
 			return nil, false
 		}
@@ -166,20 +219,34 @@ func canonicalValues(list []expr.Node, boolean bool) ([]string, bool) {
 	return slices.Compact(values), len(values) > 0
 }
 
-// canonicalComparison writes column-against-literal with the column first.
+// canonicalComparison writes a comparison with a column-derived operand
+// first. A bare column equal to a literal is written as a one-value set,
+// so an OR chain of equalities merges into the same set as an IN list.
 func canonicalComparison(b expr.Binary, resolve func(string) (checkColumn, bool)) (string, bool) {
 	op := b.Op
 	if op == "!=" {
 		op = "<>"
 	}
 	l, r := b.L, b.R
-	if _, ok := checkIdent(l, resolve); !ok {
+	left, class, ok := canonicalOperand(l, resolve)
+	if !ok {
 		flip := map[string]string{"=": "=", "<>": "<>", "<": ">", ">": "<", "<=": ">=", ">=": "<="}
 		l, r, op = r, l, flip[op]
+		if left, class, ok = canonicalOperand(l, resolve); !ok {
+			return "", false
+		}
 	}
-	col, ok := checkIdent(l, resolve)
-	if !ok {
+	// Ordering compares only numbers and like-kind temporals: collations
+	// order text differently.
+	if op != "=" && op != "<>" && !class.numeric && class.temporal == "" {
 		return "", false
+	}
+	right, other, isOperand := canonicalOperand(r, resolve)
+	if isOperand {
+		if other.numeric != class.numeric || other.boolean != class.boolean || other.temporal != class.temporal {
+			return "", false
+		}
+		return "cmp(" + left + op + right + ")", true
 	}
 	for {
 		p, isParen := r.(expr.Paren)
@@ -188,24 +255,69 @@ func canonicalComparison(b expr.Binary, resolve func(string) (checkColumn, bool)
 		}
 		r = p.X
 	}
-	if id, isIdent := r.(expr.Ident); isIdent {
-		other, ok := resolve(id.Name)
-		return "cmp(c:" + strconv.Quote(col.name) + op + "c:" + strconv.Quote(other.name) + ")", ok
-	}
 	lit, isLit := r.(expr.Lit)
 	if !isLit {
 		return "", false
 	}
-	value, ok := canonicalLiteral(lit, col.boolean)
+	value, ok := canonicalLiteral(lit, class)
 	if !ok {
 		return "", false
 	}
-	if op == "=" {
-		// An equality is a one-value IN, so an OR chain of equalities on
-		// one column merges into the same set as an IN list.
-		return "in(c:" + strconv.Quote(col.name) + ";" + value + ")", true
+	if _, bare := checkIdent(l, resolve); bare && op == "=" {
+		return "in(" + left + ";" + value + ")", true
 	}
-	return "cmp(c:" + strconv.Quote(col.name) + op + value + ")", true
+	return "cmp(" + left + op + value + ")", true
+}
+
+// canonicalOperand writes a column-derived operand and its class: a
+// column, numeric arithmetic (+, -, *; division differs between engines)
+// over numeric columns and literals, or UPPER/LOWER of a text operand.
+func canonicalOperand(n expr.Node, resolve func(string) (checkColumn, bool)) (string, checkColumn, bool) {
+	switch v := n.(type) {
+	case expr.Paren:
+		return canonicalOperand(v.X, resolve)
+	case expr.Ident:
+		col, ok := resolve(v.Name)
+		return "c:" + strconv.Quote(col.name), col, ok
+	case expr.Binary:
+		if v.Op != "+" && v.Op != "-" && v.Op != "*" {
+			return "", checkColumn{}, false
+		}
+		numeric := checkColumn{numeric: true}
+		side := func(n expr.Node) (string, bool) {
+			if text, class, ok := canonicalOperand(n, resolve); ok {
+				return text, class.numeric
+			}
+			for {
+				p, isParen := n.(expr.Paren)
+				if !isParen {
+					break
+				}
+				n = p.X
+			}
+			if lit, isLit := n.(expr.Lit); isLit && lit.Kind == expr.LitNumber {
+				return canonicalLiteral(lit, numeric)
+			}
+			return "", false
+		}
+		l, okL := side(v.L)
+		r, okR := side(v.R)
+		// At least one side is a column, so the operand is column-derived.
+		_, _, colL := canonicalOperand(v.L, resolve)
+		_, _, colR := canonicalOperand(v.R, resolve)
+		return v.Op + "(" + l + " " + r + ")", numeric, okL && okR && (colL || colR)
+	case expr.Call:
+		name := strings.ToLower(v.Raw)
+		if v.Fn != expr.PassThroughFn || (name != "upper" && name != "lower") || len(v.Args) != 1 {
+			return "", checkColumn{}, false
+		}
+		arg, class, ok := canonicalOperand(v.Args[0], resolve)
+		if !ok || class.numeric || class.boolean || class.temporal != "" {
+			return "", checkColumn{}, false
+		}
+		return name + "(" + arg + ")", checkColumn{}, true
+	}
+	return "", checkColumn{}, false
 }
 
 // valueSet reports a column's allowed values when an operand is an IN
@@ -228,7 +340,7 @@ func valueSet(n expr.Node, resolve func(string) (checkColumn, bool)) (string, []
 		if !ok {
 			return "", nil, false
 		}
-		values, ok := canonicalValues(v.List, col.boolean)
+		values, ok := canonicalValues(v.List, col)
 		return "c:" + strconv.Quote(col.name), values, ok
 	case expr.Binary:
 		if v.Op != "=" {
@@ -242,7 +354,7 @@ func valueSet(n expr.Node, resolve func(string) (checkColumn, bool)) (string, []
 		if !ok {
 			return "", nil, false
 		}
-		values, ok := canonicalValues([]expr.Node{r}, col.boolean)
+		values, ok := canonicalValues([]expr.Node{r}, col)
 		return "c:" + strconv.Quote(col.name), values, ok
 	}
 	return "", nil, false
