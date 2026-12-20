@@ -275,8 +275,14 @@ func aiOperationError(err error) error {
 func writeAIReport(w io.Writer, report migration.Report, hybrid bool) {
 	fmt.Fprintf(w, "AI migration %q (%q to %q): %q\n", report.RunID, report.SourceEngine, report.TargetEngine, report.Outcome)
 	fmt.Fprintf(w, "Tables %q. Required operations %q. Untested %q.\n", report.Tables, report.Required, report.Untested)
-	for _, note := range report.Limitations {
-		fmt.Fprintf(w, "Shared insert scope — %s\n", note)
+	if len(report.Limitations) > 0 {
+		scope := "insert"
+		if len(report.Required) > 1 {
+			scope = "write"
+		}
+		for _, note := range report.Limitations {
+			fmt.Fprintf(w, "Shared %s scope — %s\n", scope, note)
+		}
 	}
 	if report.CandidateAuthor != "" {
 		fmt.Fprintf(w, "Candidate written by %q; no translator calls.\n", report.CandidateAuthor)

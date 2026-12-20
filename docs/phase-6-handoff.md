@@ -2,8 +2,9 @@
 
 Phase 6 of the [hybrid AI migration plan](hybrid-ai-migration-plan.md#phase-6-product-readiness)
 started on 20 December 2026. Decisions 11 through 13 are settled.
-The executable verified all nine full CRM insert suites unattended.
-Update and delete qualification remains open.
+The executable verified all nine full CRM directions unattended with
+inserts, direct updates and child-first deletes on all 15 tables. The
+separate benchmark still covers additional cases.
 
 Read it with these, which stay authoritative where they disagree with this
 note:
@@ -33,6 +34,13 @@ note:
 
 ### Phase 6 checkpoint · 20 December 2026
 
+- The [connected write batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+  passed on all nine first attempts with zero recoveries and zero failures.
+  All 540 connected steps matched, including 135 rejected updates. The
+  54 independent check rejections and 18 email controls matched too.
+  Nine author calls and three translator calls sufficed. All nine replays
+  matched and all nine bundles authenticated. The cross-engine reports
+  retain limits on automatic timestamp refresh, collation and cascades.
 - The [shared insert batch](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
   verified nine of nine directions on the first attempt with no recoveries
   or failures. All 63 model cases and 18 email controls matched. Each
@@ -51,7 +59,8 @@ note:
   direction reached both catalog and behaviour checks. A separate
   scripted diagnostic exercised populated arrays, documents, binary
   fields, offset timestamps and numeric values on isolated engines.
-  The full CRM benchmark remains necessary for updates and deletes.
+  Keep the full CRM benchmark until its additional negative cases and
+  mutation paths have equivalent coverage and retirement is approved.
 - The ordinary deterministic CRM matrix passed all nine directions.
   Column checks covered criteria 1–6 across 176 columns. The separate
   boundary probe stored 0, 127, 128 and 255 on MySQL. These results
@@ -104,14 +113,17 @@ owner's choices on 20 December 2026.
   Hybrid has no deployment operation.
 - **13.** Use the shared insert domain for cross-engine hybrid scratch
   qualification. Retain the limitations in the report and apply the
-  ordinary rules outside that scope.
+  ordinary rules outside that scope. The subsequent request for direct
+  updates and deletes uses the [connected write scope](experimental-ai-feature-matrix.md#shared-write-domain).
+  The lab's `--full-crm --all-writes` option requests all three operations
+  for the entire batch without changing the original trust or config files.
 
 ## 4. Work items
 
 ### 4.1 Full CRM through the hybrid product path (prerequisite)
 
-The insert-only milestone passed. Retain the following procedure for
-wider coverage and future qualification runs.
+Both the insert-only and the connected write milestones passed. Keep
+the following procedure for wider coverage and future qualification runs.
 
 1. Use the [loopback lab admission sweep](../labs/loopback/README.md#full-crm-admission)
    after rebuilding the CLI. The existing native fixture configurations

@@ -212,6 +212,14 @@ operation scopes, deterministic verification and whole scripts. A pass
 on frozen examples does not establish full type, collation, update or
 delete equivalence. See the [projection rules](experimental-ai-feature-matrix.md#shared-insert-domain).
 
+**Follow-up · 20 December 2026.** The owner requested direct updates
+and deletes in the nine-direction CRM sweep. The
+[connected write scope](experimental-ai-feature-matrix.md#shared-write-domain)
+uses the same value restrictions and records its own limitations. It
+requires all three operations on every table. The insert-only default,
+native pair checks for partial scopes, and production rendering stay
+unchanged. Automatic clock refresh and untested cascades remain open.
+
 ## How a run works
 
 1. **Preflight.** Unchanged: mode, consent, lab trust, scratch attestation.

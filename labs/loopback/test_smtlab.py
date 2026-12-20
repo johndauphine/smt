@@ -91,6 +91,50 @@ class AdmissionTests(unittest.TestCase):
         summary = json.loads((self.home / "evidence/repair/summary.json").read_text())
         self.assertEqual([row["max_test_repairs"] for row in summary], [2] * 9)
 
+    def test_all_writes_scope_is_temporary_and_coverage_comes_from_smt(self):
+        original = "ai_migration:\n  required_operations: [insert]\n"
+        for name in self.names:
+            smtlab.write_private(self.home / "runs" / name / "migration.yaml", original)
+        configs = []
+        ops = ["insert", "update", "delete"]
+
+        def invoke(cmd, **_):
+            config = Path(cmd[cmd.index("-c") + 1])
+            configs.append(config)
+            self.assertEqual(config.read_text(), "ai_migration:\n  max_test_repairs: 2\n"
+                                                 "  required_operations: [insert, update, delete]\n")
+            report = Path(cmd[cmd.index("--data-dir") + 1]) / "runs/id/ai/report.json"
+            report.parent.mkdir(parents=True)
+            report.write_text(json.dumps({"Required": ops, "Untested": [],
+                                          "SourceCoverage": [{"Table": "t", "SuccessfulOperations": ops[:2]}]}))
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with mock.patch.object(subprocess, "run", side_effect=invoke):
+            self.assertEqual(smtlab.main(["sweep", "--full-crm", "--all-writes", "--admission-only",
+                                          "--label", "writes", "--max-test-repairs", "2"]), 0)
+        self.assertEqual([p.parent.name for p in configs], sorted(self.names))
+        for path in configs:
+            self.assertFalse(path.exists())
+            self.assertEqual((self.home / "runs" / path.parent.name / path.name).read_text(), original)
+        summary = json.loads((self.home / "evidence/writes/summary.json").read_text())
+        for row in summary:
+            self.assertEqual(row["required"], ops)
+            self.assertEqual(row["untested"], [])
+            self.assertEqual(row["source_coverage"], {"t": ops[:2]})
+
+    def test_all_writes_refuses_ambiguous_scope_before_invoking_smt(self):
+        original = "ai_migration:\n  required_operations: [insert]\n"
+        for name in self.names:
+            smtlab.write_private(self.home / "runs" / name / "migration.yaml", original)
+        with mock.patch.object(subprocess, "run") as run:
+            self.assertNotEqual(smtlab.main(["sweep", "--all-writes", "--admission-only"]), 0)
+            for i, invalid in enumerate(("ai_migration:\n", original + "  required_operations: [delete]\n",
+                                         original.replace("[insert]", "[update]"))):
+                smtlab.write_private(self.home / "runs" / max(self.names) / "migration.yaml", invalid)
+                self.assertNotEqual(smtlab.main(["sweep", "--full-crm", "--all-writes", "--admission-only",
+                                                 "--label", f"invalid{i}"]), 0)
+            run.assert_not_called()
+
     def test_incomplete_or_remote_sweep_refused_before_command(self):
         with mock.patch.object(subprocess, "run") as run:
             self.assertNotEqual(smtlab.main(["sweep", "--full-crm"]), 0)

@@ -79,6 +79,9 @@ SMT may request a repair before freezing. Check `TestRepairs` and
 | `tagged_value_shape`, `binding_shape`, `reference_shape`, `unsupported_value` | A typed value, binding or reference cannot be decoded. Check column types and earlier setup steps. |
 | `invalid_action_or_scope`, `case_compilation_failed` | Check operations, identifiers, writable columns and predicates against the source catalog and declared scope. |
 | `holdout_case_count`, `invalid_or_overlapping_holdout`, `holdout_compilation_failed` | Check independent holdout size, validity, compilation and separation from the scored suite. |
+| `outside_shared_write_domain` | A connected write exceeds the [shared write domain](experimental-ai-feature-matrix.md#shared-write-domain). Check identity, time precision, range and document inputs. |
+| `explicit_clock_change_required` | Supply distinct fixed timestamps on insert and positive update for the named column. This includes automatic MySQL update clocks in the shared write domain. |
+| `shared_mutation_requires_connected_case` | Keep updates and deletes in the connected scenario. Independent rejection cases in the shared write domain may only insert. |
 | `outside_shared_insert_domain` | A proposed write falls outside the [shared insert domain](experimental-ai-feature-matrix.md#shared-insert-domain). Inspect the reported table, column and step for an explicit identity, an unsupported timestamp, a document or an array reference. SMT can request a replacement before freezing. |
 | `missing_direct_positive_write`, `missing_required_column_in_setup`, `null_in_nonnullable_setup`, `generated_identity_in_setup` | The suite cannot demonstrate the requested writes. Check mandatory setup values, generated identities and operation coverage. |
 | `expected_one_insert_per_table`, `expected_one_unique_case_per_table`, `too_many_rejection_cases` | Check the connected suite's cases, dependency inserts and rejection budget. |
@@ -88,7 +91,7 @@ SMT may request a repair before freezing. Check `TestRepairs` and
 | `email_control_setup_missing`, `email_control_outside_scope` | A checked address needs a positive insert and a bounded setup for independent invalid writes. Inspect the proposed value, its width, parent references and control count. |
 | `email_control_unconfirmed` | Inspect the positive insert and both source observations. Every malformed address must be rejected by the expected named check. |
 | `connected_source_step_failed`, `source_setup_rejected` | A connected step or its setup failed on the source. Inspect the failed position and source constraints. |
-| `source_direct_write_unconfirmed`, `source_update_unconfirmed`, `source_delete_unconfirmed`, `source_update_unchanged`, `source_null_probe_unconfirmed` | Source evidence does not prove the requested effect. Inspect row counts, state and rejection attribution. |
+| `source_direct_write_unconfirmed`, `source_insert_unconfirmed`, `source_update_unconfirmed`, `source_delete_unconfirmed`, `source_update_unchanged`, `source_null_probe_unconfirmed` | Source evidence does not prove the requested effect. Inspect row counts, state and rejection attribution. |
 | `source_observation_incomplete`, `source_observations_disagree`, `prefix_observations_disagree` | Independent observations are incomplete or inconsistent. Check reproducibility, session settings and generated values. |
 
 ## Candidate and scratch execution

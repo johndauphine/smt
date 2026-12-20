@@ -936,6 +936,8 @@ def cmd_sweep(args: argparse.Namespace) -> None:
     """
     if args.repeat < 1:
         raise RuntimeError("--repeat must be positive")
+    if args.all_writes and not args.full_crm:
+        raise RuntimeError("--all-writes requires --full-crm")
     runs = sweep_runs(args)
     if not runs:
         raise RuntimeError("no trusted runs match; run `trust` first")
@@ -961,19 +963,27 @@ def cmd_sweep(args: argparse.Namespace) -> None:
 
 def run_sweep(args: argparse.Namespace, runs: list[Path], root: Path,
               env: dict[str, str], remote: list[str]) -> None:
-    """Set one repair budget for the entire batch before invoking SMT."""
+    """Set scope and repair budget for the entire batch before invoking SMT."""
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         configs = {}
         for run in runs:
             config = run / "migration.yaml"
-            if args.max_test_repairs is not None:
+            if args.max_test_repairs is not None or args.all_writes:
                 # Only the lab's generated configs, with absolute credential
                 # references. Never change the originals or the trust files.
                 lines = config.read_text().splitlines()
                 if lines.count("ai_migration:") != 1 or any(s.lstrip().startswith("max_test_repairs:") for s in lines):
                     raise RuntimeError(f"expected an unmodified lab migration config for {run.name}")
                 config = Path(tmp) / run.name / "migration.yaml"
-                lines.insert(lines.index("ai_migration:") + 1, f"  max_test_repairs: {args.max_test_repairs}")
+                if args.all_writes:
+                    scope = "  required_operations: [insert]"
+                    positions = [i for i, line in enumerate(lines) if line.lstrip().startswith("required_operations:")]
+                    if (len(positions) != 1 or lines[positions[0]] != scope
+                            or positions[0] <= lines.index("ai_migration:")):
+                        raise RuntimeError(f"expected one generated insert scope for {run.name}")
+                    lines[positions[0]] = "  required_operations: [insert, update, delete]"
+                if args.max_test_repairs is not None:
+                    lines.insert(lines.index("ai_migration:") + 1, f"  max_test_repairs: {args.max_test_repairs}")
                 write_private(config, "\n".join(lines) + "\n")
             configs[run] = config
         record_sweep(args, configs, root, env, remote)
@@ -1010,6 +1020,14 @@ def record_sweep(args: argparse.Namespace, configs: dict[Path, Path], root: Path
                         row["tables"] = len(tables) if isinstance(tables, list) else None
                         row["test_calls"] = report.get("TestCalls")
                         row["ddl_calls"] = report.get("DDLCalls")
+                        if args.all_writes:
+                            row["required"] = report.get("Required")
+                            row["untested"] = report.get("Untested")
+                            row["source_coverage"] = {
+                                item["Table"]: item.get("SuccessfulOperations")
+                                for item in (report.get("SourceCoverage") or [])
+                                if isinstance(item, dict) and isinstance(item.get("Table"), str)
+                            }
                 except (OSError, ValueError):
                     LOG.warning("%s attempt %d: cannot read AI report", run.name, attempt)
             if args.max_test_repairs is not None:
@@ -1069,6 +1087,8 @@ def main(argv: list[str] | None = None) -> int:
     selection = w.add_mutually_exclusive_group()
     selection.add_argument("--only", nargs="*", help="run-name prefixes to include")
     selection.add_argument("--full-crm", action="store_true", help="require all nine unreduced CRM directions only")
+    w.add_argument("--all-writes", action="store_true",
+                   help="require inserts, updates and deletes on every table in --full-crm")
     w.add_argument("--repeat", type=int, default=1, help="attempts per run")
     w.add_argument("--max-test-repairs", type=int, choices=(0, 1, 2),
                    help="set SMT's pre-freeze repair budget for every generated lab config in this sweep")

@@ -698,7 +698,7 @@ func pairDomainsAllowed(c Catalog, target string, shared bool) bool {
 			shape, ok := columnTypedShape(c.Engine, col)
 			if shared {
 				if !sharedColumnAllowed(c.Engine, col, shape, ok) {
-					return refuse("unsupported shared insert column %q.%q", t.Name, col.Name)
+					return refuse("unsupported shared column %q.%q", t.Name, col.Name)
 				}
 				continue
 			}

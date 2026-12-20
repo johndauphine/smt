@@ -457,9 +457,16 @@ func TestHybridReportShowsInsertLimits(t *testing.T) {
 		}
 	}
 	b.Reset()
+	r.Required = []migration.Operation{migration.Insert, migration.Update, migration.Delete}
+	r.Untested = nil
+	writeAIReport(&b, r, true)
+	if !strings.Contains(b.String(), "Shared write scope") || strings.Contains(b.String(), "Shared insert scope") {
+		t.Fatal(b.String())
+	}
+	b.Reset()
 	r.Limitations = nil
 	writeAIReport(&b, r, true)
-	if strings.Contains(b.String(), "Shared insert scope") {
+	if strings.Contains(b.String(), "Shared ") {
 		t.Fatal("unexpected scope on a native run")
 	}
 }

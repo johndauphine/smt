@@ -17,7 +17,8 @@ import (
 //   - a clock: the current local or UTC timestamp on a local timestamp
 //     column, the current date on a date column and the current time on a
 //     time column. Its value differs between runs and engines, so scratch
-//     snapshots mask it (see clockMask) and only its presence is compared.
+//     snapshots compare only its presence (see clockMask) unless a
+//     connected write provides deterministic clock values (connectedClocks).
 //   - native UUID generators, fixed codes, ordered enum or set labels
 //     and empty PostgreSQL JSON objects and arrays. Generated UUIDs must
 //     be overridden with concrete test values on every insert.

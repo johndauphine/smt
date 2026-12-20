@@ -112,9 +112,15 @@ using live metadata and independently generated tests. See the
 [feature matrix](docs/experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
 for tested versions, coverage and limits.
 
-Hybrid [full CRM admission](docs/experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
-is still blocked. The deprecated `--apply-suggested` flag is for manual preview
-only and cannot be combined with `--apply`.
+The hybrid CLI verified [all nine full CRM directions](docs/experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+unattended with inserts, direct updates and child-first deletes on every
+table. The [cross-engine limits](docs/experimental-ai-feature-matrix.md#shared-write-domain)
+apply to those results. To request that scope, set
+`ai_migration.required_operations` to `[insert, update, delete]`.
+The default remains insert-only.
+
+The deprecated `--apply-suggested` flag is for manual preview only and
+cannot be combined with `--apply`.
 
 The separately gated [15-table CRM benchmark](docs/live-acceptance.md#full-15-table-crm-acceptance)
 runs all nine directions with `make test-ai-crm` after lab provisioning.

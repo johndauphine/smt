@@ -678,9 +678,9 @@ func identityLimits(bits int, negative bool) (string, string) {
 func compareScratchCatalog(source, actual Catalog, names NameMap, paired bool, admitted map[hybridSite]bool) (Build, error) {
 	key := jsonDigest(actual)
 	exempt := exemptSites(admitted, names)
-	shared := paired && names.Profile.SharedInserts
+	shared := paired && names.Profile.sharedProjection()
 	if shared {
-		if actual.Engine != names.Profile.Engine || !sharedEnvironment(actual) || len(sharedLimits(source, actual.Engine)) == 0 {
+		if actual.Engine != names.Profile.Engine || !sharedEnvironment(actual) || !names.Profile.projectionAllowed(source) {
 			return Build{Fidelity: FidelityDifference, CatalogKey: key, Detail: "invalid shared projection"}, nil
 		}
 		actual = sharedReadback(actual, names)

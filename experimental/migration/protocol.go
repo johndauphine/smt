@@ -90,7 +90,7 @@ func (c Catalog) table(name string) (Table, bool) {
 }
 
 func validCatalog(c Catalog, engine string) bool {
-	if c.Profile.SharedInserts || c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
+	if c.Profile.sharedProjection() || c.Engine != engine || !validText(engine) || !validText(c.Provenance) || !validText(c.Description) || len(c.Tables) == 0 {
 		return false
 	}
 	if c.Version != 0 && (c.Version != CatalogVersion || c.Profile.Engine != c.Engine ||
@@ -303,10 +303,10 @@ func validProgram(c Case, catalog Catalog, scope []Operation, allowPrefix bool) 
 				return false
 			}
 		}
-		for _, fields := range []map[string]Value{action.Values, action.Where} {
+		for part, fields := range []map[string]Value{action.Values, action.Where} {
 			for column, value := range fields {
 				if !slices.Contains(table.Columns, column) || !validInput(value, catalog, insertCounts) || !actionValueAllowed(catalog.Engine, table, column, value) ||
-					!referenceTypeAllowed(catalog, table, column, value) {
+					!referenceTypeAllowed(catalog, table, column, value) && !(part == 1 && connected(c) && ownGeneratedSelector(catalog.Engine, table, column, value)) {
 					return false
 				}
 			}

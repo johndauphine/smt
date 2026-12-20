@@ -291,6 +291,11 @@ The CRM gate below has a wider fixture-specific grammar.
 
 ### Full 15-table CRM acceptance
 
+For the ordinary hybrid executable, use the
+[full CRM loopback sweep](../labs/loopback/README.md#full-crm-admission)
+with `--full-crm --all-writes`. See the [measured scope and limitations](experimental-ai-feature-matrix.md#full-crm-hybrid-admission).
+Keep those results separate from the fixture-specific gate below.
+
 This test-only gate exercises all 14 CRM tables and the type smoke table
 from the three native [CRM fixtures](../testdata/crm/README.md). It has
 its own fixture-specific grammar and observation code. It shares the

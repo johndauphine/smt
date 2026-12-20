@@ -19,11 +19,11 @@ const connectedIntro = `Return raw JSON only: {"cases":[{"id":"example_case","st
 const connectedInserts = `Each case contains exactly one insert with "values" for a representative row. Omit generated identity and computed fields. Supply required values, exercise optional fields, and respect keys, checks and precision. Use {"from":"parent_table","column":"parent_column"} to bind foreign keys to the inserted parent. Use ordinary decimal JSON numbers without exponent for numeric fields. SMT schedules the inserts in dependency order. Do not duplicate setup. Keep the full reply under 64 KiB.`
 const connectedInstructions = `Each case contains the following steps in order:
 1. "insert" with "values" for one representative row. Include all ordinary required fields without defaults. Omit generated identity and computed columns. Exercise optional fields. Supply realistic values satisfying all keys, checks, lengths and precision.
-2. "update" with "values" changing one or more of the table's listed update columns to a genuinely different valid value. Never update a foreign key column: each parent has only one row.
-3. If a required writable non-primary-key column exists, include a second "update" assigning exactly one such column null to probe rejection. Otherwise omit this step.
+2. "update" with "values" changing one or more of the table's listed update columns to a genuinely different valid value. Prefer a simple ordinary column. If changing a timestamp with a clock default, supply two different fixed timestamps in the insert and update. Never update a foreign key column: each parent has only one row.
+3. If the table has a listed null probe, include a second "update" assigning exactly one of those columns JSON null to probe rejection. Prefer an ordinary required non-key column. Otherwise omit this step.
 4. "delete" without values.
 Every update and delete must have "where" containing exactly all primary key columns of this table. Each key value must be {"from":"exact_table","column":"exact_key"} referencing this table's own inserted row. Use the same reference format to bind each foreign key to the corresponding parent row on insert. Never guess generated keys. Use ordinary decimal JSON numbers without exponent for numeric fields, or {"bind":"int64","value":"9007199254740993"} for large integers.
-The cases share ONE database. SMT schedules all inserts in dependency order, then valid updates, required-field probes and deletes in reverse dependency order. Do not duplicate parent setup. Keep the full reply under 64 KiB. If proposal_feedback reports connected_source_step_failed, the source refused that step of that table's case: choose different valid values for it. Table order, update columns and eligible null probes follow.
+The cases share ONE database. SMT schedules all inserts in dependency order, then valid updates, required-field probes and deletes in reverse dependency order. Do not duplicate parent setup. Keep the full reply under 64 KiB. If proposal_feedback reports connected_source_step_failed, the source refused that step of that table's case: choose different valid values for it. If feedback reports explicit_clock_change_required, supply distinct concrete clock values on insert and on positive update for the specified column. Table order, update columns and eligible null probes follow.
 `
 
 // connectedTable is one table's place in the connected scenario.
@@ -169,6 +169,7 @@ func connectedPrompt(layout []connectedTable) string {
 		}
 	}
 	b.WriteString(connectedRejectionInstructions)
+	b.WriteString(" The required null probes already test rejections. Prioritize independent rejection cases for the specific check gaps in the request. No additional null probes are needed.")
 	return b.String()
 }
 
@@ -417,18 +418,18 @@ func connectedStepIssue(c Case, steps []StepObservation) (string, int) {
 		if ob.Kind != Accepted || *ob.Affected != 1 {
 			return "source_direct_write_unconfirmed", i
 		}
-		if a.Op == Delete && rowCount(ob.Tables, a.Table) != 0 {
+		if a.Op == Insert && rowCount(ob.Tables, a.Table) != 1 {
+			return "source_insert_unconfirmed", i
+		}
+		if a.Op == Delete && (i == 0 || rowCount(steps[i-1].Tables, a.Table) != 1 || rowCount(ob.Tables, a.Table) != 0) {
 			return "source_delete_unconfirmed", i
 		}
 		if a.Op == Update {
 			if i == 0 || rowCount(ob.Tables, a.Table) != 1 {
 				return "source_update_unconfirmed", i
 			}
-			prior := steps[i-1].Tables
-			for k, t := range ob.Tables {
-				if t.Table == a.Table && (k >= len(prior) || prior[k].Table != t.Table || jsonDigest(t.Rows) == jsonDigest(prior[k].Rows)) {
-					return "source_update_unchanged", i
-				}
+			if !assignmentChanged(a, steps[i-1].Tables, ob.Tables) {
+				return "source_update_unchanged", i
 			}
 		}
 	}

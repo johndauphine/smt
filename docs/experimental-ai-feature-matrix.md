@@ -636,7 +636,46 @@ finished but wrote test sets that break SMT's insert-only contract.
 
 ## Full CRM hybrid admission
 
-**20 December 2026 · shared insert qualification**
+### 20 December 2026 · connected writes
+
+The compiled `smt create --generation hybrid` verified all nine directions
+on the first attempt. Zero needed automatic recovery and zero failed. Each
+direction ran once with a full 15-table native CRM source, dedicated
+metadata and scratch servers, and OpenAI `gpt-6.3-astra` configured for
+both roles. SMT handled every proposal, candidate selection and replay.
+No tests or candidates were edited, excluded, discarded or resubmitted.
+
+The [lab sweep](../labs/loopback/README.md#full-crm-admission) used
+`--full-crm --all-writes --max-test-repairs 2`, one repeat and a budget of
+three candidate attempts. Each cell counts matched steps in one connected
+scenario. The last two columns count additional independent cases for
+**each** target.
+
+| Source | SQL Server | MySQL | PostgreSQL | Check rejections | Email controls |
+|---|---:|---:|---:|---:|---:|
+| SQL Server | 60/60 | 60/60 | 60/60 | 8/8 | 0 |
+| MySQL | 60/60 | 60/60 | 60/60 | 2/2 | 0 |
+| PostgreSQL | 60/60 | 60/60 | 60/60 | 8/8 | 6/6 |
+
+Across the connected scenarios, 135 inserts, 135 direct updates and 135
+child-first deletes succeeded. The 135 required-column null probes were
+rejected on the intended column with no changes to any observed table.
+Every scenario finished with all tables empty. The 54 independent check
+rejections and 18 email controls also matched in reason and resulting state.
+
+The test author made nine proposals. Only the three MySQL sources needed
+translation calls, one apiece for `order_items.chk_oi_disc`. SMT verified
+each fragment. Fresh model-free replays matched all nine selected programs,
+source observations and verdicts. Offline reporting authenticated every
+bundle against its original digest. No lease remained after the sweep.
+
+The six cross-engine directions use the [shared write domain](#shared-write-domain).
+Both MySQL cross-engine suites explicitly changed five automatic timestamp
+columns each. Automatic refresh, unexercised cascades and collation behaviour
+outside the frozen values remain unverified. The separate fixture benchmark
+remains available for additional coverage.
+
+### 20 December 2026 · shared insert qualification
 
 All nine directions passed on the first attempt. There were zero automatic
 recoveries, failures or excluded cases. One fresh unattended run per pair
@@ -666,10 +705,10 @@ renderer warnings to standard error during `ai report --json`. The fixed
 reader reproduced all nine reports from the same evidence.
 
 The [shared insert domain](#shared-insert-domain) applies to all six
-cross-engine directions. Updates and deletes remain untested. These
-results cover one batch with this schema and these lab settings.
+cross-engine directions in this earlier batch. It covered inserts only.
+The connected write batch above measures the expanded scope separately.
 
-**Earlier batch after text support**
+### Earlier batch after text support
 
 
 On 20 December 2026 the [admission sweep](../labs/loopback/README.md#full-crm-admission)
@@ -745,9 +784,33 @@ catalog fingerprint and compares the effects after every attempted write.
 | Documents and labels | Compare JSON values independent of object key order and spacing, preserving number spellings and array order. PostgreSQL one-dimensional text and bigint arrays use JSON on MySQL and text on SQL Server. MySQL ENUM and SET tests use declared labels stored in target text. Invalid labels require separate qualification. |
 | Names and indexes | Fold MySQL identifiers consistently and reject collisions. Allow an additional MySQL nonunique ascending support index only when its name and ordered columns match a foreign key and it is absent from the explicit index bindings. |
 
-A pass applies to the frozen inserts and rejection cases. Other operations
-retain their previous admission rules. Keep the wider CRM benchmark until
-the ordinary executable also verifies its mutation and negative cases.
+An insert-only pass applies to the frozen inserts and rejection cases.
+
+### Shared write domain
+
+The same storage, value and collation limits apply when all three operations
+are requested and the entire schema admits a [connected scenario](experimental-ai-migration.md#connected-tables).
+The source copy retains its own declarations. SMT verifies the projected
+target catalog before evaluating any writes. It records the write scope in
+the report and rechecks it when authenticating saved evidence.
+
+1. Insert one row per table, parents first. Use the observed primary key
+   for every subsequent selector, including all composite parts. A MySQL
+   unsigned BIGINT generator with unit seed and increment can select its
+   own row. A key outside signed 64-bit binding range stops verification.
+2. Update one row per table. At least one assigned column must change.
+   Explicit clock changes use two fixed values and compare exactly.
+   Implicit clocks compare presence. Cross-engine MySQL `ON UPDATE`
+   timestamps receive explicit values, leaving automatic refresh unverified.
+3. Attempt to clear a required, writable non-key field wherever available.
+   Both engines must reject the same column for the same reason, affect
+   zero rows and leave every observed table unchanged. The sequence continues.
+4. Delete each row, children first. Verify the affected count and remaining
+   state after every step. This order leaves unexercised cascade paths open.
+
+Independent rejection cases in the shared write domain use inserts only.
+A short scenario, a missing selector or a partial operation list cannot use
+this fallback. The separate CRM benchmark still covers additional negatives.
 
 ### Hybrid column support
 
@@ -760,7 +823,7 @@ generation. The whole-script SQL grammar is unchanged.
 | Structured data | MySQL JSON, ordered ENUM and SET labels, PostgreSQL JSONB, one-dimensional text and bigint array values, PostgreSQL UUIDs and SQL Server unique identifiers. Text array elements use lowercase ASCII alphanumerics excluding `null`. |
 | Text | Fixed CHAR codes through 255 characters use exact-width uppercase ASCII letters and digits. Varying neutral strings through 8,000 characters are available on the same engine, with a 4,000-character limit on NVARCHAR and portable declarations. |
 | Temporal | Local time on all engines, MySQL TIMESTAMP with native current-time defaults and matching automatic updates, and SQL Server temporal precision through seven fractional digits. |
-| Defaults | Empty PostgreSQL JSON objects and arrays, fixed codes, enum or set labels, native UUID generators and offset-aware clocks. Random UUID columns require explicit values in every insert. Clock snapshots compare presence. |
+| Defaults | Empty PostgreSQL JSON objects and arrays, fixed codes, enum or set labels, native UUID generators and offset-aware clocks. Random UUID columns require explicit values in every insert. Implicit clock snapshots compare presence. Explicit changes in connected writes compare actual values. |
 | Identity | Hybrid generation carries SQL Server seed and increment and PostgreSQL mode, start, increment, bounds and cache. MySQL requires fresh InnoDB counter metadata and unit session offset and step. Advanced or custom counters and cycling sequences are refused. |
 | Computed | Bound exact numeric arithmetic, including a conditional NULL branch, and two non-null text columns joined by one space on PostgreSQL and MySQL. Read-back checks the expression tree and storage mode. Generated columns cannot be assigned in test writes. |
 

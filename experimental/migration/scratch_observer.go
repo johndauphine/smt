@@ -231,7 +231,8 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 		return nil, err
 	}
 	cancel()
-	before, err := s.snapshot(ctx)
+	clocks := connectedClocks(s.catalog, test.Case)
+	before, err := s.snapshotFor(ctx, clocks)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +289,7 @@ func (s *nativeScratchSession) Observe(ctx context.Context, test FrozenCase) ([]
 				ob.Affected = &affected
 			}
 		}
-		after, err := s.snapshot(ctx)
+		after, err := s.snapshotFor(ctx, clocks)
 		if err != nil {
 			return out, err
 		}
@@ -363,6 +364,10 @@ func oneInserted(before, after []TableSnapshot, table string) (map[string]Value,
 }
 
 func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, error) {
+	return s.snapshotFor(ctx, nil)
+}
+
+func (s *nativeScratchSession) snapshotFor(ctx context.Context, exact map[[2]string]bool) ([]TableSnapshot, error) {
 	out := make([]TableSnapshot, 0, len(s.catalog.Tables))
 	d := dialectFor(s.names.Profile.Engine)
 	for _, table := range s.catalog.Tables {
@@ -376,7 +381,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 			fact, _ := columnFact(table, logical)
 			shape, _ := columnTypedShape(s.catalog.Engine, fact)
 			projection := d.QuoteIdentifier(col)
-			if columnClockDefault(s.catalog.Engine, fact) {
+			if columnClockDefault(s.catalog.Engine, fact) && !exact[[2]string{table.Name, logical}] {
 				// A clock default differs between runs and engines: compare
 				// only whether a value is present (see clockMask).
 				projection = "CASE WHEN " + projection + " IS NULL THEN NULL ELSE " + clockMask(shape.kind) + " END"
@@ -448,7 +453,7 @@ func (s *nativeScratchSession) snapshot(ctx context.Context) ([]TableSnapshot, e
 		if err != nil {
 			return nil, err
 		}
-		if s.names.Profile.SharedInserts && s.names.Profile.Engine == "mysql" {
+		if s.names.Profile.sharedProjection() && s.names.Profile.Engine == "mysql" {
 			for _, f := range table.ColumnFacts {
 				shape, _ := columnTypedShape(s.catalog.Engine, f)
 				if shape.special != "text[]" && shape.special != "bigint[]" {

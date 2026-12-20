@@ -13,17 +13,24 @@ All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
 coverage. Whole-script mode passed a live
 [15-table survey schema](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
 in all nine directions. The [full CRM hybrid results](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
-show nine first-attempt passes on all 15 tables and nine matching
-model-free replays. Updates and deletes remain outside that insert suite.
+show nine first-attempt passes and nine matching model-free replays with
+inserts, direct updates and child-first deletes on all 15 tables. Each
+direction also matched 15 rejected updates to required columns.
 
-### Cross-engine insert verification
+### Cross-engine verification
 
-When the native pair rules prevent a translation, an insert-only hybrid
-run can use the [shared insert domain](experimental-ai-feature-matrix.md#shared-insert-domain).
-Look for `Shared insert scope` in the CLI and `Limitations` in the report.
-Read these with the verdict. The verified claim covers the successful
-inserts and matched rejections in the frozen suite. Explicit identities,
-other collation behaviour, updates and deletes need separate qualification.
+When the native pair rules prevent a translation, hybrid runs can use the
+[shared insert domain](experimental-ai-feature-matrix.md#shared-insert-domain)
+or the [shared write domain](experimental-ai-feature-matrix.md#shared-write-domain).
+The first is the default operation scope. For the second, set
+`ai_migration.required_operations` to `[insert, update, delete]`. It requires
+a complete [connected scenario](#connected-tables). Partial combinations
+of operations still require native pair support.
+
+Read `Shared insert scope` or `Shared write scope` in the CLI and
+`Limitations` in the report alongside the verdict. Only the frozen
+examples are verified. General collation behaviour, explicit identities,
+automatic timestamp updates and unexercised cascades need separate tests.
 
 SMT requests a replacement test proposal for values outside the shared
 domain, subject to the configured repair budget. An unsupported mapping,
@@ -377,8 +384,12 @@ steps each. Filters on a live source must include required parent tables.
 
 The connected sequence counts as one frozen case. Each update and delete
 selects the actual inserted primary key, including every composite part.
-A positive update must change the observed row. Before freezing, SMT can
-request a replacement suite when an update repeats the inserted values.
+A positive update must change at least one of the assigned columns.
+For a clock column, supply distinct fixed values on insert and update so
+SMT can compare the actual timestamps. Cross-engine suites using the
+shared write domain require this for every MySQL `ON UPDATE` clock.
+Before freezing, SMT can request a replacement suite when a clock value
+is missing or an update repeats the inserted values.
 Every planned null probe
 must produce a verified source rejection on the intended column with no
 change to any observed table. Later writes still count. A positive update

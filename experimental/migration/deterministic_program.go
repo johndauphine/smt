@@ -137,8 +137,8 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 		return deterministicProgram{}, fmt.Errorf("deterministic programs support only postgres, mssql and mysql")
 	}
 	target.Engine = targetEngine
-	if target.SharedInserts && (mode.sites == nil || len(sharedLimits(c, targetEngine)) == 0) {
-		return deterministicProgram{}, fmt.Errorf("unsupported shared insert projection")
+	if target.sharedProjection() && (mode.sites == nil || !target.projectionAllowed(c)) {
+		return deterministicProgram{}, fmt.Errorf("unsupported shared projection")
 	}
 	// validCatalog proves the name lists equal what the facts imply, so the
 	// names bound below are exactly the names rendered.
@@ -154,7 +154,7 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	tables := make([]driver.Table, 0, len(c.Tables))
 	indexKinds := make([][]string, 0, len(c.Tables))
 	for _, table := range c.Tables {
-		t, kinds, err := convertProgramTable(source, targetEngine, table, mode.admitted, target.SharedInserts)
+		t, kinds, err := convertProgramTable(source, targetEngine, table, mode.admitted, target.sharedProjection())
 		if err != nil {
 			return deterministicProgram{}, fmt.Errorf("table %q: %w", table.Name, err)
 		}
@@ -182,8 +182,8 @@ func renderProgram(c Catalog, target EngineProfile, mode programMode) (determini
 	var columnTypes map[string]map[string]string
 	if mode.sites != nil {
 		renderer = renderer.WithGaps(mode.sites)
-		if target.SharedInserts {
-			renderer = renderer.WithSharedInserts()
+		if target.sharedProjection() {
+			renderer = renderer.WithSharedProjection()
 		}
 		// A hybrid program tells the model each column's target type.
 		columnTypes = make(map[string]map[string]string, len(tables))
@@ -635,7 +635,7 @@ func programDigits(text string, want int) bool {
 // same rules. Names the server itself would truncate or fold are refused.
 func programNames(c Catalog, target EngineProfile, renderer ddl.Renderer, tables []driver.Table) (NameMap, error) {
 	normalize := func(name string) string { return driver.NormalizeIdentifier(target.Engine, name) }
-	if target.SharedInserts && target.Engine == "mysql" {
+	if target.sharedProjection() && target.Engine == "mysql" {
 		normalize = driver.FoldMySQLIdentifier
 	}
 	var bindings []NameBinding

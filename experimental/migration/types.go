@@ -431,7 +431,7 @@ type Attempt struct {
 }
 
 type Report struct {
-	// Limitations describes the cross-engine insert domain, when used.
+	// Limitations describes the cross-engine verification domain, when used.
 	Limitations []string       `json:",omitempty"`
 	ModelCalls  []ModelCall    `json:",omitempty"`
 	TestRepairs []TestFeedback `json:",omitempty"`

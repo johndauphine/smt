@@ -335,9 +335,9 @@ func renderRegexMatch(operand, pattern string, not bool, o Opts) (string, error)
 		}
 		return "(" + expr + ")", nil
 	case MSSQL:
-		// ASCII insert domain only. The three terms require nonempty
+		// ASCII scratch domain only. The three terms require nonempty
 		// components, exactly one @, and neither spaces nor tabs.
-		if o.SharedInserts && !not && pattern == `^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$` {
+		if o.SharedProjection && !not && pattern == `^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$` {
 			return "(" + operand + " LIKE '_%@_%._%' AND " + operand + " NOT LIKE '%@%@%' AND " + operand + " NOT LIKE '%[ \t]%')", nil
 		}
 		like, ok := regexToMSSQLLike(pattern)

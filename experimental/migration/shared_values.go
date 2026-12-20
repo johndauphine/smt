@@ -10,7 +10,7 @@ import (
 // Reject proposals outside the declared common domain before freezing. Never
 // round, substitute or remove a proposed value to get a successful verdict.
 func reviewSharedCases(cases []Case, c Catalog, target EngineProfile) TestFeedback {
-	if !target.SharedInserts {
+	if !target.sharedProjection() {
 		return TestFeedback{}
 	}
 	for i, test := range cases {
@@ -22,7 +22,10 @@ func reviewSharedCases(cases []Case, c Catalog, target EngineProfile) TestFeedba
 					continue
 				}
 				s, _ := columnTypedShape(c.Engine, f)
-				if step.Op != Insert || f.Identity != nil || !sharedValueFits(s, v, target.Engine) {
+				if target.SharedInserts && step.Op != Insert || f.Identity != nil || !sharedValueFits(s, v, target.Engine) {
+					if target.SharedWrites {
+						return TestFeedback{Issue: "outside_shared_write_domain", Table: t.Name, Column: f.Name, Operation: step.Op, CasePosition: i + 1, Step: j + 1}
+					}
 					return TestFeedback{Issue: "outside_shared_insert_domain", Table: t.Name, Column: f.Name, Operation: step.Op, CasePosition: i + 1, Step: j + 1}
 				}
 			}

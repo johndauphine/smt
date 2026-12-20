@@ -121,9 +121,23 @@ labs/loopback/smtlab.py sweep --full-crm --admission-only --label crm-admission-
 
 `--full-crm` selects exactly nine native CRM configurations. It refuses
 missing configuration or trust files and cannot be combined with `--only`.
-Check that each report lists 15 tables. The kit's default scope is
-insert-only. Full benchmark coverage needs additional operations and
-negative cases.
+Check that each report lists 15 tables. The kit defaults to inserts.
+Add `--all-writes` to require inserts, updates and deletes on every table.
+The kit prepares private, temporary copies of the nine generated configs
+before launching SMT. The original configs and trust files stay unchanged.
+A missing, duplicated or modified operation list stops the sweep.
+
+```bash
+labs/loopback/smtlab.py sweep --full-crm --all-writes --max-test-repairs 2 --admission-only --label crm-writes-admission-01
+```
+
+After checking admission and obtaining consent for the live batch, use
+a new label and replace `--admission-only` with `--allow-remote` for remote
+model routes. The default is one invocation per pair. SMT owns all repairs,
+selection and replay. For an all-write sweep, check `required`, `untested`
+and `source_coverage` in the summary against each verdict. A complete
+operation list alone cannot establish a match. See the
+[scope limits](../../docs/experimental-ai-feature-matrix.md#shared-write-domain).
 
 `--admission-only` points all three provider aliases at a reserved,
 non-listening loopback socket and excludes provider keys from the child

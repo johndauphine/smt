@@ -216,15 +216,17 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
-	// The ordinary pair policy remains authoritative outside the bounded
-	// hybrid INSERT domain.
-	req.TargetProfile.SharedInserts = false
+	// Only the workflow can opt a hybrid target into a bounded projection.
+	req.TargetProfile.SharedInserts, req.TargetProfile.SharedWrites = false, false
 	strictPair := typedPairAllowed(catalog, r.TargetEngine)
-	if !strictPair && b.Hybrid && insertScope(r.Required) {
-		r.Limitations = sharedLimits(catalog, r.TargetEngine)
-		req.TargetProfile.SharedInserts = len(r.Limitations) > 0
+	if !strictPair && b.Hybrid {
+		r.Limitations = sharedScopeLimits(catalog, r.TargetEngine, r.Required)
+		if len(r.Limitations) > 0 {
+			req.TargetProfile.SharedInserts = insertScope(r.Required)
+			req.TargetProfile.SharedWrites = !req.TargetProfile.SharedInserts
+		}
 	}
-	if !req.TargetProfile.SharedInserts && !strictPair {
+	if !req.TargetProfile.sharedProjection() && !strictPair {
 		return &RunError{StagePreflight, "typed_catalog_target_adapter_unavailable"}
 	}
 	describe := modelDescription
@@ -614,8 +616,11 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 		}
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += typedAuthorInstructions
-			if b.TargetNames.Profile.SharedInserts {
+			if b.TargetNames.Profile.sharedProjection() {
 				r.Instructions += sharedAuthorInstructions
+				if b.TargetNames.Profile.SharedWrites {
+					r.Instructions += sharedMutationInstructions(b.Catalog)
+				}
 			}
 		}
 	} else {
@@ -1027,7 +1032,7 @@ func validReplayBundle(b Bundle) bool {
 		return false
 	}
 	for i, test := range b.Tests {
-		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.SharedInserts, test, b.Source[i], selected.Cases[i]) {
+		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.sharedProjection(), test, b.Source[i], selected.Cases[i]) {
 			return false
 		}
 	}
@@ -1051,7 +1056,7 @@ func validHoldoutEvidence(b Bundle, frozen []FrozenCase, selected Attempt) bool 
 	}
 	cases := make([]Case, 0, len(b.Holdouts))
 	for i, test := range b.Holdouts {
-		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.SharedInserts, test, b.HoldoutSource[i], attempt.Cases[i]) {
+		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.sharedProjection(), test, b.HoldoutSource[i], attempt.Cases[i]) {
 			return false
 		}
 		cases = append(cases, test.Case)

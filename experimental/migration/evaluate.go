@@ -112,7 +112,7 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 			issue = reference[i].Issue
 		}
 		if issue == "" {
-			entry.Verdict, entry.Step = compareEvidence(catalog, names.Profile.SharedInserts, reference[i].First, observations)
+			entry.Verdict, entry.Step = compareEvidence(catalog, names.Profile.sharedProjection(), reference[i].First, observations)
 			if entry.Verdict == Unverified {
 				entry.Issue = "unclassified_observable_effect"
 			}
