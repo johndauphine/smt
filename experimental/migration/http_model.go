@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 type HTTPModelKind string
@@ -21,21 +24,34 @@ type HTTPModelKind string
 const (
 	OpenAIResponses HTTPModelKind = "openai"
 	LMStudioChat    HTTPModelKind = "lmstudio"
+	// AnthropicMessages is the Claude Messages API. It authenticates with
+	// x-api-key, pins the API version and asks for structured output through
+	// output_config.format.
+	AnthropicMessages HTTPModelKind = "anthropic"
 )
+
+// anthropicVersion is the Messages API version SMT is written against. It
+// is pinned so that a provider default never changes the request or reply
+// shape under a qualified run.
+const anthropicVersion = "2026-10-21"
 
 type ProviderFailure string
 
 const (
-	ProviderPolicy       ProviderFailure = "policy"
-	ProviderCredential   ProviderFailure = "credential"
-	ProviderRateLimited  ProviderFailure = "rate_limited"
-	ProviderBilling      ProviderFailure = "billing"
-	ProviderUnavailable  ProviderFailure = "unavailable"
-	ProviderCancelled    ProviderFailure = "cancelled"
-	ProviderTimeout      ProviderFailure = "timeout"
-	ProviderTruncated    ProviderFailure = "truncated"
-	ProviderRefused      ProviderFailure = "refused"
-	ProviderInvalidReply ProviderFailure = "invalid_reply"
+	ProviderPolicy      ProviderFailure = "policy"
+	ProviderCredential  ProviderFailure = "credential"
+	ProviderRateLimited ProviderFailure = "rate_limited"
+	ProviderBilling     ProviderFailure = "billing"
+	// ProviderModelAccess means the requested model is absent or inaccessible.
+	ProviderModelAccess ProviderFailure = "model_access"
+	// ProviderContextLength means the request exceeded the model's context window.
+	ProviderContextLength ProviderFailure = "context_length"
+	ProviderUnavailable   ProviderFailure = "unavailable"
+	ProviderCancelled     ProviderFailure = "cancelled"
+	ProviderTimeout       ProviderFailure = "timeout"
+	ProviderTruncated     ProviderFailure = "truncated"
+	ProviderRefused       ProviderFailure = "refused"
+	ProviderInvalidReply  ProviderFailure = "invalid_reply"
 )
 
 type ProviderError struct {
@@ -77,6 +93,9 @@ const maxModelEnvelope = 2 << 20
 
 var modelIdentifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 
+// maxLocalModelTimeout bounds one request to a model on the local machine.
+const maxLocalModelTimeout = 30 * time.Minute
+
 func ModelEndpoint(kind HTTPModelKind, route ProviderRoute) (string, bool, error) {
 	_, local, err := ProviderOrigin(route)
 	if err != nil {
@@ -89,6 +108,8 @@ func ModelEndpoint(kind HTTPModelKind, route ProviderRoute) (string, bool, error
 		suffix = "/v1/responses"
 	case LMStudioChat:
 		suffix = "/v1/chat/completions"
+	case AnthropicMessages:
+		suffix = "/v1/messages"
 	default:
 		return "", false, fmt.Errorf("unsupported migration model transport")
 	}
@@ -112,7 +133,8 @@ func NewHTTPModel(opts HTTPModelOptions) (*HTTPModel, error) {
 	if !local && (opts.Consent.LocalOnly || !containsEndpoint(opts.Consent.AllowedEndpoints, endpoint)) {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
-	if len(opts.Key) > 8192 || strings.ContainsAny(opts.Key, "\r\n\x00") || (opts.Kind == OpenAIResponses && opts.Key == "") {
+	cloud := opts.Kind == OpenAIResponses || opts.Kind == AnthropicMessages
+	if len(opts.Key) > 8192 || strings.ContainsAny(opts.Key, "\r\n\x00") || (cloud && opts.Key == "") {
 		return nil, &ProviderError{Kind: ProviderCredential}
 	}
 	switch opts.Reasoning {
@@ -123,10 +145,22 @@ func NewHTTPModel(opts HTTPModelOptions) (*HTTPModel, error) {
 	if opts.Kind == LMStudioChat && opts.Reasoning != "" && opts.Reasoning != "off" {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
+	// Current Claude models cannot turn thinking off; effort is the only
+	// control, so "off" would be a setting the route silently ignores.
+	if opts.Kind == AnthropicMessages && opts.Reasoning == "off" {
+		return nil, &ProviderError{Kind: ProviderPolicy}
+	}
 	if opts.Timeout == 0 {
 		opts.Timeout = 90 * time.Second
 	}
-	if opts.Timeout < time.Second || opts.Timeout > 3*time.Minute {
+	// Cloud endpoints stay within three minutes. A local model on this
+	// machine may need far longer for a large suite, and holding its
+	// connection open discloses nothing, so it may take up to 30 minutes.
+	maxTimeout := 3 * time.Minute
+	if local {
+		maxTimeout = maxLocalModelTimeout
+	}
+	if opts.Timeout < time.Second || opts.Timeout > maxTimeout {
 		return nil, &ProviderError{Kind: ProviderPolicy}
 	}
 	u, _ := url.Parse(endpoint)
@@ -171,9 +205,18 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		response.Call.DurationMS = time.Since(start).Milliseconds()
 		response.Call.Model = m.options.Route.Model
 	}()
-	if request.Role != Translator && request.Role != TestAuthor || !utf8.ValidString(request.SourceDescription) ||
+	if request.Role == Translator && request.Gaps != nil {
+		// A hybrid translator request carries only the gaps it fills: no
+		// schema description, no name map and no test feedback.
+		if len(request.Gaps) == 0 || len(request.Gaps) > maxFragmentGaps || request.SourceDescription != "" ||
+			len(request.TargetNames) != 0 || request.TestFeedback != nil || request.TestGaps != nil ||
+			request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 {
+			return response, &ProviderError{Kind: ProviderPolicy}
+		}
+	} else if request.Role != Translator && request.Role != TestAuthor || !utf8.ValidString(request.SourceDescription) ||
 		request.SourceDescription == "" || request.MaxOutputTokens < 1 || request.MaxOutputTokens > 131072 ||
-		len(request.SourceDescription) > maxCatalogBytes ||
+		len(request.SourceDescription) > maxCatalogBytes || request.Gaps != nil ||
+		len(request.TestGaps) > maxFragmentGaps || (request.Role != TestAuthor && request.TestGaps != nil) ||
 		(request.Role == TestAuthor && (request.Correction != nil || len(request.TargetNames) != 0 || request.TargetProfile != (EngineProfile{}))) ||
 		(request.Role == Translator && request.TestFeedback != nil) {
 		return response, &ProviderError{Kind: ProviderPolicy}
@@ -191,7 +234,13 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if m.options.Key != "" {
+	switch {
+	case m.options.Kind == AnthropicMessages:
+		// The Messages API takes the key in x-api-key and requires a
+		// pinned API version; it never sees an Authorization header.
+		req.Header.Set("x-api-key", m.options.Key)
+		req.Header.Set("anthropic-version", anthropicVersion)
+	case m.options.Key != "":
 		req.Header.Set("Authorization", "Bearer "+m.options.Key)
 	}
 	reply, err := m.client.Do(req)
@@ -221,7 +270,9 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
 	if reply.StatusCode != http.StatusOK {
-		return response, statusFailure(reply.StatusCode, raw)
+		failure := statusFailure(reply.StatusCode, raw)
+		logging.Debug("model provider status %d: %v", reply.StatusCode, failure)
+		return response, failure
 	}
 	if len(raw) > maxModelEnvelope {
 		return response, &ProviderError{Kind: ProviderTruncated}
@@ -229,9 +280,12 @@ func (m *HTTPModel) Generate(ctx context.Context, request ModelRequest) (respons
 	if !utf8.Valid(raw) {
 		return response, &ProviderError{Kind: ProviderInvalidReply}
 	}
-	if m.options.Kind == OpenAIResponses {
+	switch m.options.Kind {
+	case OpenAIResponses:
 		response, err = decodeOpenAIResponse(raw, request.MaxOutputTokens)
-	} else {
+	case AnthropicMessages:
+		response, err = decodeAnthropicResponse(raw, request.MaxOutputTokens)
+	default:
 		response, err = decodeLocalResponse(raw, request.MaxOutputTokens)
 	}
 	response.ColumnLists = request.Role == TestAuthor
@@ -249,10 +303,33 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 		Names      []NameBinding `json:"target_names,omitempty"`
 		Correction *Correction   `json:"correction,omitempty"`
 		Repair     *TestFeedback `json:"proposal_feedback,omitempty"`
-	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction, r.TestFeedback}
-	content, err := json.Marshal(input)
+		Gaps       []TestGap     `json:"gaps,omitempty"`
+	}{r.SourceDescription, r.TargetEngine, r.TargetProfile, r.RequiredActions, r.TargetNames, r.Correction, r.TestFeedback, r.TestGaps}
+	hybrid := r.Role == Translator && r.Gaps != nil
+	var content []byte
+	var err error
+	if hybrid {
+		// A hybrid translator sees only the gaps it fills: no schema
+		// description, no name map and no whole-script instructions.
+		content, err = json.Marshal(struct {
+			Target     string        `json:"target_engine"`
+			Profile    EngineProfile `json:"target_profile,omitzero"`
+			Gaps       []FragmentGap `json:"gaps"`
+			Correction *Correction   `json:"correction,omitempty"`
+		}{r.TargetEngine, r.TargetProfile, r.Gaps, r.Correction})
+	} else {
+		content, err = json.Marshal(input)
+	}
 	if err != nil || len(content) > maxModelEnvelope {
 		return nil, &ProviderError{Kind: ProviderPolicy}
+	}
+	// strict is the provider-enforced reply schema, where the role has one.
+	var strict map[string]any
+	switch {
+	case r.Role == TestAuthor:
+		strict = map[string]any{"name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}
+	case hybrid:
+		strict = map[string]any{"name": "smt_fragments", "strict": true, "schema": fragmentSchema(r.Gaps)}
 	}
 	instructions := r.Instructions
 	if r.Role == TestAuthor {
@@ -270,15 +347,35 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 			}
 			body["reasoning"] = map[string]string{"effort": effort}
 		}
-		if r.Role == TestAuthor {
-			body["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}}
+		if strict != nil {
+			format := map[string]any{"type": "json_schema"}
+			maps.Copy(format, strict)
+			body["text"] = map[string]any{"format": format}
+		}
+		return json.Marshal(body)
+	}
+	if m.options.Kind == AnthropicMessages {
+		// One system prompt and one user turn: no prefill, no tools, no
+		// thinking override and no sampling parameters, which current
+		// Claude models reject. max_tokens bounds thinking and text together.
+		body := map[string]any{"model": m.options.Route.Model, "max_tokens": r.MaxOutputTokens, "system": instructions,
+			"messages": []map[string]string{{"role": "user", "content": string(content)}}}
+		output := map[string]any{}
+		if m.options.Reasoning != "" {
+			output["effort"] = m.options.Reasoning
+		}
+		if strict != nil {
+			output["format"] = map[string]any{"type": "json_schema", "schema": anthropicSchema(strict["schema"])}
+		}
+		if len(output) != 0 {
+			body["output_config"] = output
 		}
 		return json.Marshal(body)
 	}
 	body := map[string]any{"model": m.options.Route.Model, "stream": false, "max_tokens": r.MaxOutputTokens,
 		"messages": []map[string]string{{"role": "system", "content": instructions}, {"role": "user", "content": string(content)}}}
-	if r.Role == TestAuthor {
-		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "smt_test_suite", "strict": true, "schema": proposalSchema(r.RequiredActions)}}
+	if strict != nil {
+		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": strict}
 	}
 	if m.options.Reasoning == "off" {
 		body["reasoning_effort"] = "none"
@@ -286,20 +383,60 @@ func (m *HTTPModel) payload(r ModelRequest) ([]byte, error) {
 	return json.Marshal(body)
 }
 
+// providerFailureHint recognizes structured errors and the few message-only
+// forms returned by the supported transports. No provider text escapes here.
+func providerFailureHint(data []byte) ProviderFailure {
+	var envelope struct{ Error json.RawMessage }
+	if len(data) > maxModelEnvelope || json.Unmarshal(data, &envelope) != nil {
+		return ""
+	}
+	var body struct{ Code, Type, Message string }
+	if json.Unmarshal(envelope.Error, &body) != nil {
+		// Some local servers return a string in place of the error object.
+		var message string
+		if json.Unmarshal(envelope.Error, &message) != nil {
+			return ""
+		}
+		body.Message = message
+	}
+	for _, code := range []string{body.Code, body.Type} {
+		switch code {
+		case "insufficient_quota", "billing_hard_limit_reached", "billing_error":
+			return ProviderBilling
+		case "model_not_found", "model_access_denied":
+			return ProviderModelAccess
+		case "context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded":
+			return ProviderContextLength
+		}
+	}
+	message := strings.ToLower(strings.TrimSpace(body.Message))
+	switch {
+	case strings.HasPrefix(message, "your credit balance is too low"):
+		return ProviderBilling
+	case body.Type == "not_found_error" && strings.HasPrefix(message, "model:"):
+		return ProviderModelAccess
+	case strings.HasPrefix(message, "this model's maximum context length is "),
+		strings.HasPrefix(message, "trying to keep the first ") && strings.Contains(message, "tokens when context overflows"),
+		strings.HasPrefix(message, "prompt is too long:"):
+		return ProviderContextLength
+	}
+	return ""
+}
+
 func statusFailure(status int, data []byte) error {
-	var it struct{ Error struct{ Code, Type string } }
-	_ = json.Unmarshal(data, &it)
-	billing := it.Error.Code == "insufficient_quota" || it.Error.Code == "billing_hard_limit_reached" || it.Error.Type == "insufficient_quota"
+	hint := providerFailureHint(data)
 	var kind ProviderFailure
 	switch {
-	case status == http.StatusPaymentRequired || billing:
-		kind = ProviderBilling
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		kind = ProviderCredential
-	case status == http.StatusTooManyRequests:
-		kind = ProviderRateLimited
 	case status >= 300 && status < 400:
 		kind = ProviderPolicy
+	case status == http.StatusUnauthorized || status == http.StatusForbidden && hint != ProviderModelAccess:
+		kind = ProviderCredential
+	case status == http.StatusPaymentRequired || hint == ProviderBilling:
+		kind = ProviderBilling
+	case status == http.StatusTooManyRequests:
+		kind = ProviderRateLimited
+	case hint != "":
+		kind = hint
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		kind = ProviderPolicy
 	default:
@@ -415,6 +552,102 @@ func decodeLocalResponse(data []byte, limit int) (ModelResponse, error) {
 	return checkedModelText(result, c.Message.Content, limit)
 }
 
+// decodeAnthropicResponse reads a Messages API reply. Thinking blocks are
+// skipped unread (they carry no SQL and SMT never records them); every other
+// block must be text. The stop reason decides success: only end_turn is a
+// complete answer.
+func decodeAnthropicResponse(data []byte, limit int) (ModelResponse, error) {
+	var reply struct {
+		Type, Role, Model string
+		StopReason        string `json:"stop_reason"`
+		Content           []struct{ Type, Text string }
+		Usage             *struct {
+			Input  int `json:"input_tokens"`
+			Output int `json:"output_tokens"`
+		}
+	}
+	var result ModelResponse
+	if json.Unmarshal(data, &reply) != nil || reply.Type != "message" || reply.Role != "assistant" {
+		return result, &ProviderError{Kind: ProviderInvalidReply}
+	}
+	if modelIdentifier.MatchString(reply.Model) {
+		result.Call.ReportedModel = reply.Model
+	}
+	if reply.Usage != nil {
+		// output_tokens includes thinking; the API does not split it out.
+		result.Call.Usage = ModelUsage{Input: reply.Usage.Input, Output: reply.Usage.Output, Known: true}
+	}
+	// Finish carries the shared labels callModel accepts ("stop",
+	// "length"), never the provider's own stop-reason text.
+	switch reply.StopReason {
+	case "end_turn":
+		result.Call.Finish = "stop"
+	case "refusal":
+		return result, &ProviderError{Kind: ProviderRefused}
+	case "model_context_window_exceeded":
+		result.Call.Finish = "length"
+		return result, &ProviderError{Kind: ProviderContextLength}
+	case "max_tokens":
+		result.Call.Finish = "length"
+		return result, &ProviderError{Kind: ProviderTruncated}
+	default:
+		// tool_use, pause_turn and stop_sequence cannot follow a request
+		// with no tools and no stop sequences.
+		return result, &ProviderError{Kind: ProviderInvalidReply}
+	}
+	var out strings.Builder
+	for _, block := range reply.Content {
+		switch block.Type {
+		case "thinking", "redacted_thinking":
+		case "text":
+			out.WriteString(block.Text)
+		default:
+			return result, &ProviderError{Kind: ProviderInvalidReply}
+		}
+	}
+	return checkedModelText(result, out.String(), limit)
+}
+
+// anthropicSchema copies a strict reply schema into the subset the Messages
+// API compiles: it drops length, count and numeric bounds and regex patterns,
+// and caps minItems at 1. The dropped bounds are not lost: SMT's own decoder
+// enforces the full schema (case IDs, step and case counts, one fragment per
+// gap) on every reply, so the provider grammar only has to be no stricter.
+func anthropicSchema(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			switch k {
+			case "maxItems", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "pattern":
+				continue
+			case "minItems":
+				if n, ok := item.(int); ok && n > 1 {
+					item = 1
+				}
+				out[k] = item
+				continue
+			}
+			out[k] = anthropicSchema(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = anthropicSchema(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = anthropicSchema(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 func checkedModelText(r ModelResponse, text string, limit int) (ModelResponse, error) {
 	if r.Call.Usage.Input < 0 || r.Call.Usage.Output < 0 || r.Call.Usage.Reasoning < 0 || r.Call.Usage.Reasoning > r.Call.Usage.Output {
 		return r, &ProviderError{Kind: ProviderInvalidReply}
@@ -427,4 +660,31 @@ func checkedModelText(r ModelResponse, text string, limit int) (ModelResponse, e
 	}
 	r.Content = text
 	return r, nil
+}
+
+// fragmentSchema is the strict reply schema for a hybrid request: an
+// object holding exactly one fragment for each requested gap, with the
+// gap IDs as the only allowed ids.
+func fragmentSchema(requested []FragmentGap) map[string]any {
+	ids := make([]string, 0, len(requested))
+	for _, g := range requested {
+		ids = append(ids, g.ID)
+	}
+	fragment := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":  map[string]any{"type": "string", "enum": ids},
+			"sql": map[string]any{"type": "string"},
+		},
+		"required":             []string{"id", "sql"},
+		"additionalProperties": false,
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"fragments": map[string]any{"type": "array", "items": fragment, "minItems": len(ids), "maxItems": len(ids)},
+		},
+		"required":             []string{"fragments"},
+		"additionalProperties": false,
+	}
 }

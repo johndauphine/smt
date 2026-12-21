@@ -6,23 +6,34 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/johndauphine/smt/internal/expr"
 	"github.com/johndauphine/smt/schema/canonical"
 )
 
+// IdentityOptions carries checked integers only. Cache is positive for
+// PostgreSQL sequences with explicit bounds.
+type IdentityOptions struct {
+	Start, Increment, Min, Max, Cache int64
+	Always                            bool
+}
+
 // Table represents a database table with its metadata.
 type Table struct {
-	Schema           string            `json:"schema"`
-	Name             string            `json:"name"`
-	Columns          []Column          `json:"columns"`
-	PrimaryKey       []string          `json:"primary_key"`
-	PKColumns        []Column          `json:"pk_columns"` // Full column metadata for PKs
-	RowCount         int64             `json:"row_count"`
-	EstimatedRowSize int64             `json:"estimated_row_size"` // Average bytes per row from system stats
-	DateColumn       string            `json:"date_column,omitempty"`
-	DateColumnType   string            `json:"date_column_type,omitempty"`
-	Indexes          []Index           `json:"indexes"`
-	ForeignKeys      []ForeignKey      `json:"foreign_keys"`
-	CheckConstraints []CheckConstraint `json:"check_constraints"`
+	Schema     string   `json:"schema"`
+	Name       string   `json:"name"`
+	Columns    []Column `json:"columns"`
+	PrimaryKey []string `json:"primary_key"`
+	// PrimaryKeyNonClustered is true when a SQL Server primary key is
+	// NONCLUSTERED. Other engines leave it false.
+	PrimaryKeyNonClustered bool              `json:"primary_key_nonclustered,omitempty"`
+	PKColumns              []Column          `json:"pk_columns"` // Full column metadata for PKs
+	RowCount               int64             `json:"row_count"`
+	EstimatedRowSize       int64             `json:"estimated_row_size"` // Average bytes per row from system stats
+	DateColumn             string            `json:"date_column,omitempty"`
+	DateColumnType         string            `json:"date_column_type,omitempty"`
+	Indexes                []Index           `json:"indexes"`
+	ForeignKeys            []ForeignKey      `json:"foreign_keys"`
+	CheckConstraints       []CheckConstraint `json:"check_constraints"`
 }
 
 // FullName returns the fully qualified table name (schema.table).
@@ -117,11 +128,15 @@ type Column struct {
 	DatetimePrecision *int   `json:"datetime_precision,omitempty"` // fractional-seconds precision for datetime/time-class columns; nil = unknown (pre-v3 snapshots)
 	IsNullable        bool   `json:"is_nullable"`
 	IsIdentity        bool   `json:"is_identity"`
-	IsUnsigned        bool   `json:"is_unsigned,omitempty"`   // true for MySQL unsigned numeric columns
-	DisplayWidth      int    `json:"display_width,omitempty"` // MySQL integer display width, captured only for tinyint(1) (the boolean convention); other widths are deprecated and intentionally not captured
-	OrdinalPos        int    `json:"ordinal_position"`
-	DefaultExpression string `json:"default_expression,omitempty"` // raw default clause from source dialect (e.g. "((0))", "getutcdate()", "'pending'") — empty if no default
-	HasDefault        bool   `json:"has_default,omitempty"`        // true when the source has a DEFAULT clause, even if DefaultExpression is the empty string
+	// IdentityOptions belongs only to verified scratch programs.
+	IdentityOptions   *IdentityOptions `json:"-"`
+	Generation        *expr.Generated  `json:"-"`
+	CheckCollation    string           `json:"-"`                       // scratch-only, validated by the renderer
+	IsUnsigned        bool             `json:"is_unsigned,omitempty"`   // true for MySQL unsigned numeric columns
+	DisplayWidth      int              `json:"display_width,omitempty"` // MySQL integer display width, captured only for tinyint(1) (the boolean convention); other widths are deprecated and intentionally not captured
+	OrdinalPos        int              `json:"ordinal_position"`
+	DefaultExpression string           `json:"default_expression,omitempty"` // raw default clause from source dialect (e.g. "((0))", "getutcdate()", "'pending'") — empty if no default
+	HasDefault        bool             `json:"has_default,omitempty"`        // true when the source has a DEFAULT clause, even if DefaultExpression is the empty string
 	// DefaultExpressionOverride, when set, is emitted verbatim as the column's
 	// DEFAULT instead of translating DefaultExpression. It is a transient,
 	// runtime-only splice point (not persisted) used by the AI fix-suggestion

@@ -70,6 +70,9 @@ const (
 // own method below; Run is the orchestration. If any phase fails, the run
 // is marked failed in state and the error is surfaced.
 func (o *Orchestrator) Run(ctx context.Context) error {
+	if o.opts.ApplySuggested {
+		return fmt.Errorf("--apply-suggested is for preview only and cannot execute a plan")
+	}
 	runID := o.opts.RunID
 	if runID == "" {
 		runID = uuid.NewString()

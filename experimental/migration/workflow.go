@@ -9,6 +9,11 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johndauphine/smt/internal/ddl"
+	"github.com/johndauphine/smt/internal/ddl/gaps"
+	"github.com/johndauphine/smt/internal/driver"
+	"github.com/johndauphine/smt/internal/logging"
 )
 
 const translatorInstructions = `Return raw SQL for a complete target CREATE script for the empty scratch namespace. On correction return the entire replacement.
@@ -26,9 +31,19 @@ Every case starts empty. Insert prerequisite parents in the same case, even when
 const mapFields = ` Use objects mapping column names to values for "values" and "where". An empty object requests insert defaults.`
 const listFields = ` Use arrays of {"column":"SOURCE_COLUMN","value":...} for "values" and "where". Each column occurs once per array. An empty array requests insert defaults.`
 
-const typedAuthorInstructions = ` For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS) and local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS). All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
+const typedAuthorInstructions = ` Do not assign computed columns on inserts or updates. For supported typed columns, use {"bind":"text","value":"example"} for Unicode text, bytes for binary (lowercase even-length hex), date (YYYY-MM-DD), time (HH:MM:SS), local_timestamp for DATETIME, DATETIME2 or TIMESTAMP (YYYY-MM-DDTHH:MM:SS) boolean ("true" or "false") for boolean, bit and tinyint(1) columns, and offset_timestamp for TIMESTAMP WITH TIME ZONE or DATETIMEOFFSET (YYYY-MM-DDTHH:MM:SS with Z or an explicit offset such as +05:30, at most ±14:00; compared as an instant). Use ordinary JSON decimal numbers for approximate numbers. Bind ENUM as one listed text label and SET as comma-separated labels in declaration order. Bind fixed CHAR codes as exactly the declared length of uppercase letters and digits. Bind native UUIDs and CHAR(36) with a UUID default as lowercase hyphenated text on every insert, even with a default. Bind JSON or JSONB as text containing valid JSON. Bind text[] and bigint[] as one-dimensional text like {red,blue} or {1,2}, using lowercase alphanumeric words other than null or signed integers. Supply exactly the declared byte length for BINARY. All tagged values are JSON strings. Dates must be real calendar dates in 1000-9999. Use at most the declared fractional precision and no time zone. Include Unicode, binary, leap day and fractional seconds where applicable. Text columns with collation "neutral" accept only lowercase ASCII letters and digits (a-z, 0-9), at most the declared length. Use checked_upper and checked_lower text in the indicated case, checked_color as a # and six hexadecimal digits and checked_email as an address like a1@example.org. Only checked fields allow those exceptions to neutral and fixed text. Other neutral columns including those with names suggesting email still take only a-z and digits. A column whose default reads the clock is compared only for whether it holds a value. Use ordinary key columns for selectors. Exercise non-null values on optional columns. Keep each case within the step limit.`
 
+// Plan runs whole-script AI migration: the test author freezes a suite, the
+// translator writes complete candidates, and each one is rehearsed in scratch
+// until one matches the source or the attempt budget is spent.
 func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
+	return plan(ctx, req, deps, nil)
+}
+
+// plan is shared by Plan and Verify. A nil candidate means the translator
+// writes the candidates; a non-nil candidate is rehearsed once and the
+// translator role must be absent.
+func plan(ctx context.Context, req Request, deps Dependencies, candidate *trustedCandidate) (Result, error) {
 	if req.Draft && deps.Scratch == nil {
 		deps.Scratch = DraftValidator{}
 	}
@@ -52,6 +67,31 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	r := Report{MaxOutputTokens: req.MaxOutputTokens, RunID: req.RunID, SourceEngine: req.SourceEngine, TargetEngine: req.TargetEngine,
 		Required: req.Scope.Required, Untested: untested(req.Scope.Required), Outcome: Blocked}
 	b := Bundle{Version: BundleVersion, Report: r, RequireAttestedReplay: req.Preflight != nil && !req.Draft}
+	if candidate != nil {
+		// Record the author only once it is a validated label, so a refused
+		// request never carries caller text into its bundle.
+		if !validCandidate(*candidate, req) {
+			return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_verification_candidate"})
+		}
+		b.Report.CandidateAuthor = candidate.author
+	}
+	if req.hybrid {
+		// Hybrid programs skip Validate, so only a native factory, which
+		// renders and checks the program itself, may run them. The target
+		// names are the renderer's own, and the source copy is rendered
+		// from a live catalog.
+		b.Hybrid = true
+		switch {
+		case req.Draft:
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_requires_rehearsal"})
+		case req.SourceDDL != "":
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_source_ddl_unavailable"})
+		case len(req.TargetOverrides) != 0:
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_forbids_target_overrides"})
+		case !runsPrograms(deps.Scratch):
+			return finish(ctx, nil, b, &RunError{StagePreflight, "hybrid_program_requires_native_scratch"})
+		}
+	}
 	switch req.DDLPolicy {
 	case "", PlainDDL:
 	case LocalRowExpression:
@@ -73,11 +113,21 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 	if !runIDPattern.MatchString(req.RunID) || !sourceOK || !targetOK ||
 		!validScope(r.Required) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 131072 || req.MaxAttempts < 1 || req.MaxAttempts > 10 ||
 		req.MaxTestRepairs < 0 || req.MaxTestRepairs > 2 ||
-		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil || deps.Translator == nil || deps.Artifacts == nil {
+		(deps.Source == nil) != (req.SourceDDL != "") || deps.Scratch == nil || deps.TestAuthor == nil ||
+		(deps.Translator == nil) != (candidate != nil) || deps.Artifacts == nil {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "invalid_request_or_dependencies"})
 	}
 	if req.Preflight != nil {
-		if err := req.Preflight.Check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
+		check := req.Preflight.Check
+		if candidate != nil {
+			// A translator route in a Verify run would make the evidence
+			// suggest a role that never ran.
+			if req.Preflight.Translator != (ProviderRoute{}) {
+				return finish(ctx, nil, b, &RunError{StagePreflight, "verify_forbids_translator_route"})
+			}
+			check = req.Preflight.checkVerify
+		}
+		if err := check(req.SourceEngine, req.TargetEngine, req.Draft); err != nil {
 			return finish(ctx, nil, b, &RunError{StagePreflight, "route_or_scratch_preflight_failed"})
 		}
 		if !req.Preflight.matchesModels(deps.Translator, deps.TestAuthor) {
@@ -115,11 +165,11 @@ func Plan(ctx context.Context, req Request, deps Dependencies) (Result, error) {
 		return finish(ctx, nil, b, &RunError{StagePreflight, "native_scratch_requires_verified_run_attestation"})
 	}
 
-	err := runPlan(ctx, &b, deps, controls, req)
+	err := runPlan(ctx, &b, deps, controls, req, candidate)
 	return finish(ctx, deps.Artifacts, b, err)
 }
 
-func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request) error {
+func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case, req Request, candidate *trustedCandidate) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -145,13 +195,46 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			}
 		}
 	}
+	if b.Hybrid {
+		admitted, err := hybridAdmission(catalog)
+		if err != nil || catalog.Version != CatalogVersion {
+			logging.Info("hybrid run %s: catalog is outside the hybrid scope", r.RunID)
+			logging.Debug("hybrid admission: %v", err)
+			return &RunError{StagePreflight, "catalog_outside_hybrid_scope"}
+		}
+		// An admitted default's numeric-scope finding is its gap, reported
+		// in r.Gaps instead.
+		r.CatalogGaps = slices.DeleteFunc(r.CatalogGaps, func(g CatalogGap) bool {
+			return g.Reason == "default_expression_outside_numeric_scope" && admitted[hybridSite{gaps.Default, g.Table, g.Object}]
+		})
+	}
+	if !b.Hybrid && (candidate == nil || candidate.author != DeterministicAuthor) {
+		// Typed defaults are rendered by SMT; a whole-script candidate has
+		// no grammar for them.
+		r.CatalogGaps = append(r.CatalogGaps, typedDefaultGaps(catalog)...)
+	}
 	if len(r.CatalogGaps) != 0 {
 		return &RunError{StagePreflight, "catalog_capability_gap"}
 	}
-	if !typedPairAllowed(catalog, r.TargetEngine) {
+	// Only the workflow can opt a hybrid target into a bounded projection.
+	req.TargetProfile.SharedInserts, req.TargetProfile.SharedWrites = false, false
+	strictPair := typedPairAllowed(catalog, r.TargetEngine)
+	if !strictPair && b.Hybrid {
+		r.Limitations = sharedScopeLimits(catalog, r.TargetEngine, r.Required)
+		if len(r.Limitations) > 0 {
+			req.TargetProfile.SharedInserts = insertScope(r.Required)
+			req.TargetProfile.SharedWrites = !req.TargetProfile.SharedInserts
+		}
+	}
+	if !req.TargetProfile.sharedProjection() && !strictPair {
 		return &RunError{StagePreflight, "typed_catalog_target_adapter_unavailable"}
 	}
-	if _, err := modelDescription(catalog); err != nil {
+	describe := modelDescription
+	if b.Hybrid {
+		describe = hybridDescription
+	}
+	if _, err := describe(catalog); err != nil {
+		logging.Debug("model description: %v", err)
 		return &RunError{StagePreflight, "catalog_not_safe_for_model_disclosure"}
 	}
 	b.Catalog = cloneCatalog(catalog)
@@ -169,6 +252,37 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		return &RunError{StagePreflight, "draft_target_version_unsupported"}
 	}
 	targetProfile.Engine, targetProfile.Namespace = r.TargetEngine, ""
+	if candidate != nil && candidate.author == DeterministicAuthor {
+		// The deterministic candidate is rendered from the checked catalog
+		// before the suite is frozen, because the suite's target names are
+		// the names the renderer emits.
+		program, err := renderVerifyProgram(b.Catalog, targetProfile)
+		if err != nil {
+			return err
+		}
+		if !runsPrograms(deps.Scratch) {
+			return &RunError{StagePreflight, "deterministic_program_requires_native_scratch"}
+		}
+		candidate.script, candidate.program = program.script(), program
+		req.TargetOverrides = program.names
+		record := currentRendererRecord(program.source, program.target)
+		b.Renderer = &record
+	}
+	// A hybrid run renders its skeleton before the suite is frozen, for the
+	// same reason: the target names are the names the renderer emits.
+	var skeleton deterministicProgram
+	if b.Hybrid {
+		skeleton, err = renderHybridProgram(b.Catalog, targetProfile, nil)
+		if err != nil {
+			logging.Debug("hybrid skeleton render: %v", err)
+			return &RunError{StagePreflight, "hybrid_render_failed"}
+		}
+		req.TargetOverrides = skeleton.names
+		record := currentRendererRecord(skeleton.source, skeleton.target)
+		b.Renderer = &record
+		r.Gaps = gapReports(skeleton)
+		logging.Info("hybrid run %s: %d gaps left to fragments", r.RunID, len(r.Gaps))
+	}
 	b.SourceNames, err = FreezeNames(b.Catalog, sourceProfile, nil)
 	if err != nil {
 		return &RunError{StagePreflight, "source_name_binding_invalid"}
@@ -183,39 +297,53 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 
 	// The test author runs first. The initial translator request is built from
 	// the same catalog and its own instructions, independently of the reply.
-	cases, err := proposeTests(ctx, b, deps.TestAuthor, req.MaxTestRepairs)
-	if err != nil {
-		return err
-	}
-	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
-	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
-	if err != nil {
-		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
-		return &RunError{StageProposal, err.Error()}
-	}
-	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
-		return &RunError{StageProposal, "case_compilation_failed"}
-	}
-	b.Holdouts, err = freezeHoldouts(req.Holdouts, b.Tests, b.Catalog, r.Required)
-	if err != nil {
-		return &RunError{StageProposal, err.Error()}
-	}
-	if err := compileFrozen(b.Holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
-		return &RunError{StageProposal, "holdout_compilation_failed"}
-	}
-	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...)
-	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
-	if req.Draft {
-		return planDraft(ctx, b, deps)
-	}
-	b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests)
-	if err != nil {
-		return err
-	}
-	for i, test := range b.Tests {
-		if connected(test.Case) && b.Source[i].Issue != "" {
-			return &RunError{StageReference, b.Source[i].Issue}
+	// A connected scenario that fails on the source earns the author one
+	// repair, which names only the failing step it chose (issue 261). The
+	// repair adds one entry to r.TestRepairs, so the allowance grows by one
+	// and the static repairs keep their own budget.
+	var kept *Bundle // the suite a gap repair replaced, until the replacement proves better
+	for repairs := req.MaxTestRepairs; ; repairs++ {
+		cases, err := proposeTests(ctx, b, deps.TestAuthor, repairs)
+		if err == nil {
+			err = freezeSuite(b, controls, req, cases)
 		}
+		if err == nil && req.Draft {
+			return planDraft(ctx, b, deps)
+		}
+		if err == nil {
+			b.Source, b.SourceBuild, err = collectReference(ctx, deps.Scratch, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
+			if err != nil {
+				// Scratch, cleanup and catalog failures are not the suite's
+				// fault: they stop the run even during a gap repair.
+				return err
+			}
+		}
+		spent := repairs > req.MaxTestRepairs
+		retry := false
+		if err == nil {
+			retry, err = repairConnectedReference(b, spent)
+		}
+		if kept != nil {
+			// The gap repair's replacement: spent, so it never retries.
+			if err := keepBetterSuite(ctx, b, kept, err); err != nil {
+				return err
+			}
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if !retry {
+			// The one repair is shared with the gap gates (decision 9).
+			kept = repairGapCoverage(b, spent)
+			retry = kept != nil
+		}
+		if !retry {
+			break
+		}
+	}
+	if !emailEvidence(*b) {
+		return &RunError{StageReference, "email_control_unconfirmed"}
 	}
 	r.CoverageGaps = coverage(b.Catalog, r.Required, b.Tests, b.Source)
 	r.SourceCoverage = summarizeSourceCoverage(b.Catalog, b.Tests, b.Source)
@@ -230,18 +358,16 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return candidate.Content, nil
 		},
 		evaluate: func(script string) (Attempt, error) {
-			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script)
+			var program *deterministicProgram
+			if candidate != nil {
+				program = candidate.program
+			}
+			a, err := evaluateAttempt(ctx, deps.Scratch, b.TargetNames, b.Catalog, b.Tests, b.Source, script, program)
 			a.Counts = countCases(b.Tests, b.Source, a.Cases, len(r.Excluded))
 			return a, err
 		},
 		decide: func(attempt Attempt) (bool, *Correction) {
-			if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
-				(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
-				i := len(r.Attempts) - 1
-				r.Selected = &i
-				r.Counts = attempt.Counts
-			}
-			if attemptOutcome(*r) == VerifiedForSuite {
+			if selectAttempt(r, attempt) {
 				return true, nil
 			}
 			feedback := correction(attempt, b.Source, b.Tests)
@@ -251,7 +377,14 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return false, feedback
 		},
 	}
-	if err := steps.run(ctx, req.MaxAttempts, r); err != nil {
+	run := func() error { return steps.run(ctx, req.MaxAttempts, r) }
+	if candidate != nil {
+		run = func() error { return verifyCandidate(ctx, r, candidate.script, steps.evaluate) }
+	}
+	if b.Hybrid {
+		run = func() error { return runHybrid(ctx, b, deps, req, skeleton) }
+	}
+	if err := run(); err != nil {
 		return err
 	}
 	if r.Selected != nil {
@@ -278,6 +411,9 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 			return &RunError{StageReference, "source_catalog_changed"}
 		}
 	}
+	if b.Hybrid {
+		r.Gaps = judgeGaps(r.Gaps, b.Tests, b.Source, selectedAttempt(*r))
+	}
 	r.Outcome = attemptOutcome(*r)
 	if r.Holdout != nil {
 		switch {
@@ -288,6 +424,20 @@ func runPlan(ctx context.Context, b *Bundle, deps Dependencies, controls []Case,
 		}
 	}
 	return nil
+}
+
+// selectAttempt records attempt as the selection when it built with exact
+// fidelity, reached behavioural comparison and improves on the current
+// selection. It reports whether the run is now verified for its suite. The
+// attempt must already be the last entry in r.Attempts.
+func selectAttempt(r *Report, attempt Attempt) bool {
+	if attempt.Build.Fidelity == FidelityPass && attempt.Stage == StageBehavior &&
+		(r.Selected == nil || improves(r.Attempts[*r.Selected], attempt)) {
+		i := len(r.Attempts) - 1
+		r.Selected = &i
+		r.Counts = attempt.Counts
+	}
+	return suiteOutcome(*r) == VerifiedForSuite
 }
 
 // Both Plan and the full CRM qualification use this loop. Only the evaluator
@@ -382,20 +532,96 @@ func planDraft(ctx context.Context, b *Bundle, deps Dependencies) error {
 	return nil
 }
 
+// freezeSuite freezes the proposed cases and the holdouts and compiles both,
+// recording the proposal's findings and counts on the report.
+func freezeSuite(b *Bundle, controls []Case, req Request, cases []Case) error {
+	r := &b.Report
+	var err error
+	r.ProposalIssues = proposalIssues(cases, b.Catalog, r.Required)
+	if b.Hybrid {
+		probes, finding := emailControls(b.Catalog, r.Required, cases)
+		if finding.Issue != "" {
+			return &RunError{StageProposal, finding.Issue}
+		}
+		for _, probe := range probes {
+			controls = append(controls, probe.test)
+		}
+	}
+	b.Tests, r.Excluded, err = freeze(cases, controls, b.Catalog, r.Required)
+	if err != nil {
+		r.Counts.Proposed, r.Counts.Excluded = len(cases), len(cases)
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Tests, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "case_compilation_failed"}
+	}
+	b.Holdouts, err = freezeHoldouts(req.Holdouts, b.Tests, b.Catalog, r.Required)
+	if err != nil {
+		return &RunError{StageProposal, err.Error()}
+	}
+	if err := compileFrozen(b.Holdouts, b.Catalog, b.SourceNames, b.TargetNames, r.Required); err != nil {
+		return &RunError{StageProposal, "holdout_compilation_failed"}
+	}
+	r.SuiteSHA = suiteDigest(b.Catalog, r.Required, b.Tests, b.Holdouts...)
+	r.Counts = countCases(b.Tests, nil, nil, len(r.Excluded))
+	return nil
+}
+
+// repairConnectedReference checks the connected scenario's source
+// reference. A failure with one step to blame earns the author one repair:
+// while spent is false it records observation-free feedback on the report
+// and asks for a new proposal. Any other failure stops the run, as before.
+func repairConnectedReference(b *Bundle, spent bool) (bool, error) {
+	r := &b.Report
+	for i, test := range b.Tests {
+		if !connected(test.Case) || b.Source[i].Issue == "" {
+			continue
+		}
+		feedback, ok := connectedRepair(test.Case, b.Source[i], connectedLayout(b.Catalog, r.Required))
+		if spent || !ok {
+			return false, &RunError{StageReference, b.Source[i].Issue}
+		}
+		logging.Info("run %s: connected scenario failed on the source; asking the test author for one repair", r.RunID)
+		// The reference issue stays in the evidence and this log, never in
+		// the feedback, so an adapter defect routed around is still visible.
+		logging.Debug("connected repair: reference issue %s, table step %d, operation %s", b.Source[i].Issue, feedback.Step, feedback.Operation)
+		r.TestRepairs = append(r.TestRepairs, feedback)
+		discardSuite(b, b.Source[i].Issue)
+		return true, nil
+	}
+	return false, nil
+}
+
 func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
-	description, _ := modelDescription(b.Catalog)
+	describe := modelDescription
+	if b.Hybrid {
+		describe = hybridDescription
+	}
+	description, _ := describe(b.Catalog)
 	r := ModelRequest{ProtocolVersion: modelProtocolVersion, MaxOutputTokens: b.Report.MaxOutputTokens, Role: role, SourceDescription: description,
 		TargetEngine: b.Report.TargetEngine}
 	if role == TestAuthor {
-		if layout := connectedLayout(b.Catalog, b.Report.Required); len(layout) > 0 {
+		if layout := proposalLayout(b.Catalog, b.Report.Required); len(layout) > 0 {
 			r.Instructions = connectedPrompt(layout)
 		} else {
 			r.Instructions = fmt.Sprintf(testAuthorInstructions, maxCases, maxSteps, maxProposalBytes>>10)
 			r.Instructions += " Use a small set of complete cases covering direct writes on every table first, then targeted rejection cases that violate just one rule at the final step."
 		}
 		r.RequiredActions = slices.Clone(b.Report.Required)
+		if b.Hybrid {
+			// The author learns each gap by source name, never its fill.
+			if r.TestGaps = testGaps(b.Report.Gaps); len(r.TestGaps) > 0 {
+				r.Instructions += gapCoverageInstructions
+			}
+		}
 		if hasTypedColumns(b.Catalog) {
 			r.Instructions += typedAuthorInstructions
+			if b.TargetNames.Profile.sharedProjection() {
+				r.Instructions += sharedAuthorInstructions
+				if b.TargetNames.Profile.SharedWrites {
+					r.Instructions += sharedMutationInstructions(b.Catalog)
+				}
+			}
 		}
 	} else {
 		r.Instructions = fmt.Sprintf("%s Stay within %d KiB of SQL and %d lexical tokens.",
@@ -409,14 +635,32 @@ func modelRequest(b Bundle, role Role, feedback *Correction) ModelRequest {
 			r.Instructions += " Quote identifiers with backticks. Each MySQL primary key has the physical constraint name PRIMARY. Use the supplied binding, including that name, on its own table. Use only CREATE TABLE statements in parent-first order. Put every foreign key constraint and every secondary INDEX name (columns) inside its CREATE TABLE. No ALTER TABLE, standalone indexes, AUTO_INCREMENT, ENGINE or table options."
 		}
 		if hasTypedColumns(b.Catalog) {
-			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text, binary and local timestamps use exactly these target declarations respectively: "
+			r.Instructions += " Declare each text column with collation neutral with its shown length and no COLLATE clause as "
 			switch r.TargetEngine {
 			case "postgres":
-				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE.`
+				r.Instructions += "VARCHAR(n), or TEXT when its length is unbounded."
+			case "mysql":
+				r.Instructions += "VARCHAR(n) CHARACTER SET utf8mb4, or LONGTEXT CHARACTER SET utf8mb4 when its length is unbounded."
+			case "mssql":
+				r.Instructions += "NVARCHAR(n), or NVARCHAR(MAX) when its length is unbounded."
+			}
+			r.Instructions += " Declare each boolean column as "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += "BOOLEAN."
+			case "mysql":
+				r.Instructions += "TINYINT(1)."
+			case "mssql":
+				r.Instructions += "BIT."
+			}
+			r.Instructions += " Preserve DATE, exact fractional precision and all nullability. No typed defaults. For large Unicode text that is not neutral, binary and local timestamps use exactly these target declarations respectively: "
+			switch r.TargetEngine {
+			case "postgres":
+				r.Instructions += `TEXT COLLATE pg_catalog."C", BYTEA, TIMESTAMP(p) WITHOUT TIME ZONE. Preserve any PostgreSQL VARCHAR bounds and TIME(p) WITHOUT TIME ZONE. Declare offset timestamps as TIMESTAMP(p) WITH TIME ZONE.`
 			case "mysql":
 				r.Instructions += "LONGTEXT CHARACTER SET utf8mb4 COLLATE " + mysqlTextCollation + ", LONGBLOB, DATETIME(p)."
 			case "mssql":
-				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p)."
+				r.Instructions += "NVARCHAR(MAX) COLLATE " + sqlServerTextCollation + ", VARBINARY(MAX), DATETIME2(p). Declare offset timestamps as DATETIMEOFFSET(p)."
 			}
 		}
 		r.TargetNames = slices.Clone(b.TargetNames.Names)
@@ -468,7 +712,7 @@ func callModel(ctx context.Context, report *Report, model Model, request ModelRe
 
 func checkedProviderFailure(failure ProviderFailure) ProviderFailure {
 	switch failure {
-	case ProviderPolicy, ProviderCredential, ProviderRateLimited, ProviderBilling, ProviderUnavailable,
+	case ProviderPolicy, ProviderCredential, ProviderRateLimited, ProviderBilling, ProviderModelAccess, ProviderContextLength, ProviderUnavailable,
 		ProviderCancelled, ProviderTimeout, ProviderTruncated, ProviderRefused, ProviderInvalidReply:
 		return failure
 	default:
@@ -569,7 +813,26 @@ func improves(best, next Attempt) bool {
 	return moreMatches || fewerLost
 }
 
+// selectedAttempt is the selected attempt, or nil when there is none.
+func selectedAttempt(r Report) *Attempt {
+	if r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
+		return nil
+	}
+	return &r.Attempts[*r.Selected]
+}
+
+// attemptOutcome is the run's outcome: the suite's verdict, capped at
+// incomplete while any hybrid gap is unverified by the gap gates.
 func attemptOutcome(r Report) Outcome {
+	outcome := suiteOutcome(r)
+	if outcome == VerifiedForSuite && slices.ContainsFunc(r.Gaps, func(g GapReport) bool { return g.Status != "verified" }) {
+		return Incomplete
+	}
+	return outcome
+}
+
+// suiteOutcome is the outcome the suite alone supports.
+func suiteOutcome(r Report) Outcome {
 	if r.Selected == nil {
 		if slices.ContainsFunc(r.Attempts, func(a Attempt) bool { return a.Stage == StageStructure }) {
 			return Differences
@@ -599,7 +862,7 @@ func attemptOutcome(r Report) Outcome {
 
 func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) error {
 	r := &b.Report
-	reference, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Tests)
+	reference, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Tests, b.Hybrid)
 	b.ReplaySource, b.ReplayBuild = reference, build
 	if err != nil {
 		return err
@@ -608,7 +871,11 @@ func rehearseSelection(ctx context.Context, b *Bundle, factory ScratchFactory) e
 		return &RunError{StageReplay, "source_observations_changed"}
 	}
 	selected := r.Attempts[*r.Selected]
-	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script)
+	program, err := candidateProgram(b, selected)
+	if err != nil {
+		return err
+	}
+	a, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Tests, reference, selected.Script, program)
 	a.Counts = countCases(b.Tests, reference, a.Cases, len(r.Excluded))
 	r.Replay = &a
 	if err != nil {
@@ -624,7 +891,7 @@ func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, re
 	if len(b.Holdouts) == 0 {
 		return nil
 	}
-	source, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Holdouts)
+	source, build, err := collectReference(ctx, factory, b.Catalog, b.SourceNames, b.Holdouts, b.Hybrid)
 	if err != nil {
 		return err
 	}
@@ -632,7 +899,11 @@ func rehearseHoldouts(ctx context.Context, b *Bundle, factory ScratchFactory, re
 		return &RunError{StageReplay, "holdout_source_observations_changed"}
 	}
 	selected := b.Report.Attempts[*b.Report.Selected]
-	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script)
+	program, err := candidateProgram(b, selected)
+	if err != nil {
+		return err
+	}
+	attempt, err := evaluateAttempt(ctx, factory, b.TargetNames, b.Catalog, b.Holdouts, source, selected.Script, program)
 	if err != nil {
 		return err
 	}
@@ -656,6 +927,11 @@ func Replay(ctx context.Context, runID string, saved Bundle, trustedDigest strin
 	raw, _ := json.Marshal(saved)
 	if !digestHex(trustedDigest) || !strings.EqualFold(sha(string(raw)), trustedDigest) || !supportedBundleVersion(saved.Version) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_digest_or_version_invalid"})
+	}
+	if saved.Renderer != nil && saved.Renderer.Version != ddl.RendererVersion {
+		// A deterministic candidate is re-rendered on replay. A different
+		// renderer could produce different bytes, so it is refused by name.
+		return finish(ctx, nil, b, &RunError{StageReplay, "renderer_version_changed"})
 	}
 	if !validReplayBundle(saved) || !matchingPriorReplay(saved) {
 		return finish(ctx, nil, b, &RunError{StageReplay, "bundle_evidence_invalid"})
@@ -716,6 +992,19 @@ func validReplayBundle(b Bundle) bool {
 		r.Selected == nil || *r.Selected < 0 || *r.Selected >= len(r.Attempts) {
 		return false
 	}
+	if !validSharedEvidence(b) || !validCandidateEvidence(r) {
+		return false
+	}
+	// A renderer record exists exactly for deterministic candidates, only
+	// in current bundles, and only with the constant render options.
+	if (r.CandidateAuthor == DeterministicAuthor || b.Hybrid) != (b.Renderer != nil) ||
+		b.Renderer != nil && (b.Version < previousBundleVersion ||
+			*b.Renderer != currentRendererRecord(driver.Canonicalize(r.SourceEngine), driver.Canonicalize(r.TargetEngine))) {
+		return false
+	}
+	if !validHybridEvidence(b) {
+		return false
+	}
 	selected := r.Attempts[*r.Selected]
 	if b.SourceBuild.Fidelity != FidelityPass || b.SourceBuild.CatalogKey == "" {
 		return false
@@ -736,14 +1025,14 @@ func validReplayBundle(b Bundle) bool {
 		}
 	}
 	frozen, _, err := freeze(cases, controls, b.Catalog, r.Required)
-	if err != nil || !validSavedBindings(b) ||
+	if err != nil || !validSavedBindings(b) || !emailEvidence(b) ||
 		compileFrozen(frozen, b.Catalog, b.SourceNames, b.TargetNames, r.Required) != nil ||
 		!validHoldoutEvidence(b, frozen, selected) ||
 		!slices.Equal(untested(r.Required), r.Untested) || !slices.Equal(catalogTableNames(b.Catalog), r.Tables) {
 		return false
 	}
 	for i, test := range b.Tests {
-		if !validSavedEvidence(b.Catalog, test, b.Source[i], selected.Cases[i]) {
+		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.sharedProjection(), test, b.Source[i], selected.Cases[i]) {
 			return false
 		}
 	}
@@ -767,7 +1056,7 @@ func validHoldoutEvidence(b Bundle, frozen []FrozenCase, selected Attempt) bool 
 	}
 	cases := make([]Case, 0, len(b.Holdouts))
 	for i, test := range b.Holdouts {
-		if !validSavedEvidence(b.Catalog, test, b.HoldoutSource[i], attempt.Cases[i]) {
+		if !savedEvidenceFor(b.Catalog, b.TargetNames.Profile.sharedProjection(), test, b.HoldoutSource[i], attempt.Cases[i]) {
 			return false
 		}
 		cases = append(cases, test.Case)
@@ -816,6 +1105,10 @@ func countCases(tests []FrozenCase, source []ReferenceResult, results []CaseResu
 }
 
 func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult, target CaseResult) bool {
+	return savedEvidenceFor(catalog, false, test, source, target)
+}
+
+func savedEvidenceFor(catalog Catalog, shared bool, test FrozenCase, source ReferenceResult, target CaseResult) bool {
 	if test.Case.ID != source.ID || test.Case.ID != target.ID ||
 		test.Digest != source.Digest || test.Digest != target.Digest || test.Control != target.Control ||
 		!canonicalEvidencePrefix(catalog, test.Case, source.First) ||
@@ -841,7 +1134,7 @@ func validSavedEvidence(catalog Catalog, test FrozenCase, source ReferenceResult
 	if len(target.Target) == 0 {
 		return false
 	}
-	verdict, step := compareCase(source.First, target.Target)
+	verdict, step := compareEvidence(catalog, shared, source.First, target.Target)
 	issue = ""
 	if verdict == Unverified {
 		issue = "unclassified_observable_effect"

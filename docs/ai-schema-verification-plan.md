@@ -34,6 +34,13 @@ implements this rule for the pinned 15-table schemas.
 - Schema only. Work from source metadata. Use synthetic data in scratch environments. Keep real source data and the intended deployment target out of rehearsal. Preserve existing deterministic commands and library users, including DMT.
 - The same workflow must work regardless of which relational driver is source or target. Current CLI scope is all nine ordered combinations of SQL Server, PostgreSQL and MySQL, including same-engine migrations. New engines join through capabilities. One successful direction never qualifies its reverse.
 
+**Note · 19 December 2026.** The owner approved a separate hybrid mode. In
+it the deterministic renderer writes all the target DDL it can, and the model
+writes only the parts the renderer refuses. For hybrid mode only, this sets
+aside the first bullet above ("AI authors the entire candidate"). That rule
+still governs whole-script mode. See the
+[hybrid AI migration plan](hybrid-ai-migration-plan.md#decision-log).
+
 ### Proposed choices to validate during implementation
 
 Start with a configuration-selected, create-only workflow for an empty destination. Default to ordinary DDL. Add narrowly constrained database functions and triggers as a separate capability. Prefer an administrator-provisioned scratch database per engine with isolated run spaces where supported. Use separate pre-created slots if the database is the isolation unit. Scratch topology is still open. Keep the backend replaceable.

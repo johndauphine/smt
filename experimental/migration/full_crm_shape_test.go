@@ -382,7 +382,59 @@ func crmScope(t *testing.T, src, dst crmCapture) {
 	}
 }
 
+func testFullCRMMySQLExtras(t *testing.T) {
+	clock, uuid, usd := "CURRENT_TIMESTAMP", "uuid()", "USD"
+	cols := []ColumnFact{
+		{Name: "id", Identity: &IdentityFact{}},
+		{Name: "created", NativeType: "timestamp", TimeScale: pointer(0), HasDefault: true, Default: clock},
+		{Name: "updated", NativeType: "timestamp", TimeScale: pointer(0), HasDefault: true, Default: clock, OnUpdateClock: true},
+		{Name: "token", NativeType: "char(36)", HasDefault: true, Default: uuid},
+		{Name: "currency", NativeType: "char(3)", HasDefault: true, Default: "'USD'"},
+		{Name: "label", Computed: "x", StoredComputed: true},
+		{Name: "amount", Computed: "x"},
+	}
+	newCapture := func() crmCapture {
+		return crmCapture{Engine: "mysql", Columns: len(cols), Tables: []Table{{Name: "items", ColumnFacts: slices.Clone(cols)}}}
+	}
+	extras := map[[2]string]crmMySQLExtra{
+		{"items", "id"}:       {extra: "auto_increment"},
+		{"items", "created"}:  {extra: "DEFAULT_GENERATED", raw: &clock},
+		{"items", "updated"}:  {extra: "DEFAULT_GENERATED on update CURRENT_TIMESTAMP", raw: &clock},
+		{"items", "token"}:    {extra: "DEFAULT_GENERATED", raw: &uuid},
+		{"items", "currency"}: {raw: &usd, quoted: "'USD'"},
+		{"items", "label"}:    {extra: "STORED GENERATED"},
+		{"items", "amount"}:   {extra: "VIRTUAL GENERATED"},
+	}
+	r := newCapture()
+	if err := r.checkMySQLExtras(extras); err != nil || !slices.Equal(r.AutoUpdates, []string{"items.updated"}) ||
+		!slices.Equal(r.ExpressionDefaults, []string{"items.created", "items.updated", "items.token"}) ||
+		r.defaultValue("items", r.Tables[0].ColumnFacts[4]) != "literal:USD" {
+		t.Fatalf("lost MySQL column features: %v %+v", err, r)
+	}
+	for column, replacement := range map[string]crmMySQLExtra{
+		"id":       {extra: "auto_increment INVISIBLE"},
+		"created":  {extra: "DEFAULT_GENERATED on update CURRENT_TIMESTAMP", raw: &clock},
+		"updated":  {extra: "DEFAULT_GENERATED", raw: &clock},
+		"token":    {raw: &uuid, quoted: "'uuid()'"},
+		"currency": {extra: "DEFAULT_GENERATED", raw: &usd},
+		"amount":   {extra: "STORED GENERATED"},
+	} {
+		bad := maps.Clone(extras)
+		bad[[2]string{"items", column}] = replacement
+		r := newCapture()
+		if r.checkMySQLExtras(bad) == nil {
+			t.Errorf("accepted changed metadata for %s", column)
+		}
+	}
+	delete(extras, [2]string{"items", "updated"})
+	r = newCapture()
+	if r.checkMySQLExtras(extras) == nil {
+		t.Fatal("missing update clock accepted")
+	}
+}
+
 func TestFullCRMDefaultKinds(t *testing.T) {
+	t.Run("MySQL catalog extras", testFullCRMMySQLExtras)
 	pg := crmCapture{Engine: "postgres"}
 	expr := crmCapture{Engine: "mysql", ExpressionDefaults: []string{"employees.employee_uuid"}}
 	literal := crmCapture{Engine: "mysql"}

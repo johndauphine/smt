@@ -1,14 +1,41 @@
 # Experimental AI migration
 
-The translator proposes target DDL. A separate test author generates synthetic
-writes before seeing any candidate. SMT freezes those tests and compares
+With migration roles configured, `auto` uses hybrid generation for a live
+catalog. The renderer writes the target DDL and the translator fills
+eligible expression gaps. To keep whole-script generation, including for
+existing profiles, select `--generation ai` or set `schema_generation.mode`
+to `ai`. A separate test author generates synthetic writes before seeing
+any candidate. SMT freezes those tests and compares
 their effects on independently attested source and target scratch copies.
 The intended deployment database stays outside this workflow.
 
 All nine ordered SQL Server, PostgreSQL, and MySQL directions have hermetic
-coverage. The ordinary CLI also passed a live 15-table mixed-type schema
-in all nine directions. See the [feature matrix](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
-for versions and scope.
+coverage. Whole-script mode passed a live
+[15-table survey schema](experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
+in all nine directions. The [full CRM hybrid results](experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+show nine first-attempt passes and nine matching model-free replays with
+inserts, direct updates and child-first deletes on all 15 tables. Each
+direction also matched 15 rejected updates to required columns.
+
+### Cross-engine verification
+
+When the native pair rules prevent a translation, hybrid runs can use the
+[shared insert domain](experimental-ai-feature-matrix.md#shared-insert-domain)
+or the [shared write domain](experimental-ai-feature-matrix.md#shared-write-domain).
+The first is the default operation scope. For the second, set
+`ai_migration.required_operations` to `[insert, update, delete]`. It requires
+a complete [connected scenario](#connected-tables). Partial combinations
+of operations still require native pair support.
+
+Read `Shared insert scope` or `Shared write scope` in the CLI and
+`Limitations` in the report alongside the verdict. Only the frozen
+examples are verified. General collation behaviour, explicit identities,
+automatic timestamp updates and unexercised cascades need separate tests.
+
+SMT requests a replacement test proposal for values outside the shared
+domain, subject to the configured repair budget. An unsupported mapping,
+a change in a constraint or a failed read-back still prevents verification.
+Replay checks the saved scope, limitations, actions and selection.
 
 ## Configure ordinary create
 
@@ -50,11 +77,28 @@ ai:
       model: replace-with-the-loaded-model-id
 ```
 
-OpenAI Responses is also supported. Configure a named entry with an explicit
-model and credential. Every remote route requires per-invocation
-`--allow-cloud`, including during a draft. SMT displays the resolved
-destinations and schema selectors before disclosure. Both transports disable
-redirects. OpenAI Responses sets `store: false`.
+OpenAI Responses and the Anthropic Messages API are also supported.
+Configure a named entry with an explicit model and credential. Every remote
+route requires per-invocation `--allow-cloud`, including during a draft. SMT
+displays the resolved destinations and schema selectors before disclosure.
+Every transport disables redirects. OpenAI Responses sets `store: false`.
+
+```yaml
+ai:
+  providers:
+    claude-migration:
+      provider: anthropic
+      api_key: ${env:ANTHROPIC_API_KEY}
+      model: claude-opus-5-5
+```
+
+The Anthropic route sends the key in `x-api-key` and pins API version
+`2026-10-21`. A role's `reasoning` maps to `output_config.effort`: `low`,
+`medium` or `high`. Leave it unset for the model's default. Current Claude
+models cannot turn thinking off, so `reasoning: off` is refused. The
+request's output bound covers thinking and text together, so raise
+`ai_migration.max_output_tokens` above the 8192 default for Claude roles
+on larger schemas; a reply cut off at the bound is reported as truncated.
 
 ## Use a source SQL file
 
@@ -64,7 +108,7 @@ and two administrator-approved scratch aliases. The following example uses
 a local model and the checked-in synthetic [ocean survey](../testdata/survey/postgres.sql).
 
 ```sh
-smt -c migration.yaml create --source-ddl testdata/survey/postgres.sql \
+smt -c migration.yaml create --generation ai --source-ddl testdata/survey/postgres.sql \
   --lab-trust /absolute/private/admin-trust.json \
   --data-dir /absolute/private/evidence --out /absolute/private/translated.sql
 ```
@@ -111,6 +155,103 @@ have `VIEW DEFINITION` scoped to the selected schema. SMT pins SQL Server
 session options including `ARITHABORT ON` on metadata and lab connections.
 This changes no database or server defaults.
 
+## Verify the deterministic renderer
+
+`--verify` checks the DDL that deterministic `smt create` would generate,
+using the same scratch labs, frozen suite and evidence as AI generation.
+SMT renders the candidate itself from the checked source catalog, so the
+run has no translator and makes no correction attempts.
+
+```sh
+smt -c migration.yaml create --generation deterministic --verify \
+  --lab-trust /absolute/private/admin-trust.json \
+  --data-dir /absolute/private/evidence
+```
+
+- The configuration keeps its `ai_migration` block. Only the test author
+  is described, given credentials and called. Add `--allow-cloud` when that
+  role is remote.
+- The renderer runs with legacy fidelity and refuses unknown types, as
+  ordinary deterministic create does. A configuration that selects opt-in
+  fidelity, lossy fallback or legacy AI review is refused rather than
+  verified under different settings.
+- The candidate is rendered unqualified and runs in the leased namespace.
+  SMT refuses catalogs outside the closed scope before any statement runs:
+  computed columns, filtered or expression indexes, unsupported defaults,
+  and checks or names the renderer could not reproduce exactly.
+- A verified result can be exported with `--out` and replayed with
+  `smt ai replay`. Replay renders the candidate again from the saved
+  catalog and runs only identical bytes. A newer renderer version refuses
+  the replay.
+- Known renderer gaps are reported as differences, not hidden. Collation
+  ([#271](https://github.com/johndauphine/smt/issues/271)) and identity
+  seed and mode ([#270](https://github.com/johndauphine/smt/issues/270))
+  are not yet carried through.
+
+Nothing is written to or applied on the configured target.
+
+## Hybrid generation
+
+Hybrid generation is experimental. SMT's deterministic renderer writes all
+the DDL it can. The translator writes only fragments at the gaps the
+renderer refuses: column defaults and check predicates. Each fragment must
+pass the fragment grammar for its gap and target before SMT places it.
+
+```sh
+smt -c migration.yaml create --generation hybrid \
+  --lab-trust /absolute/private/admin-trust.json \
+  --data-dir /absolute/private/evidence
+```
+
+- The configuration and consent are those of AI generation: an
+  `ai_migration` block with both roles, and `--allow-cloud` when a role is
+  remote. Omitted mode and `auto` select hybrid with these roles.
+- It needs native scratch and a live source catalog, so `--draft-only` and
+  `--source-ddl` require explicit whole-script mode. SMT never falls back
+  to another generation mode. Nothing is applied.
+- SMT checks the whole source catalog before asking either model. An
+  unsupported type, collation, identity, computed expression or predicate
+  can block admission. `catalog_outside_hybrid_scope` lists catalog
+  findings, which can include potential default gaps. The renderer only
+  counts gaps after admission. See the [feature matrix](experimental-ai-feature-matrix.md).
+- See [hybrid column support](experimental-ai-feature-matrix.md#hybrid-column-support)
+  for native type, default, identity and generated expression limits.
+  SMT checks the source declaration and the scratch read-back. Use an
+  explicit UUID on every insert into a column with a random UUID default.
+  Omit computed columns from inserts and updates. Some domains, including
+  PostgreSQL arrays and MySQL ENUM and SET, require the same engine.
+- SQL Server targets refuse cycles or multiple paths for the same cascading
+  action. MySQL hybrid builds use parent-first order with inline foreign
+  keys and checks. Cycles are refused. Keep the attested privileges below.
+- The report lists every gap with its status and reason, then
+  `Gaps N found, N verified, N unverified. Translator calls N.`, also for
+  a schema with no gaps, which makes no translator call. Any unverified gap caps the run at
+  `incomplete`, so SQL is written with `--out` only when every gap is
+  verified and the verdict is `verified_for_suite`.
+- `smt ai replay` renders the selected attempt again from the saved
+  catalog and fills, without a model. Compare the original digest using
+  the [replay instructions](#draft-report-and-replay).
+
+For each gap, check whether source writes exercised it, whether the tests
+could detect its absence, and whether the same cases matched on the target.
+See [gap reasons](experimental-ai-stop-codes.md#gap-verification) and
+[connected scenarios](#connected-tables). A successful insert-only run
+still leaves updates and deletes untested. An accepted wider target type
+can still fail a negative probe if it accepts a value the source rejects.
+
+Budget for up to `max_test_repairs + 2` author calls, including the one
+shared source-based repair, and up to `max_attempts` translator calls
+when there are gaps. Each call can wait up to 30 minutes on a literal
+loopback IP or 3 minutes on a remote route. A hostname such as
+`localhost` does not qualify for the loopback exception. With one test
+repair and three translation attempts, six slow local calls alone could
+take three hours. Database work and replay take additional time.
+
+The separate legacy `--apply-suggested` flag is deprecated and scheduled
+for removal in the next major version. It can include marked, unverified
+expressions in a deterministic preview for manual review. SMT refuses
+`--apply-suggested --apply` before connecting.
+
 ## Independent administrator prerequisites
 
 Trust binds the exact server, database, namespace, role, version, and TLS
@@ -144,7 +285,10 @@ local DML to the writer. Both roles need read-only marker access. See the
 [scratch acceptance contract](live-acceptance.md#experimental-ai-scratch-acceptance)
 for marker names and lab restrictions.
 
-For MySQL, each slot needs the administrator-controlled
+For MySQL, the builder must have exactly `SELECT, CREATE, DROP, REFERENCES,
+INDEX, LOCK TABLES` on the scratch database. Have the lab administrator
+update older slots missing `INDEX`. Keep `ALTER` excluded. The writer
+needs `SELECT, INSERT, UPDATE, DELETE`. Each slot also needs the administrator-controlled
 `smtguard.identity<namespace>` projection. Keep global `PROCESS` with its
 independent definer. Both restricted scratch users need `SELECT` and
 `SHOW VIEW` on their specific view. SMT verifies `VIEW_DEFINITION`,
@@ -161,7 +305,7 @@ and [table locking and locked-table DDL](https://dev.mysql.com/doc/refman/8.4/en
 ## Draft, report, and replay
 
 ```sh
-smt -c migration.yaml create --draft-only
+smt -c migration.yaml create --generation ai --draft-only
 smt ai report --data-dir /absolute/private/evidence --run RUN_ID
 smt ai report --bundle /absolute/private/evidence/runs/RUN_ID/ai --json
 smt ai replay --data-dir /absolute/private/evidence --run RUN_ID --digest ORIGINAL_SHA256
@@ -216,6 +360,9 @@ Case "route_label" step 1 observed source "accepted" and target "accepted".
 
 ## Scope, exit codes, and handling evidence
 
+Use the [stop-code reference](experimental-ai-stop-codes.md) for
+preflight refusals, provider errors, suite findings and replay stops.
+
 Set `ai_migration.required_operations` to distinct `insert`, `update`, and
 `delete` values, or set `migration.Request.Scope.Required` in Go. Omission
 selects insert-only. Each required operation needs a positive source write
@@ -237,20 +384,100 @@ steps each. Filters on a live source must include required parent tables.
 
 The connected sequence counts as one frozen case. Each update and delete
 selects the actual inserted primary key, including every composite part.
-A positive update must change the observed row. Before freezing, SMT can
-request a replacement suite when an update repeats the inserted values.
-If a parent update could have changed the column through a cascade, SMT
-checks the resulting row on the source. Every planned null probe
+A positive update must change at least one of the assigned columns.
+For a clock column, supply distinct fixed values on insert and update so
+SMT can compare the actual timestamps. Cross-engine suites using the
+shared write domain require this for every MySQL `ON UPDATE` clock.
+Before freezing, SMT can request a replacement suite when a clock value
+is missing or an update repeats the inserted values.
+Every planned null probe
 must produce a verified source rejection on the intended column with no
-change to any observed table. Later writes still count. A failure in the
-source reference stops translation. Read the action and rejection counts
+change to any observed table. Later writes still count. A positive update
+may change only the columns listed for its table. Foreign key columns are
+never listed, because each parent has only one row. Neither is a column
+that another table references, unless the reference has
+`ON UPDATE CASCADE` into a column that is neither part of the child's
+primary key nor referenced itself. A new run on a schema with a table
+that has no listed column, such as a link table, uses independent cases
+instead. A connected scenario frozen by an earlier run still replays.
+
+If the connected sequence fails on the source, SMT asks the test author
+for one replacement suite. The request names only the failing step's
+table, operation and position (`connected_source_step_failed`), and
+never what the source observed. This repair does not count against
+`MaxTestRepairs`. The report records the replaced suite's digest and
+source issue under `DiscardedSuites`. A second failure stops translation.
+
+A connected proposal may also add up to eight independent rejection cases
+after its one case per table. Their IDs start with `reject_`, a prefix no
+table case may use. Each has at most six steps, inserts its own parents
+and ends with one write that should be rejected. They freeze as ordinary
+cases beside the connected sequence, so rejection coverage does not
+shrink as the schema grows. A table more than five parents deep cannot
+fit its own setup into six steps.
+
+In a hybrid run, the test author's request also lists the gaps by source
+name: ID, kind, table, and the column or check. It never includes a
+fill, a target name or the source expression. A default gap needs an
+insert that omits its column. A check gap needs an accepted write to its
+table and a case that breaks the check. Before freezing, SMT can spend a
+`MaxTestRepairs` repair on a gap the proposal does not plan to cover
+(`gap_coverage_not_planned`, with the gap ID only). This review never
+stops the run: if the replacement fails, SMT keeps the earlier proposal.
+A rejection case that cannot freeze is dropped, and other findings in
+rejection cases are advisory in the same way.
+
+After the source reference, each gap of a hybrid run gets a status:
+`verified`, or `unverified` with a reason. `gap_not_exercised`: no
+confirmed source case drove it (a default needs an accepted insert that
+omits its column; a check needs a write that changed a row of its table
+and a rejection that names it). `gap_tests_insensitive`: the suite cannot
+tell the gap from its absence (the default stored NULL).
+`gap_not_rehearsed`: no attempt reached behavioural comparison.
+`gap_behaviour_differs`: a case that exercised the gap did not match the
+source. `gap_not_judged`: the run stopped before the gates ran. A gap that
+is not verified caps the run at `incomplete`, and behaviour corrections
+never name a gap the suite does not cover.
+
+A run gets one source-based test repair, shared between a failed
+connected scenario and the gap gates. When gaps are not exercised or not
+sensitive, SMT asks the test author for one replacement suite, with
+`gap_coverage_unconfirmed` and the gap IDs only. This repair also never
+stops the run: if the replacement cannot be proposed or frozen, or its
+connected scenario fails on the source, or it leaves at least as many
+gaps uncovered, SMT keeps the
+earlier suite and records the replacement under `DiscardedSuites`
+(`gap_repair_failed` or `gap_repair_not_better`). Scratch and cleanup
+failures still stop the run. Read the action and rejection counts
 alongside the case count. A passing suite covers only the tested values
 and operations. It cannot establish equivalence for every possible write.
 
+### Text constraints in hybrid verification
+
+SMT identifies case checks, hexadecimal colors and the supported
+PostgreSQL email pattern from the source constraint. A column name alone
+never enables any of these rules. The test author receives the
+[checked text domain](experimental-ai-feature-matrix.md#checked-text-in-hybrid-mode)
+for each affected column. The renderer preserves the check and the
+comparison collation on a matching engine.
+
+For each supported email constraint in an insert suite, SMT derives
+three independent controls from one proposed valid insert. They cover a second
+at sign, a missing literal dot and embedded whitespace. Each control
+keeps the required setup and changes only the address. Both source
+observations must identify the expected check. The target must match
+the reason and resulting state. A failed control prevents verification.
+The controls are frozen, replayed and excluded from the model case
+counts. Updates and deletes require separate scope and evidence.
+
 ### Model replies and scoring
 
-The OpenAI Responses and LM Studio adapters request a strict JSON schema for
-test generation. Use a model and server that support structured outputs.
+The OpenAI Responses, Anthropic Messages and LM Studio adapters request a
+strict JSON schema for test generation and hybrid fragments. Use a model and
+server that support structured outputs. The Anthropic API compiles a subset
+of JSON Schema, so that adapter drops length, count and pattern bounds from
+the schema it sends. SMT's own decoder still enforces every one of them on
+the reply.
 Each `values` or `where` list contains unique column names paired with exact
 values. An omitted column can take its default, while an explicit JSON null
 tests a null write. A setup step can reference a key from one prior insert in
@@ -261,7 +488,9 @@ By default SMT requests one suite. Set `ai_migration.max_test_repairs` or
 author calls. Before freezing, SMT can request a replacement for malformed
 input, invalid actions, impossible setup writes or missing direct operations.
 Each repair uses only format and source catalog checks. The author receives
-no candidate SQL, control cases, holdouts or database observations. The final
+no candidate SQL, control cases, holdouts or database observations. The one
+connected repair described above adds one more author call, and names only
+the failing step's position. The final
 proposal must pass validation. Only observed source writes establish coverage.
 The separate `max_attempts` setting bounds complete DDL proposals.
 

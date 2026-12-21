@@ -8,10 +8,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/johndauphine/smt/internal/logging"
 )
 
-func collectReference(ctx context.Context, factory ScratchFactory, catalog Catalog, names NameMap, tests []FrozenCase) ([]ReferenceResult, Build, error) {
-	req := ScratchRequest{Side: SourceSide, Engine: catalog.Engine, SourceCatalog: catalog, Names: names}
+// collectReference observes each test twice on the source copy. A hybrid
+// run's copy places the admitted source expressions verbatim.
+func collectReference(ctx context.Context, factory ScratchFactory, catalog Catalog, names NameMap, tests []FrozenCase, hybrid bool) ([]ReferenceResult, Build, error) {
+	req := ScratchRequest{Side: SourceSide, Engine: catalog.Engine, SourceCatalog: catalog, Names: names, hybrid: hybrid}
 	results := make([]ReferenceResult, 0, len(tests))
 	var expectedBuild Build
 	for _, test := range tests {
@@ -27,6 +31,12 @@ func collectReference(ctx context.Context, factory ScratchFactory, catalog Catal
 			return append(results, r), expectedBuild, err
 		}
 		r.Issue = referenceIssue(test.Case, first, second, issue, secondIssue)
+		if connected(test.Case) && issue == "rejection_unconfirmed" && secondIssue == issue &&
+			jsonDigest(first) == jsonDigest(second) && len(first) < len(test.Case.Steps) {
+			// Normalization kept the steps before the rejected one, so the
+			// rejected step comes next. Both runs agree on where it stopped.
+			r.repairStep = len(first) + 1
+		}
 		results = append(results, r)
 	}
 	return results, expectedBuild, nil
@@ -47,8 +57,18 @@ func referenceIssue(c Case, first, second []StepObservation, firstIssue, secondI
 	}
 }
 
-func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string) (Attempt, error) {
+// evaluateAttempt rehearses one target script against every frozen case.
+// program is non-nil only for a deterministic candidate: the script must
+// then be the program's own bytes, the whole-script grammar (which refuses
+// the renderer's real output) is skipped, and the scratch request carries
+// the program so the native factory can render and compare it again.
+func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap, catalog Catalog, tests []FrozenCase, reference []ReferenceResult, script string, program *deterministicProgram) (Attempt, error) {
 	a := Attempt{Script: script, ScriptSHA: sha(script), Stage: StagePolicy}
+	hybrid := program != nil && program.hybrid
+	if hybrid {
+		// The attempt records every fill and where it landed.
+		a.Fills, a.Provenance = maps.Clone(program.fills), slices.Clone(program.provenance)
+	}
 	if len(script) > maxScriptBytes || strings.TrimSpace(script) == "" {
 		a.Issue = "empty_or_oversized_script"
 		return a, nil
@@ -56,15 +76,27 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 	if err := ctx.Err(); err != nil {
 		return a, err
 	}
-	valid, err := factory.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(catalog), Names: cloneNames(names), Script: script})
-	if err != nil {
-		return a, dependencyError(ctx, StagePolicy, "validation_unavailable")
+	if program != nil {
+		// Programs skip Validate, so only the native factory, which checks
+		// the program itself, may open them.
+		if !runsPrograms(factory) {
+			return a, &RunError{StagePolicy, "deterministic_program_requires_native_scratch"}
+		}
+		if program.script() != script {
+			a.Issue = "script_refused"
+			return a, nil
+		}
+	} else {
+		valid, err := factory.Validate(ctx, ValidationRequest{Catalog: cloneCatalog(catalog), Names: cloneNames(names), Script: script})
+		if err != nil {
+			return a, dependencyError(ctx, StagePolicy, "validation_unavailable")
+		}
+		if !valid {
+			a.Issue = "script_refused"
+			return a, nil
+		}
 	}
-	if !valid {
-		a.Issue = "script_refused"
-		return a, nil
-	}
-	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names}
+	req := ScratchRequest{Side: TargetSide, Engine: names.Profile.Engine, Script: script, SourceCatalog: catalog, Names: names, program: program, hybrid: hybrid}
 	for i, test := range tests {
 		entry := CaseResult{ID: test.Case.ID, Digest: test.Digest, Control: test.Control}
 		observations, issue, err := observeCase(ctx, factory, req, test, &a.Build)
@@ -76,11 +108,16 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 			a.Stage, a.Issue = StageBuild, "target_build_rejected"
 			return a, nil
 		}
+		if a.Build.Fidelity == FidelityDifference && names.Profile.sharedProjection() {
+			// The projection is a prerequisite for all writes, including
+			// setup and independent controls. Keep the failed build as evidence.
+			break
+		}
 		if reference[i].Issue != "" {
 			issue = reference[i].Issue
 		}
 		if issue == "" {
-			entry.Verdict, entry.Step = compareCase(reference[i].First, observations)
+			entry.Verdict, entry.Step = compareEvidence(catalog, names.Profile.sharedProjection(), reference[i].First, observations)
 			if entry.Verdict == Unverified {
 				entry.Issue = "unclassified_observable_effect"
 			}
@@ -90,6 +127,9 @@ func evaluateAttempt(ctx context.Context, factory ScratchFactory, names NameMap,
 		a.Cases = append(a.Cases, entry)
 	}
 	if a.Build.Fidelity == FidelityDifference {
+		// The reason code alone cannot tell a candidate fault from a
+		// comparison limit; the detail names the differing objects.
+		logging.Debug("target catalog differs: %s", a.Build.Detail)
 		a.Stage, a.Issue = StageStructure, "target_catalog_differs"
 	} else {
 		a.Stage = StageBehavior
@@ -141,6 +181,9 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 		}()
 	}
 	if openErr != nil || session == nil {
+		// The run reports only the reason code; the cause goes to the
+		// debug log so an operator can tell a lab fault from a refusal.
+		logging.Debug("scratch open on the %v side: %v", req.Side, openErr)
 		stage := StageBuild
 		if req.Side == SourceSide {
 			stage = StageReference
@@ -148,6 +191,7 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 		return nil, "", dependencyError(ctx, stage, "scratch_unavailable")
 	}
 	if req.Side == SourceSide && build.Fidelity != FidelityPass {
+		logging.Debug("source catalog differs: %s", build.Detail)
 		return nil, "", &RunError{StageReference, "source_copy_not_faithful"}
 	}
 	if build.Fidelity != FidelityPass && build.Fidelity != FidelityDifference && build.Fidelity != BuildRejected {
@@ -163,6 +207,11 @@ func observeFresh(ctx context.Context, factory ScratchFactory, req ScratchReques
 	}
 	if build.Fidelity == BuildRejected {
 		return nil, "build_rejected", nil
+	}
+	if build.Fidelity == FidelityDifference && req.Names.Profile.sharedProjection() {
+		// A shared binding is only valid against the checked projection.
+		// Stop before both Observe and the independent prefix rehearsal.
+		return nil, "target_catalog_differs", nil
 	}
 	call := test
 	call.Case = cloneCase(test.Case)
@@ -263,6 +312,10 @@ func verifiedReason(catalog Catalog, r *Reason) bool {
 }
 
 func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnapshot, bool) {
+	return normalizeTableValues(catalog, observations, false)
+}
+
+func normalizeTableValues(catalog Catalog, observations []TableSnapshot, documents bool) ([]TableSnapshot, bool) {
 	if len(observations) != len(catalog.Tables) {
 		return nil, false
 	}
@@ -277,6 +330,15 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 			key string
 			row map[string]Value
 		}
+		// The domain depends only on the frozen table, not on any row.
+		domains := make(map[string]typedShape)
+		if len(observed.Rows) > 0 {
+			for _, fact := range table.ColumnFacts {
+				if shape, ok := checkedDomain(catalog.Engine, table, fact); ok {
+					domains[fact.Name] = shape
+				}
+			}
+		}
 		rows := make([]keyedRow, 0, len(observed.Rows))
 		for _, raw := range observed.Rows {
 			if len(raw) != len(table.Columns) {
@@ -288,14 +350,20 @@ func normalizeTables(catalog Catalog, observations []TableSnapshot) ([]TableSnap
 				if value.From != "" || value.Column != "" {
 					return nil, false
 				}
-				fact, _ := columnFact(table, col)
-				shape, typed := columnTypedShape(catalog.Engine, fact)
+				shape, typed := domains[col]
 				switch {
 				case !typed && value.Kind == Number && validNumber(value.Text):
 					value.Text = canonicalNumber(value.Text)
 				case value.Kind == Null && value.Text == "":
-				case typed && value.Kind == shape.kind && typedLexical(value.Kind, value.Text):
+				case typed && typedValueFits(shape, value):
 					value = canonicalTyped(value)
+					if documents && (shape.special == "json" || shape.special == "jsonb") {
+						text, ok := canonicalDocument(value.Text)
+						if !ok {
+							return nil, false
+						}
+						value.Text = text
+					}
 				default:
 					return nil, false
 				}
@@ -331,6 +399,10 @@ func canonicalNumber(raw string) string {
 }
 
 func compareCase(source, target []StepObservation) (Verdict, int) {
+	return compareEvidence(Catalog{}, false, source, target)
+}
+
+func compareEvidence(c Catalog, shared bool, source, target []StepObservation) (Verdict, int) {
 	warningStep := 0
 	for i, src := range source {
 		if i >= len(target) {
@@ -344,7 +416,7 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 			return InvalidWrite, i + 1
 		case src.Kind == Rejected && *src.Reason != *dst.Reason:
 			return ReasonMismatch, i + 1
-		case *src.Affected != *dst.Affected || jsonDigest(src.Tables) != jsonDigest(dst.Tables):
+		case *src.Affected != *dst.Affected || !sameEffects(c, shared, src.Tables, dst.Tables):
 			return EffectMismatch, i + 1
 		}
 		if warningStep == 0 && (slices.ContainsFunc(src.Warnings, scratchWarningUnverified) || slices.ContainsFunc(dst.Warnings, scratchWarningUnverified)) {
@@ -358,6 +430,18 @@ func compareCase(source, target []StepObservation) (Verdict, int) {
 		return Unverified, warningStep
 	}
 	return MatchedAcceptance, len(source)
+}
+
+func sameEffects(c Catalog, shared bool, a, b []TableSnapshot) bool {
+	if jsonDigest(a) == jsonDigest(b) {
+		return true
+	}
+	if !shared {
+		return false
+	}
+	left, ok := normalizeTableValues(c, a, true)
+	right, valid := normalizeTableValues(c, b, true)
+	return ok && valid && jsonDigest(left) == jsonDigest(right)
 }
 
 func scratchWarningUnverified(warning ScratchWarning) bool { return warning.Level == "Warning" }

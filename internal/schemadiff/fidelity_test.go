@@ -347,3 +347,51 @@ func TestFidelityLifecycleLegacyDelegatesAndUnsupportedNeverReturnsPartialSQL(t 
 		t.Fatalf("empty unsupported schema bypassed capability gate: %v", err)
 	}
 }
+
+func TestLiveSyncCascadeGuard(t *testing.T) {
+	link := func(name, parent string) driver.ForeignKey {
+		return driver.ForeignKey{Name: name, Columns: []string{"id"}, RefTable: parent, RefColumns: []string{"id"}, OnUpdate: "CASCADE"}
+	}
+	a := driver.Table{Name: "a"}
+	b := driver.Table{Name: "b", ForeignKeys: []driver.ForeignKey{link("fk_b_a", "a")}}
+	c := driver.Table{Name: "c", ForeignKeys: []driver.ForeignKey{link("fk_c_b", "b")}}
+	existing := []driver.Table{a, b, c}
+	opts := DriftOptions{CompareForeignKeys: true}
+	t.Run("new child references both ancestors", func(t *testing.T) {
+		child := driver.Table{Name: "child", ForeignKeys: []driver.ForeignKey{link("child_b", "b"), link("child_a", "a")}}
+		desired := []driver.Table{a, b, child}
+		diff, _, err := ComputeLiveDiffWithFidelity(desired, existing[:2], "mysql", "mssql", opts, fidelity.Legacy)
+		if err == nil || !strings.Contains(err.Error(), "multiple cascade paths") || !diff.IsEmpty() {
+			t.Fatalf("expected refusal without partial diff, got %+v, %v", diff, err)
+		}
+		if _, _, err := ComputeLiveDiffWithFidelity(desired, existing[:2], "mysql", "postgres", opts, fidelity.Legacy); err != nil {
+			t.Fatalf("unexpected restriction on PostgreSQL: %v", err)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		table int
+		links []driver.ForeignKey
+		want  string
+	}{
+		{"second route", 2, []driver.ForeignKey{link("fk_c_b", "b"), link("fk_c_a", "a")}, "multiple cascade paths"},
+		{"cycle", 0, []driver.ForeignKey{link("fk_a_c", "c")}, "cycle"},
+		{"replacement", 2, []driver.ForeignKey{link("fk_c_a", "a")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desired := []driver.Table{a, b, c}
+			desired[tc.table].ForeignKeys = tc.links
+			diff, _, err := ComputeLiveDiffWithFidelity(desired, existing, "mysql", "mssql", opts, fidelity.Legacy)
+			if tc.want == "" {
+				if err != nil || diff.IsEmpty() {
+					t.Fatalf("valid replacement: %+v, %v", diff, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || !diff.IsEmpty() {
+				t.Fatalf("expected %s, got %v", tc.want, err)
+			}
+			if _, _, err := ComputeLiveDiffWithFidelity(desired, existing, "mysql", "mssql", DriftOptions{}, fidelity.Legacy); err != nil {
+				t.Fatalf("unmanaged foreign keys: %v", err)
+			}
+		})
+	}
+}

@@ -27,9 +27,11 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
+// The scripted translator in this fixture returns whole SQL scripts.
 const runtimeAIConfig = `
 source: {type: mssql, host: 127.0.0.1, port: 1439, database: sourcefixture, schema: sourcefixture, user: reader, password: "${env:SMT_STAGE5_TEST_META}"}
 target: {type: postgres}
+schema_generation: {mode: ai}
 ai_migration:
   translator: {provider: scripted-translator}
   test_author: {provider: scripted-author}
@@ -364,6 +366,8 @@ func TestConfiguredAIDraftAndRefusalsDoNotTouchExistingOutput(t *testing.T) {
 
 func TestConfiguredAIProfileRoundTripKeepsCredentialReferences(t *testing.T) {
 	f := newRuntimeFixture(t)
+	// Exercise a profile saved without a mode before the default changed.
+	privateFixtureFile(t, f.path, []byte(strings.Replace(runtimeAIConfig, "schema_generation: {mode: ai}\n", "", 1)))
 	cfg, payload, err := config.ReadProfileInput(f.path)
 	if err != nil || cfg.SchemaGeneration.Mode != "" || !strings.Contains(string(payload), "${env:SMT_STAGE5_TEST_META}") ||
 		strings.Contains(string(payload), "synthetic-META") {
@@ -379,7 +383,11 @@ func TestConfiguredAIProfileRoundTripKeepsCredentialReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.io.profiles = history.GetProfile
-	report, err := f.call([]string{"--profile", "ai-fixture"}, f.createArgs("--draft-only"))
+	if _, err := f.call([]string{"--profile", "ai-fixture"}, f.createArgs("--draft-only")); err == nil ||
+		!strings.Contains(err.Error(), "--generation ai") || f.modelCalls.Load() != 0 || f.labCalls.Load() != 0 {
+		t.Fatalf("automatic profile draft bypassed hybrid selection: %v", err)
+	}
+	report, err := f.call([]string{"--profile", "ai-fixture"}, f.createArgs("--generation", "ai", "--draft-only"))
 	if err != nil || !strings.Contains(report, "draft_only") || f.labCalls.Load() != 0 {
 		t.Fatalf("profile draft failed: %s %v", report, err)
 	}

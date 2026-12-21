@@ -25,7 +25,8 @@ target:
   # password: ${PG_PASSWORD}
 
 schema_generation:
-  # mode: auto                         # deterministic without ai_migration
+  # mode: auto                         # hybrid with ai_migration, deterministic otherwise
+                                       # use ai for whole scripts, drafts and SQL files
   unknown_type_policy: fail            # fail | warn | text_fallback
   # fidelity_profile: legacy           # legacy (default) | checked | strict
                                        # checked/strict: MSSQL -> PostgreSQL only
@@ -43,9 +44,9 @@ ai_review:
   # suggest_fixes: true                # OPT-OUT (defaults to diagnose_failures): on a
                                        # failure, splice one AI-translated expression into
                                        # SMT's deterministic DDL and write it to
-                                       # schema.suggested.sql (labeled; never schema.sql;
-                                       # never applied without --apply-suggested). Set
-                                       # false to get diagnosis without suggestions.
+                                       # schema.suggested.sql for review. SMT never
+                                       # applies suggestions. Set false to get
+                                       # diagnosis without suggestions.
   # Note: with review enabled the un-configured render fan-out drops from 8
   # to 2 so cold-cache runs stay under provider rate limits (#54). Set
   # migration.ai_concurrency explicitly to override.

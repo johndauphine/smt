@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 	"github.com/johndauphine/smt/internal/driver"
 	exprir "github.com/johndauphine/smt/internal/expr"
 	"github.com/johndauphine/smt/internal/fidelity"
@@ -20,6 +22,154 @@ type deterministicDDL struct {
 	// "postgres"). Empty means unknown — the canonical type mapping then falls
 	// back to dialect-blind defaults (the historical source-agnostic behavior).
 	sourceDialect string
+	// strict refuses, instead of rewriting, every expression the expression
+	// IR cannot render (see Options.StrictExpressions).
+	strict bool
+	// sites, when set, turns the sites strict mode would refuse into gaps
+	// (see Options.Sites). table names the source table being rendered, so
+	// column-level gaps get a stable ID.
+	sites *gaps.Sites
+	table string
+}
+
+// Options configures the *WithOptions entry points. The zero value renders
+// exactly like the historical functions with a "fail" unknown-type policy
+// and an unknown source dialect.
+type Options struct {
+	UnknownTypePolicy string
+	SourceDialect     string
+	// StrictExpressions refuses, instead of passing to the legacy
+	// string-rewrite pipeline, any DEFAULT or CHECK expression that the
+	// expression IR cannot render, and refuses computed columns, filtered
+	// indexes and expression index keys outright (they only have the legacy
+	// pipeline). Output for every accepted input is byte-identical to the
+	// non-strict renderer. The experimental deterministic verification path
+	// uses it so catalog text can never reach DDL unparsed.
+	StrictExpressions bool
+	// Sites selects gap mode (phase 2 of the hybrid AI migration plan) and
+	// implies StrictExpressions. A DEFAULT or CHECK outside the expression
+	// IR, a computed column, a filtered index and a plain column of an
+	// unknown type (under the fail policy) each become a gap: the site is
+	// recorded in Sites and rendered as its fill, or as a placeholder when
+	// there is none. Everything else, including what strict mode still
+	// refuses (override fields, expression index keys), renders or fails
+	// exactly as in strict mode.
+	Sites *gaps.Sites
+	// Table names the source table for column-level entry points, which
+	// cannot see it. Table renders set it themselves.
+	Table string
+}
+
+func (o Options) renderer() deterministicDDL {
+	r := newDeterministicDDL(o.UnknownTypePolicy).withSource(o.SourceDialect)
+	r.strict = o.StrictExpressions || o.Sites != nil
+	r.sites = o.Sites
+	r.table = o.Table
+	return r
+}
+
+// scoped opens a gap scope for one render (see gaps.Sites.Begin). The
+// returned finish commits the scope if the render succeeded, so a failed
+// render records no gaps. Without Sites it is a no-op.
+func (o Options) scoped() (Options, func(error) error) {
+	if o.Sites == nil {
+		return o, func(err error) error { return err }
+	}
+	scope := o.Sites.Begin()
+	o.Sites = scope
+	return o, func(err error) error {
+		if err != nil {
+			return err
+		}
+		return scope.Commit()
+	}
+}
+
+// gap resolves an untranslatable site in gap mode: it fills in the gap's
+// dialects, records it, and returns the fill or placeholder to place inside
+// the site's fixed wrapper.
+func (r deterministicDDL) gap(g gaps.Gap) (string, error) {
+	if strings.TrimSpace(g.Table) == "" {
+		return "", fmt.Errorf("%s gap at %s has no table context; gap mode resolves sites only within a table, index or check render", g.Kind, g.Site())
+	}
+	g.Source = r.sourceDialect
+	g.Target = "postgres"
+	text, err := r.sites.Resolve(g)
+	if err != nil {
+		return "", err
+	}
+	logging.Debug("deterministic PostgreSQL renderer: %s gap at %s.%s", g.Kind, g.Table, g.Site())
+	return text, nil
+}
+
+// errStrict reports an expression form that strict mode refuses. It wraps
+// exprir.ErrUnsupported so callers can classify it.
+func errStrict(what string) error {
+	return fmt.Errorf("strict expression mode refuses %s: %w", what, exprir.ErrUnsupported)
+}
+
+// PrimaryKeyName is the name the renderer gives a table's inline primary
+// key. It is the single definition used by every PostgreSQL table render.
+func PrimaryKeyName(table string) string {
+	return sanitizePGIdentifier("pk_" + sanitizePGTableName(table))
+}
+
+// RenderCreateTableWithOptions is RenderCreateTableDDLWithSource with
+// Options (not UNLOGGED).
+func RenderCreateTableWithOptions(t *driver.Table, targetSchema string, o Options) (string, map[string]string, error) {
+	o, finish := o.scoped()
+	sql, types, err := o.renderer().createTable(t, targetSchema, false)
+	if err = finish(err); err != nil {
+		return "", nil, err
+	}
+	return sql, types, nil
+}
+
+// RenderColumnDefinitionWithOptions is RenderColumnDefinitionWithSource with
+// Options.
+func RenderColumnDefinitionWithOptions(col driver.Column, tableColumns []driver.Column, o Options) (string, error) {
+	def, _, err := RenderColumnWithOptions(col, tableColumns, o)
+	return def, err
+}
+
+// RenderColumnWithOptions returns a column's definition and its type from
+// one render. In gap mode a type gap exists only inside the definition's
+// render, so callers that need both use this instead of rendering the type
+// separately.
+func RenderColumnWithOptions(col driver.Column, tableColumns []driver.Column, o Options) (string, string, error) {
+	o, finish := o.scoped()
+	def, typ, err := o.renderer().columnDefinition(col, tableColumns)
+	if err = finish(err); err != nil {
+		return "", "", err
+	}
+	return def, typ, nil
+}
+
+// RenderColumnDefaultWithOptions is RenderColumnDefaultDDLWithSource with
+// Options.
+func RenderColumnDefaultWithOptions(col driver.Column, o Options) (string, error) {
+	return o.renderer().defaultExpression(col)
+}
+
+// RenderCreateIndexWithOptions is RenderCreateIndexDDLWithSource with Options.
+func RenderCreateIndexWithOptions(t *driver.Table, idx *driver.Index, targetSchema string, o Options) (string, error) {
+	o, finish := o.scoped()
+	sql, err := o.renderer().createIndex(t, idx, targetSchema)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
+}
+
+// RenderCreateCheckConstraintWithOptions is
+// RenderCreateCheckConstraintDDLWithSource with Options.
+func RenderCreateCheckConstraintWithOptions(t *driver.Table, chk *driver.CheckConstraint, targetSchema string, o Options) (string, error) {
+	o, finish := o.scoped()
+	sql, err := o.renderer().createCheckConstraint(t, chk, targetSchema)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
 }
 
 func newDeterministicDDL(policy ...string) deterministicDDL {
@@ -133,6 +283,7 @@ func RenderCreateTableWithFidelityChecks(t *driver.Table, targetSchema, unknownT
 }
 
 func (r deterministicDDL) createTableWithChecks(t *driver.Table, targetSchema string, unlogged bool, checks []fidelity.Check) (string, map[string]string, error) {
+	r.table = t.Name
 	tableName := sanitizePGTableName(t.Name)
 	columnTypes := make(map[string]string, len(t.Columns))
 	lines := make([]string, 0, len(t.Columns)+1)
@@ -152,7 +303,7 @@ func (r deterministicDDL) createTableWithChecks(t *driver.Table, targetSchema st
 		for i, c := range t.PrimaryKey {
 			cols[i] = r.dialect.QuoteIdentifier(sanitizePGIdentifier(c))
 		}
-		pkName := sanitizePGIdentifier("pk_" + tableName)
+		pkName := PrimaryKeyName(t.Name)
 		lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
 			r.dialect.QuoteIdentifier(pkName), strings.Join(cols, ", ")))
 	}
@@ -175,15 +326,45 @@ func (r deterministicDDL) createTableWithChecks(t *driver.Table, targetSchema st
 
 func (r deterministicDDL) columnDefinition(col driver.Column, tableColumns ...[]driver.Column) (string, string, error) {
 	colName := sanitizePGIdentifier(col.Name)
-	colType, err := r.columnType(col)
-	if err != nil {
-		return "", "", err
-	}
 	contextColumns := []driver.Column(nil)
 	if len(tableColumns) > 0 {
 		contextColumns = tableColumns[0]
 	}
+	colType, err := r.columnType(col)
+	if err != nil && r.sites != nil && errors.Is(err, canonical.ErrUnknownType) {
+		colType, err = r.typeGap(col, err)
+	}
+	if err != nil {
+		return "", "", err
+	}
 	if col.IsComputed {
+		if r.sites != nil {
+			if col.Generation != nil {
+				quote := func(n string) string { return r.dialect.QuoteIdentifier(sanitizePGIdentifier(n)) }
+				def, err := col.Generation.Definition("postgres", quote(colName), colType, col.ComputedPersisted, col.IsNullable, quote)
+				return def, colType, err
+			}
+			// A computed column outside the closed arithmetic subset is always
+			// a gap. Its storage is not the fill's to choose: SMT always
+			// renders STORED on PostgreSQL.
+			if strings.TrimSpace(col.ComputedExpression) == "" {
+				return "", "", fmt.Errorf("computed column %s has no expression", col.Name)
+			}
+			fill, err := r.gap(gaps.Gap{Kind: gaps.Computed, Table: r.table, Column: col.Name,
+				SourceExpr: col.ComputedExpression, Columns: gaps.Involving(col, col.ComputedExpression, contextColumns),
+				Reason: "computed columns have no expression-IR translation"})
+			if err != nil {
+				return "", "", err
+			}
+			def := r.dialect.QuoteIdentifier(colName) + " " + colType + " GENERATED ALWAYS AS (" + fill + ") STORED"
+			if !col.IsNullable {
+				def += " NOT NULL"
+			}
+			return def, colType, nil
+		}
+		if r.strict {
+			return "", "", errStrict("computed column " + col.Name)
+		}
 		expr, err := r.sqlServerExpression(col.ComputedExpression)
 		if err != nil {
 			return "", "", fmt.Errorf("mapping computed column %s: %w", col.Name, err)
@@ -221,9 +402,21 @@ func (r deterministicDDL) columnDefinition(col driver.Column, tableColumns ...[]
 	}
 	if !col.IsIdentity && driver.ColumnHasDefault(col) {
 		def := strings.TrimSpace(col.DefaultExpressionOverride)
+		if r.strict && def != "" {
+			return "", "", errStrict("a caller-supplied default for " + col.Name)
+		}
 		if def == "" {
 			var err error
 			def, err = r.defaultExpression(col)
+			if err != nil && r.sites != nil && errors.Is(err, exprir.ErrUnsupported) {
+				// Gap mode: the fill is one value expression, always placed
+				// inside SMT's own parentheses.
+				var fill string
+				fill, err = r.gap(gaps.Gap{Kind: gaps.Default, Table: r.table, Column: col.Name,
+					SourceExpr: col.DefaultExpression, Columns: gaps.Involving(col, col.DefaultExpression, contextColumns),
+					Reason: err.Error()})
+				def = "(" + fill + ")"
+			}
 			if err != nil {
 				return "", "", &driver.ExpressionRenderError{
 					Column: col.Name, Kind: "default", SourceExpr: col.DefaultExpression, Err: err,
@@ -245,6 +438,10 @@ func (r deterministicDDL) createIndex(t *driver.Table, idx *driver.Index, target
 		return "", fmt.Errorf("index %s has no columns", idx.Name)
 	}
 
+	filterGap := r.sites != nil && strings.TrimSpace(idx.Filter) != ""
+	if r.strict && (slices.Contains(idx.ColumnExpressions, true) || strings.TrimSpace(idx.Filter) != "" && !filterGap) {
+		return "", errStrict("filtered or expression index " + idx.Name)
+	}
 	cols := make([]string, len(idx.Columns))
 	for i, c := range idx.Columns {
 		if i < len(idx.ColumnExpressions) && idx.ColumnExpressions[i] {
@@ -272,7 +469,17 @@ func (r deterministicDDL) createIndex(t *driver.Table, idx *driver.Index, target
 		fmt.Fprintf(&b, " INCLUDE (%s)", strings.Join(includeCols, ", "))
 	}
 
-	if filter := strings.TrimSpace(idx.Filter); filter != "" {
+	if filterGap {
+		// An index filter has no IR path, so in gap mode it is always a
+		// gap; the fill is one boolean expression inside SMT's parentheses.
+		fill, err := r.gap(gaps.Gap{Kind: gaps.IndexFilter, Table: t.Name, Object: idx.Name,
+			SourceExpr: idx.Filter, Columns: gaps.Mentioned(idx.Filter, t.Columns),
+			Reason: "index filters have no expression-IR translation"})
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(" WHERE (" + fill + ")")
+	} else if filter := strings.TrimSpace(idx.Filter); filter != "" {
 		expr, err := r.filteredIndexExpression(filter)
 		if err != nil {
 			return "", fmt.Errorf("mapping filter for index %s: %w", idx.Name, err)
@@ -337,12 +544,29 @@ func (r deterministicDDL) createCheckConstraint(t *driver.Table, chk *driver.Che
 	}
 
 	expr := strings.TrimSpace(chk.DefinitionOverride)
+	if r.strict && expr != "" {
+		return "", errStrict("a caller-supplied predicate for check " + chk.Name)
+	}
 	if expr == "" {
 		// Expression IR first (#175); forms outside its grammar fall back to
 		// the legacy string-rewrite pipeline, which ends in the same
 		// fail-closed function gate.
 		out, err := exprir.Render(exprir.ParseCheck(def, r.sourceDialect), r.exprOpts("check", driver.Column{}, t.Columns))
-		if err != nil && errors.Is(err, exprir.ErrUnsupported) {
+		if err != nil && errors.Is(err, exprir.ErrUnsupported) && r.sites != nil {
+			// Gap mode: the fill is one boolean expression inside SMT's own
+			// parentheses, with no outer-parenthesis normalisation.
+			fill, gapErr := r.gap(gaps.Gap{Kind: gaps.Check, Table: t.Name, Object: chk.Name,
+				SourceExpr: chk.Definition, Columns: gaps.Mentioned(def, t.Columns), Reason: err.Error()})
+			if gapErr != nil {
+				return "", gapErr
+			}
+			return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s)",
+				r.dialect.QualifyTable(targetSchema, tableName),
+				r.dialect.QuoteIdentifier(checkName), fill), nil
+		}
+		if err != nil && errors.Is(err, exprir.ErrUnsupported) && r.strict {
+			err = errStrict("check " + chk.Name + " outside the expression IR")
+		} else if err != nil && errors.Is(err, exprir.ErrUnsupported) {
 			out, err = r.sqlServerExpression(def)
 			if err == nil {
 				out = r.rewriteBooleanComparisons(out, t.Columns)
@@ -403,7 +627,7 @@ func (r deterministicDDL) columnType(col driver.Column) (string, error) {
 			case "text_fallback":
 				return "text", nil
 			}
-			return "", fmt.Errorf("unsupported source type %q", col.DataType)
+			return "", gaps.NewUnknownTypeError(col.DataType, err)
 		}
 		return "", err
 	}
@@ -418,12 +642,34 @@ func (r deterministicDDL) columnType(col driver.Column) (string, error) {
 	if col.IsIdentity {
 		switch typ {
 		case "smallint", "integer", "bigint":
-			typ += " GENERATED BY DEFAULT AS IDENTITY"
+			id := col.IdentityOptions
+			if id != nil && id.Always {
+				typ += " GENERATED ALWAYS AS IDENTITY"
+			} else {
+				typ += " GENERATED BY DEFAULT AS IDENTITY"
+			}
+			if id != nil && id.Cache > 0 {
+				typ += fmt.Sprintf(" (START WITH %d INCREMENT BY %d MINVALUE %d MAXVALUE %d CACHE %d)", id.Start, id.Increment, id.Min, id.Max, id.Cache)
+			} else if id != nil && (id.Start != 1 || id.Increment != 1) {
+				typ += fmt.Sprintf(" (START WITH %d INCREMENT BY %d)", id.Start, id.Increment)
+			}
 		default:
 			return "", fmt.Errorf("identity is only supported for integer-compatible types, got %s", typ)
 		}
 	}
 	return typ, nil
+}
+
+// typeGap resolves a column whose source type has no PostgreSQL mapping.
+// Only a plain column can take a type gap: an identity, computed or
+// defaulted column's other clauses depend on knowing the type, so those
+// keep the unknown-type error.
+func (r deterministicDDL) typeGap(col driver.Column, cause error) (string, error) {
+	if col.IsIdentity || col.IsComputed || driver.ColumnHasDefault(col) {
+		return "", fmt.Errorf("%w; a type gap needs a plain column, and %s is an identity, computed or defaulted column", cause, col.Name)
+	}
+	return r.gap(gaps.Gap{Kind: gaps.Type, Table: r.table, Column: col.Name,
+		SourceExpr: gaps.SourceType(col), Columns: []gaps.ColumnRef{gaps.Ref(col)}, Reason: cause.Error()})
 }
 
 // defaultExpression renders a column DEFAULT through the expression IR
@@ -444,6 +690,9 @@ func (r deterministicDDL) defaultExpression(col driver.Column) (string, error) {
 	}
 	if !errors.Is(err, exprir.ErrUnsupported) {
 		return "", err
+	}
+	if r.strict {
+		return "", errStrict("default of " + col.Name + " outside the expression IR")
 	}
 	return r.sqlServerExpression(unwrapDefaultParens(raw))
 }

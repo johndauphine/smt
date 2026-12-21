@@ -81,7 +81,8 @@ exercise. Update golden files only for an intentional, reviewed behavior change.
 - Executable DDL for production and normal SMT paths belongs to deterministic
   Go renderers. AI may parse or review a completed plan and diagnose failures.
   The [experimental scratch policy](#experimental-ai-scratch-execution) defines
-  the scratch-only exception for complete AI-authored candidate bytes.
+  the scratch-only exception for complete AI-authored candidate bytes and,
+  in hybrid mode, for validated model fragments.
 - Keep preview and apply on the same rendered plan. Generated `schema.sql` and
   `migration.sql` are operational review artifacts, not alternate sources of
   renderer behavior.
@@ -105,19 +106,27 @@ snapshots, manifests, and renderer versions.
 
 ### Experimental AI scratch execution
 
-The experimental AI migration mode may submit only the exact bytes of a
-complete candidate parsed and validated for the chosen engine and namespace.
-Execution is confined to administrator-designated scratch environments, with
-independent attestation of identities, scoped privileges and isolation. The
-mode requires phase-specific preflight, consent before remote disclosure,
-restricted sessions, confirmed cleanup and model-free replay of a verified
-candidate. The normal deterministic DDL policy continues to govern production
-paths. AI migration has no deployment connection or apply operation.
+The experimental AI migration mode may execute only two kinds of candidate.
+In whole-script mode it is the exact bytes of a complete candidate parsed and
+validated for the chosen engine and namespace. In hybrid mode it is a
+candidate composed by SMT. Every byte outside the gap sites comes unchanged
+from the deterministic renderer. Each model fragment passes the fragment
+grammar for its gap kind and target, and is placed verbatim at its gap site.
+In both modes SMT records the exact bytes it executes, and replay executes
+those same bytes. Execution is confined to administrator-designated scratch
+environments, with independent attestation of identities, scoped privileges
+and isolation. The mode requires phase-specific preflight, consent before
+remote disclosure, restricted sessions, confirmed cleanup and model-free
+replay of a verified candidate. The normal deterministic DDL policy continues
+to govern production paths. AI migration has no deployment connection or
+apply operation.
 
 The experimental CLI and Go workflow enforce this reviewed boundary through
 independent administrator trust, verified transport, durable lease records
 and exact candidate validation. Qualify engine pairs with dedicated synthetic
-labs before making any support claim.
+labs before making any support claim. Hybrid mode is experimental: `smt create --generation hybrid`
+runs it under the same rules, and phase 5 qualifies it. The
+[hybrid AI migration plan](docs/hybrid-ai-migration-plan.md) describes it.
 
 ## Contribution and safety principles
 
@@ -125,9 +134,17 @@ labs before making any support claim.
   `main` or `master`. Reuse the appropriate current task branch, or create a
   descriptive `codex/` branch before editing. Do not switch away from unrelated
   work or overwrite it.
-- Commit documentation-only changes directly on local `main`. Keep code and
-  tests, along with documentation that accompanies them, on the implementation
-  topic branch. Review and verify both kinds of changes before committing.
+- Commit documentation-only changes directly on `main` and push them to
+  `origin/main`. This is the owner's standing authorization for
+  documentation-only pushes. `main` accepts a commit only after its required
+  checks have passed on that commit in a pull request. Checks from a manual
+  workflow dispatch do not count. Push the commit to a branch, open a pull
+  request into `main`, and fast-forward `main` to that exact commit once every
+  required check passes. GitHub then marks the pull request as merged. Never
+  bypass branch protection.
+- Keep code and tests, along with documentation that accompanies them, on the
+  implementation topic branch. Review and verify both kinds of changes before
+  committing.
 - Commit completed, reviewed work on the appropriate branch after verification.
   This is the user's standing authorization for local commits unless the user
   explicitly asks to leave work uncommitted. Keep commits scoped and report the
@@ -151,5 +168,6 @@ labs before making any support claim.
 - Never commit credentials, local configuration, state databases, runtime
   `schema.sql`/`migration.sql` artifacts, or acceptance outputs. Follow
   `.gitignore` and update tracked examples when configuration contracts change.
-- Keep changes scoped and preserve unrelated user work. Pushing, publishing,
-  merging, and releasing still require the user's explicit request.
+- Keep changes scoped and preserve unrelated user work. Apart from the
+  documentation-only push described above, pushing, publishing, merging, and
+  releasing still require the user's explicit request.

@@ -11,9 +11,15 @@ import (
 )
 
 const (
-	BundleVersion        = 3
-	legacyBundleVersion  = 2
-	modelProtocolVersion = 3
+	// BundleVersion 5 adds hybrid evidence: Bundle.Hybrid, Report.Gaps,
+	// and each attempt's fills, provenance and refusals. Version 4 added
+	// Bundle.Renderer for deterministic candidates. Versions 3 and 4 have
+	// the same shape without the fields added after them.
+	BundleVersion         = 5
+	previousBundleVersion = 4
+	olderBundleVersion    = 3
+	legacyBundleVersion   = 2
+	modelProtocolVersion  = 3
 )
 
 type Operation string
@@ -52,6 +58,10 @@ type Request struct {
 	MaxAttempts     int // zero defaults to 3, including the first response
 	MaxTestRepairs  int // additional format or catalog repairs before freeze, default zero
 	MaxOutputTokens int // zero defaults to 8192 per response
+
+	// hybrid is set by PlanHybrid: SMT renders the program and the
+	// translator writes only the fragments at its gap sites.
+	hybrid bool
 }
 
 type Catalog struct {
@@ -98,10 +108,25 @@ type ModelRequest struct {
 	RequiredActions   []Operation
 	Correction        *Correction
 	TestFeedback      *TestFeedback
+	// Gaps is set only for a hybrid translator request: the gaps whose
+	// fragments the reply must hold, one each and no others.
+	Gaps []FragmentGap
+	// TestGaps is set only for a hybrid test author request: the gaps the
+	// suite must cover, by source name.
+	TestGaps []TestGap
 }
 
-// TestFeedback contains only static format and catalog findings. No scratch
-// observations, control cases, target names or candidate text enter this role.
+// DiscardedSuite is a frozen suite that failed its source reference and
+// was replaced by the test author's one connected repair (decision 7).
+type DiscardedSuite struct {
+	SuiteSHA string
+	Issue    string
+}
+
+// TestFeedback contains only static format and catalog findings, plus the
+// one connected_source_step_failed repair, which names a step the author
+// chose and nothing the source observed. No scratch observations, control
+// cases, target names or candidate text enter this role.
 type TestFeedback struct {
 	Issue        string
 	CasePosition int       `json:",omitempty"`
@@ -109,10 +134,18 @@ type TestFeedback struct {
 	Table        string    `json:",omitempty"`
 	Column       string    `json:",omitempty"`
 	Operation    Operation `json:",omitempty"`
+	// Gaps names gap IDs the proposal leaves uncovered, and nothing else.
+	Gaps []string `json:",omitempty"`
 }
 
 type Correction struct {
+	// PreviousScript is empty in a hybrid correction, which names gaps
+	// instead: Gaps lists the gaps to replace, PreviousFills their last
+	// fragments, and Refusals the grammar's code for each refused one.
 	PreviousScript string
+	Gaps           []string          `json:",omitempty"`
+	PreviousFills  map[string]string `json:",omitempty"`
+	Refusals       []GapRefusal      `json:",omitempty"`
 	Issue          string
 	Detail         string `json:",omitempty"`
 	Action         *Action
@@ -148,8 +181,12 @@ const (
 	Date           ValueKind = "date"
 	Time           ValueKind = "time"
 	LocalTimestamp ValueKind = "local_timestamp"
-	Null           ValueKind = "null"
-	Reference      ValueKind = "reference"
+	Boolean        ValueKind = "boolean" // "true" or "false"
+	// OffsetTimestamp is ISO 8601 with "Z" or an explicit ±HH:MM offset,
+	// compared as an instant (see canonicalTyped).
+	OffsetTimestamp ValueKind = "offset_timestamp"
+	Null            ValueKind = "null"
+	Reference       ValueKind = "reference"
 )
 
 // Value preserves exact numeric input spelling. A reference resolves against
@@ -191,6 +228,11 @@ const (
 // screens the complete candidate before any target session receives its bytes.
 // Open for a target must apply the exact script and report the build and
 // catalog read-back. Each Open is a new case or prefix, including on replay.
+//
+// A deterministic candidate (DeterministicAuthor) is never sent to a
+// caller-implemented factory: it skips Validate, so the workflow refuses it
+// unless the factory is this package's native scratch, which re-renders and
+// checks the program itself. Every other script passes Validate first.
 type ScratchFactory interface {
 	Validate(context.Context, ValidationRequest) (bool, error)
 	Open(context.Context, ScratchRequest) (ScratchSession, Build, error)
@@ -208,12 +250,28 @@ type ScratchRequest struct {
 	Engine        string
 	SourceCatalog Catalog
 	Script        string // empty on the source side
+	// program is set only by this package, for a deterministic candidate
+	// (deterministic_program.go). The native factory then skips the
+	// whole-script grammar, renders the program again from SourceCatalog
+	// and Names, and runs it only if both renders and Script agree byte
+	// for byte. Other factories see only Script.
+	program *deterministicProgram
+	// hybrid is set only by this package, for both sides of a hybrid
+	// rehearsal. The catalog must then pass hybridAdmission instead of
+	// holding no findings: the source copy places admitted source
+	// expressions verbatim, a target program must be a composed hybrid
+	// program, and read-back exempts the expressions at gap sites.
+	hybrid bool
 }
 
 type Build struct {
 	Fidelity   Fidelity
 	CatalogKey string // fingerprint of the logical catalog read back from scratch
 	Detail     string `json:",omitempty"` // bounded difference or statement position from native scratch
+	// Statement is the one-based position of the program statement the
+	// database rejected, when a program ran. Hybrid corrections use it to
+	// name the gaps whose fills sit in that statement.
+	Statement int `json:",omitempty"`
 }
 
 type Fidelity string
@@ -331,6 +389,10 @@ type ReferenceResult struct {
 	First  []StepObservation
 	Second []StepObservation
 	Issue  string
+	// repairStep is the one-based position of a connected step that both
+	// source runs rejected for a reason SMT could not attribute, or zero.
+	// It lives only for the run that observed it and is never saved.
+	repairStep int
 }
 
 type CaseCounts struct {
@@ -361,11 +423,25 @@ type Attempt struct {
 	Issue     string
 	Build     Build
 	Cases     []CaseResult
+	// Hybrid attempts record every fill by gap ID, where each fill landed
+	// in the script, and the gaps whose fills the grammar refused.
+	Fills      map[string]string `json:",omitempty"`
+	Provenance []FillProvenance  `json:",omitempty"`
+	Refusals   []GapRefusal      `json:",omitempty"`
 }
 
 type Report struct {
-	ModelCalls      []ModelCall    `json:",omitempty"`
-	TestRepairs     []TestFeedback `json:",omitempty"`
+	// Limitations describes the cross-engine verification domain, when used.
+	Limitations []string       `json:",omitempty"`
+	ModelCalls  []ModelCall    `json:",omitempty"`
+	TestRepairs []TestFeedback `json:",omitempty"`
+	// DiscardedSuites records each suite the run's one source-based repair
+	// set aside: its digest (empty if it never froze) and why. That is the
+	// reference issue of a failed connected suite, gap_coverage_unconfirmed
+	// for a suite a gap repair replaced, or gap_repair_failed or
+	// gap_repair_not_better for a replacement dropped in favour of the
+	// earlier suite. An identical resent suite has the live suite's digest.
+	DiscardedSuites []DiscardedSuite `json:",omitempty"`
 	Counts          CaseCounts
 	CatalogGaps     []CatalogGap
 	RunID           string
@@ -386,8 +462,16 @@ type Report struct {
 	Holdout         *Attempt `json:",omitempty"`
 	Stop            string
 	MaxOutputTokens int
-	DDLCalls        int
+	DDLCalls        int // translator calls; always zero for Verify
 	TestCalls       int
+	// CandidateAuthor names who wrote the rehearsed candidate in a Verify
+	// run, such as "deterministic". It is empty for Plan, where the
+	// translator writes every candidate.
+	CandidateAuthor string `json:",omitempty"`
+	// Gaps lists every gap of a hybrid run with its verification status
+	// from the three gap gates (gap_gates.go). A gap that is not verified
+	// caps the run at incomplete.
+	Gaps []GapReport `json:",omitempty"`
 }
 
 type Bundle struct {
@@ -408,6 +492,13 @@ type Bundle struct {
 	HoldoutSource         []ReferenceResult `json:",omitempty"`
 	Source                []ReferenceResult
 	Report                Report
+	// Renderer is set only for a deterministic candidate (Verify with
+	// DeterministicAuthor). Replay re-renders from Catalog with exactly
+	// these options and requires the saved script byte for byte.
+	Renderer *RendererRecord `json:",omitempty"`
+	// Hybrid marks a PlanHybrid run. Replay re-renders the selected
+	// attempt from Catalog and its fills, re-checking every fill.
+	Hybrid bool `json:",omitempty"`
 }
 
 type Result struct {

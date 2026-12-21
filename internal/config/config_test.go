@@ -810,6 +810,36 @@ schema_generation:
 	}
 }
 
+// TestSchemaGenerationHybridAccepted pins the phase 0 behaviour of the hybrid
+// plan: config loading accepts the recognised mode, exactly as it accepts
+// "ai", so commands that never generate DDL keep working. Refusal belongs to
+// migration.ResolveSelection, which `smt create` runs before anything else.
+func TestSchemaGenerationHybridAccepted(t *testing.T) {
+	yaml := `
+source:
+  type: mssql
+  host: mssql-server
+  database: sourcedb
+  user: sa
+  password: source-password
+target:
+  type: postgres
+  host: pg-server
+  database: targetdb
+  user: postgres
+  password: target-password
+schema_generation:
+  mode: hybrid
+`
+	cfg, err := LoadBytes([]byte(yaml))
+	if err != nil {
+		t.Fatalf("schema_generation.mode: hybrid should load: %v", err)
+	}
+	if cfg.SchemaGeneration.Mode != "hybrid" {
+		t.Fatalf("mode = %q, want hybrid", cfg.SchemaGeneration.Mode)
+	}
+}
+
 func TestAIReviewExplicitConfig(t *testing.T) {
 	yaml := `
 source:

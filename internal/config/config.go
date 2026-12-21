@@ -220,8 +220,8 @@ type AIReviewConfig struct {
 	// SuggestFixes writes an AI-proposed corrected DDL to a clearly-labeled
 	// schema.suggested.sql artifact on a render failure (#134) — SMT splices one
 	// AI-translated expression into its own deterministic DDL. It is a
-	// SUGGESTION: never written to schema.sql, never applied automatically (that
-	// needs --apply-suggested). Uses the Model provider above.
+	// suggestion for review only. The deprecated --apply-suggested flag
+	// can include it in preview output. Uses the Model provider above.
 	//
 	// Opt-OUT: it is a pointer so an omitted value defaults to DiagnoseFailures
 	// — if you've asked the AI for help on failures, you get fix suggestions
@@ -921,8 +921,15 @@ func (c *Config) validate() error {
 		if c.AIMigration == nil {
 			return fmt.Errorf("schema_generation.mode ai requires ai_migration")
 		}
+	case "hybrid":
+		// Experimental hybrid generation (docs/hybrid-ai-migration-plan.md).
+		// Like "ai" it is accepted here without ai_migration, so commands
+		// that do not select a generation mode (sync, drift, snapshot) are
+		// unaffected; migration.ResolveSelection requires the configured
+		// roles and refuses drafts and conflicts before any credential,
+		// pool or model is touched.
 	default:
-		return fmt.Errorf("schema_generation.mode must be auto, ai or deterministic")
+		return fmt.Errorf("schema_generation.mode must be auto, ai, deterministic or hybrid")
 	}
 	switch c.SchemaGeneration.UnknownTypePolicy {
 	case "", "fail", "warn", "text_fallback":

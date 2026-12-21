@@ -296,9 +296,10 @@ func isIdentChar(c byte) bool {
 // --- parser ---
 
 type parser struct {
-	toks []token
-	pos  int
-	fail bool
+	toks      []token
+	pos       int
+	fail      bool
+	generated bool // keep PostgreSQL numeric coercions in generated expressions
 }
 
 func (p *parser) atEnd() bool { return p.pos >= len(p.toks) }
@@ -652,6 +653,13 @@ func (p *parser) parsePostfix() Node {
 	for {
 		switch {
 		case p.op("::"):
+			if p.generated {
+				if !p.keyword("numeric") {
+					return nil
+				}
+				x = generatedNumeric{x}
+				continue
+			}
 			// ::typename — possibly multi-word (character varying, timestamp
 			// with time zone) with an optional (n) suffix and [] array marker.
 			name, ok := p.parseCastTypeName()

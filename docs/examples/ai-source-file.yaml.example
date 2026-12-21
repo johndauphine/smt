@@ -1,4 +1,5 @@
 # Use with create --source-ddl and an independent private lab manifest.
+schema_generation: {mode: ai}
 source: {type: postgres}
 target: {type: mysql}
 ai_migration:

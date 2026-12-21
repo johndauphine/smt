@@ -228,7 +228,7 @@ func evidenceProjections(b Bundle) (map[string][]byte, error) {
 }
 
 func supportedBundleVersion(version int) bool {
-	return version == BundleVersion || version == legacyBundleVersion
+	return version == BundleVersion || version == previousBundleVersion || version == olderBundleVersion || version == legacyBundleVersion
 }
 
 func decodeEvidence(raw []byte) (Bundle, error) {

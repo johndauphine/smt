@@ -55,6 +55,13 @@ SMT v1 can render these sync changes:
 - added and removed foreign keys;
 - added and removed check constraints when SMT can identify them by name.
 
+Before adding a managed foreign key on SQL Server, live and snapshot
+planning check for cycles and multiple cascade paths. Updates and deletes
+are checked separately. The graph includes unchanged managed keys and
+tables scheduled for removal later in the plan. A conflict stops planning
+before any DDL runs. Excluded tables are outside this check. Snapshot
+planning uses the recorded schema and cannot detect unrelated target drift.
+
 Risk labels in `migration.sql` have operational meaning:
 
 - `safe`: expected to be online and non-destructive;

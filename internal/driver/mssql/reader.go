@@ -3,6 +3,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -348,6 +349,24 @@ func (r *Reader) loadPrimaryKey(ctx context.Context, t *driver.Table) error {
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterating primary key: %w", err)
+	}
+	if len(t.PrimaryKey) > 0 {
+		// Record a NONCLUSTERED primary key so a SQL Server target can keep
+		// the table's physical layout; CLUSTERED is the default.
+		var typeDesc string
+		err := r.db.QueryRowContext(ctx, `
+			SELECT i.type_desc
+			FROM sys.indexes i
+			JOIN sys.tables tb ON tb.object_id = i.object_id
+			JOIN sys.schemas s ON s.schema_id = tb.schema_id
+			WHERE i.is_primary_key = 1 AND s.name = @schema AND tb.name = @table
+		`, sql.Named("schema", t.Schema), sql.Named("table", t.Name)).Scan(&typeDesc)
+		// No visible row means the storage cannot be read; keep the
+		// CLUSTERED default rather than fail the whole extraction.
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("reading primary key storage: %w", err)
+		}
+		t.PrimaryKeyNonClustered = typeDesc == "NONCLUSTERED"
 	}
 
 	return nil

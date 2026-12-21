@@ -93,12 +93,21 @@ func SetLevel(level Level) {
 // that would panic on the next log call — callers (notably tests) use
 // SetOutput(nil) to mean "restore the default".
 func SetOutput(w io.Writer) {
+	SwapOutput(w)
+}
+
+// SwapOutput installs w and returns the previous destination so a CLI
+// command can keep diagnostics off its machine-readable output and restore
+// the caller's logger even when loading or validating evidence fails.
+func SwapOutput(w io.Writer) io.Writer {
 	defaultLogger.mu.Lock()
 	defer defaultLogger.mu.Unlock()
 	if w == nil {
 		w = os.Stdout
 	}
+	previous := defaultLogger.output
 	defaultLogger.output = w
+	return previous
 }
 
 // SetFormat sets the output format for logging (text or json)

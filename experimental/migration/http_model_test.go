@@ -327,3 +327,251 @@ func TestStructuredProposalRepairFreezesOnlyReplacement(t *testing.T) {
 		t.Fatalf("bad repaired draft %v %+v", err, r)
 	}
 }
+
+// TestHTTPModelAnthropicMessages pins the Messages request shape (x-api-key,
+// pinned version, one system prompt and one user turn, no sampling, tools
+// or thinking override) and the reply decoder, which skips thinking blocks.
+func TestHTTPModelAnthropicMessages(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.URL.Path != "/v1/messages" || r.Header.Get("x-api-key") != "fixture" || r.Header.Get("Authorization") != "" ||
+			r.Header.Get("anthropic-version") != anthropicVersion {
+			t.Error("wrong Messages route or headers")
+		}
+		messages, _ := body["messages"].([]any)
+		first, _ := messages[0].(map[string]any)
+		if body["model"] != "fixture" || body["max_tokens"] != float64(128) || len(messages) != 1 || first["role"] != "user" ||
+			!strings.Contains(first["content"].(string), "fixture schema only") || !strings.Contains(body["system"].(string), "Return raw SQL") {
+			t.Errorf("wrong Messages body %v", body)
+		}
+		for _, banned := range []string{"tools", "thinking", "temperature", "top_p", "top_k", "stream", "store"} {
+			if body[banned] != nil {
+				t.Errorf("Messages body carried %s", banned)
+			}
+		}
+		if output, _ := body["output_config"].(map[string]any); output["effort"] != "high" || output["format"] != nil {
+			t.Errorf("wrong output_config %v", body["output_config"])
+		}
+		fmt.Fprint(w, `{"type":"message","role":"assistant","model":"fixture-2026-01-01","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"private traces","signature":"x"},{"type":"text","text":"CREATE TABLE fixture "},{"type":"text","text":"(id INT);"}],"usage":{"input_tokens":12,"output_tokens":8}}`)
+	}))
+	defer server.Close()
+	model, err := NewHTTPModel(HTTPModelOptions{Kind: AnthropicMessages, Route: ProviderRoute{Endpoint: server.URL, Model: "fixture"}, Key: "fixture", Reasoning: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.CloseIdleConnections()
+	reply, err := model.Generate(t.Context(), modelRequestFixture())
+	if err != nil || calls.Load() != 1 || reply.Content != "CREATE TABLE fixture (id INT);" || reply.Call.ReportedModel != "fixture-2026-01-01" ||
+		reply.Call.Finish != "stop" || !reply.Call.Usage.Known || reply.Call.Usage.Output != 8 || strings.Contains(fmt.Sprintf("%+v", reply), "private traces") {
+		t.Fatalf("unexpected response %+v, %v", reply, err)
+	}
+	local := ProviderRoute{Endpoint: server.URL, Model: "fixture"}
+	for name, opts := range map[string]HTTPModelOptions{
+		"no key":        {Kind: AnthropicMessages, Route: local},
+		"reasoning off": {Kind: AnthropicMessages, Route: local, Key: "fixture", Reasoning: "off"},
+		"another path": {Kind: AnthropicMessages, Route: ProviderRoute{Model: "fixture", Endpoint: "https://provider.invalid/v1"}, Key: "fixture",
+			Consent: Disclosure{AllowedOrigins: []string{"https://provider.invalid"}, AllowedEndpoints: []string{"https://provider.invalid/v1/responses"}}},
+	} {
+		if _, err := NewHTTPModel(opts); err == nil {
+			t.Errorf("%s: Anthropic route was accepted", name)
+		}
+	}
+	if _, err := NewHTTPModel(HTTPModelOptions{Kind: AnthropicMessages, Route: ProviderRoute{Model: "fixture", Endpoint: "https://provider.invalid"}, Key: "fixture",
+		Consent: Disclosure{AllowedOrigins: []string{"https://provider.invalid"}, AllowedEndpoints: []string{"https://provider.invalid/v1/messages"}}}); err != nil {
+		t.Fatalf("consented Messages endpoint was refused: %v", err)
+	}
+}
+
+// TestHTTPModelAnthropicStrictSchemas checks that both strict reply schemas
+// reach the Messages API in the subset it compiles, with the structure kept.
+func TestHTTPModelAnthropicStrictSchemas(t *testing.T) {
+	model, err := NewHTTPModel(HTTPModelOptions{Kind: AnthropicMessages, Route: ProviderRoute{Endpoint: "http://127.0.0.1:1", Model: "fixture"}, Key: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.CloseIdleConnections()
+	author := modelRequestFixture()
+	author.Role, author.Instructions = TestAuthor, "Write tests"+mapFields
+	author.RequiredActions = []Operation{Insert, Update}
+	hybrid := ModelRequest{Role: Translator, ProtocolVersion: modelProtocolVersion, MaxOutputTokens: 128, Instructions: "fill",
+		TargetEngine: "postgres", Gaps: []FragmentGap{{ID: "g1"}, {ID: "g2"}}}
+	for name, request := range map[string]ModelRequest{"author": author, "hybrid": hybrid} {
+		raw, err := model.payload(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			OutputConfig struct {
+				Effort string
+				Format struct {
+					Type   string
+					Schema map[string]any
+				}
+			} `json:"output_config"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.OutputConfig.Format.Type != "json_schema" || body.OutputConfig.Effort != "" {
+			t.Fatalf("%s: wrong output_config %s", name, raw)
+		}
+		text := string(raw)
+		for _, unsupported := range []string{"maxItems", "pattern", `"minItems":2`} {
+			if strings.Contains(text, unsupported) {
+				t.Errorf("%s: schema kept %s", name, unsupported)
+			}
+		}
+		if !strings.Contains(text, `"additionalProperties":false`) || !strings.Contains(text, `"minItems":1`) {
+			t.Errorf("%s: schema lost its structure: %s", name, text)
+		}
+	}
+	if got := anthropicSchema(fragmentSchema([]FragmentGap{{ID: "a"}, {ID: "b"}, {ID: "c"}})); !strings.Contains(fmt.Sprint(got), "enum:[a b c]") {
+		t.Fatalf("fragment ids were not kept: %v", got)
+	}
+	// Bounds inside anyOf branches and generic lists are dropped too, so a
+	// future schema edit cannot leak a keyword the API will not compile.
+	synthetic := map[string]any{"anyOf": []map[string]any{
+		{"type": "string", "minLength": 1, "maxLength": 9, "pattern": "^a$"},
+		{"type": "array", "items": map[string]any{"type": "number", "minimum": 0, "maximum": 9, "multipleOf": 2}, "minItems": 3, "maxItems": 4},
+	}, "allOf": []any{map[string]any{"type": "integer", "exclusiveMinimum": 0, "exclusiveMaximum": 9}}}
+	raw, err := json.Marshal(anthropicSchema(synthetic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unsupported := range []string{"minLength", "maxLength", "pattern", "minimum", "maximum", "multipleOf", "exclusive", "maxItems", `"minItems":3`} {
+		if strings.Contains(string(raw), unsupported) {
+			t.Errorf("synthetic schema kept %s: %s", unsupported, raw)
+		}
+	}
+	if !strings.Contains(string(raw), `"minItems":1`) || !strings.Contains(string(raw), `"type":"integer"`) {
+		t.Errorf("synthetic schema lost its structure: %s", raw)
+	}
+}
+
+// TestCallModelAcceptsAnthropicReplies runs Anthropic replies through
+// callModel, the layer every workflow uses, so the decoder's finish labels
+// stay inside the contract callModel enforces.
+func TestCallModelAcceptsAnthropicReplies(t *testing.T) {
+	for _, test := range []struct {
+		stop    string
+		content string
+		finish  string
+		failure ProviderFailure
+	}{
+		{"end_turn", "CREATE TABLE x (id INT);", "stop", ""},
+		{"max_tokens", "CREATE TABLE", "length", ProviderTruncated},
+		{"refusal", "secret", "", ProviderRefused},
+	} {
+		t.Run(test.stop, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"type":"message","role":"assistant","stop_reason":%q,"content":[{"type":"text","text":%q}],"usage":{"input_tokens":3,"output_tokens":4}}`, test.stop, test.content)
+			}))
+			defer server.Close()
+			model, err := NewHTTPModel(HTTPModelOptions{Kind: AnthropicMessages, Route: ProviderRoute{Endpoint: server.URL, Model: "fixture"}, Key: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer model.CloseIdleConnections()
+			report := &Report{}
+			reply, err := callModel(t.Context(), report, model, modelRequestFixture())
+			var got *ProviderError
+			if test.failure == "" && (err != nil || reply.Content != test.content) ||
+				test.failure != "" && (!errors.As(err, &got) || got.Kind != test.failure) {
+				t.Fatalf("callModel returned %+v, %v", reply, err)
+			}
+			if len(report.ModelCalls) != 1 || report.ModelCalls[0].Finish != test.finish || report.ModelCalls[0].Failure != test.failure {
+				t.Fatalf("recorded calls %+v", report.ModelCalls)
+			}
+		})
+	}
+}
+
+// TestHTTPModelAnthropicFailuresAreTyped maps Messages errors and stop
+// reasons onto the shared failure kinds without echoing provider text.
+func TestHTTPModelAnthropicFailuresAreTyped(t *testing.T) {
+	message := func(stop, content string) string {
+		return `{"type":"message","role":"assistant","stop_reason":"` + stop + `","content":[` + content + `],"usage":{"input_tokens":1,"output_tokens":1}}`
+	}
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		kind   ProviderFailure
+	}{
+		{"rate", 429, `{"type":"error","error":{"type":"rate_limit_error","message":"secret remote detail"}}`, ProviderRateLimited},
+		{"billing", 402, `{"type":"error","error":{"type":"billing_error"}}`, ProviderBilling},
+		{"billing type", 400, `{"type":"error","error":{"type":"billing_error"}}`, ProviderBilling},
+		{"overloaded", 529, `{"type":"error","error":{"type":"overloaded_error"}}`, ProviderUnavailable},
+		{"authentication", 401, `{"type":"error","error":{"type":"authentication_error"}}`, ProviderCredential},
+		{"permission", 403, `{"type":"error","error":{"type":"permission_error"}}`, ProviderCredential},
+		{"invalid request", 400, `{"type":"error","error":{"type":"invalid_request_error"}}`, ProviderPolicy},
+		{"refusal", 200, message("refusal", `{"type":"text","text":"secret"}`), ProviderRefused},
+		{"max tokens", 200, message("max_tokens", `{"type":"text","text":"{\"cases\":"}`), ProviderTruncated},
+		{"context window", 200, message("model_context_window_exceeded", ``), ProviderContextLength},
+		{"tool use", 200, message("tool_use", `{"type":"tool_use","id":"t","name":"x","input":{}}`), ProviderInvalidReply},
+		{"pause", 200, message("pause_turn", ``), ProviderInvalidReply},
+		{"unknown block", 200, message("end_turn", `{"type":"text","text":"x"},{"type":"server_tool_use","id":"t"}`), ProviderInvalidReply},
+		{"only thinking", 200, message("end_turn", `{"type":"thinking","thinking":""}`), ProviderInvalidReply},
+		{"not a message", 200, `{"type":"error","error":{"type":"api_error"}}`, ProviderInvalidReply},
+		{"usage over limit", 200, `{"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":129}}`, ProviderTruncated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.status)
+				_, _ = fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+			m, err := NewHTTPModel(HTTPModelOptions{Kind: AnthropicMessages, Route: ProviderRoute{Model: "fixture", Endpoint: server.URL}, Key: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.CloseIdleConnections()
+			reply, err := m.Generate(t.Context(), modelRequestFixture())
+			var got *ProviderError
+			if !errors.As(err, &got) || got.Kind != test.kind || reply.Content != "" || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("unexpected reply %+v, %v", reply, err)
+			}
+		})
+	}
+}
+
+func TestProviderStopCodes(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   ProviderFailure
+	}{
+		{400, `{"error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. secret"}}`, ProviderBilling},
+		{404, `{"error":{"code":"model_not_found","message":"secret"}}`, "model_access"},
+		{403, `{"error":{"code":"model_access_denied"}}`, "model_access"},
+		{404, `{"error":{"type":"not_found_error","message":"model: secret"}}`, "model_access"},
+		{400, `{"error":{"code":"context_length_exceeded"}}`, "context_length"},
+		{422, `{"error":{"type":"context_window_exceeded"}}`, "context_length"},
+		{400, `{"error":"Trying to keep the first 9100 tokens when context overflows. secret"}`, "context_length"},
+		{400, `{"error":{"message":"This model's maximum context length is 1024 tokens. secret"}}`, "context_length"},
+		{400, `{"error":{"message":"unsupported argument","type":"invalid_request_error"}}`, ProviderPolicy},
+		{400, `{"error":{"message":"model_not_found is text supplied in the prompt"}}`, ProviderPolicy},
+		{401, `{"error":{"code":"model_not_found"}}`, ProviderCredential},
+		{404, `{"error":{"message":"route missing"}}`, ProviderUnavailable},
+		{429, `{"error":{"code":"insufficient_quota"}}`, ProviderBilling},
+		{429, `{"error":{"message":"context length"}}`, ProviderRateLimited},
+		{400, `{"error":{"code":"model_not_found"}`, ProviderPolicy},
+	} {
+		err := statusFailure(tc.status, []byte(tc.body))
+		var cause *ProviderError
+		if !errors.As(err, &cause) || cause.Status != tc.status || cause.Kind != tc.want ||
+			checkedProviderFailure(cause.Kind) != tc.want || strings.Contains(err.Error(), "secret") {
+			t.Errorf("HTTP %d %s: got %v, want %s", tc.status, tc.body, err, tc.want)
+			continue
+		}
+		for _, role := range []Role{TestAuthor, Translator} {
+			var stop *RunError
+			if !errors.As(providerRunError(t.Context(), role, err), &stop) || stop.Code != string(role)+"_"+string(tc.want) {
+				t.Errorf("%s: wrong stop %v", role, stop)
+			}
+		}
+	}
+}

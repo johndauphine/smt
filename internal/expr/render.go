@@ -335,6 +335,11 @@ func renderRegexMatch(operand, pattern string, not bool, o Opts) (string, error)
 		}
 		return "(" + expr + ")", nil
 	case MSSQL:
+		// ASCII scratch domain only. The three terms require nonempty
+		// components, exactly one @, and neither spaces nor tabs.
+		if o.SharedProjection && !not && pattern == `^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$` {
+			return "(" + operand + " LIKE '_%@_%._%' AND " + operand + " NOT LIKE '%@%@%' AND " + operand + " NOT LIKE '%[ \t]%')", nil
+		}
 		like, ok := regexToMSSQLLike(pattern)
 		if !ok {
 			return "", fmt.Errorf("%w: regex pattern %s for SQL Server target", ErrUnsupported, quoted)
@@ -456,10 +461,14 @@ func renderCall(v Call, o Opts) (string, error) {
 			return "CURRENT_TIMESTAMP", nil
 		case MSSQL:
 			// Native spellings keep their identity (GETDATE vs SYSDATETIME
-			// differ in precision); foreign now-forms become SYSDATETIME().
+			// differ in precision). Foreign clocks preserve the offset on
+			// offset-aware columns.
 			switch strings.ToLower(v.Raw) {
 			case "getdate", "sysdatetime", "sysdatetimeoffset":
 				return strings.ToUpper(v.Raw) + "()", nil
+			}
+			if o.Col.TZAware {
+				return "SYSDATETIMEOFFSET()", nil
 			}
 			return "SYSDATETIME()", nil
 		case MySQL:

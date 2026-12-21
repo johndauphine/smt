@@ -150,7 +150,7 @@ func TestCommerceMatrix(t *testing.T) {
 				t.Fatal("plain commerce tables rejected")
 			}
 			paired := cell.Source != cell.Target
-			build, err := compareScratchCatalog(src, dst, names, paired)
+			build, err := compareScratchCatalog(src, dst, names, paired, nil)
 			if err != nil || build.Fidelity != FidelityPass {
 				t.Fatalf("unexpected readback %+v / %v", build, err)
 			}
@@ -173,7 +173,7 @@ func TestCommerceMatrix(t *testing.T) {
 			col := &bad.Tables[3].ColumnFacts[3]
 			col.TimeScale = pointer(3)
 			col.NativeType = strings.Replace(col.NativeType, "(6)", "(3)", 1)
-			build, err = compareScratchCatalog(src, bad, names, paired)
+			build, err = compareScratchCatalog(src, bad, names, paired, nil)
 			if err != nil || build.Fidelity != FidelityDifference {
 				t.Fatalf("lost timestamp precision: %+v / %v", build, err)
 			}
@@ -309,9 +309,17 @@ func TestMixedColumnBoundaries(t *testing.T) {
 			if err != nil || !strings.Contains(description, dst.Tables[0].ColumnFacts[2].Collation) {
 				t.Fatal("safe collation missing from disclosure")
 			}
+			// A collation outside the neutral allowlist stays a gap; an
+			// allowlisted one is admitted only as neutral text, whose values
+			// are confined to the neutral alphabet.
 			dst.Tables[0].ColumnFacts[2].Collation = "unverified"
 			if len(assessFacts(dst)) == 0 {
-				t.Fatal("unverified text collation admitted")
+				t.Fatal("unrecognized text collation admitted")
+			}
+			dst.Tables[0].ColumnFacts[2].Collation = map[string]string{
+				"postgres": "other:en-x-icu", "mssql": "Latin1_General_CI_AS", "mysql": "utf8mb4_0900_ai_ci"}[engine]
+			if shape, typed := columnTypedShape(dst.Engine, dst.Tables[0].ColumnFacts[2]); !typed || !shape.neutral {
+				t.Fatal("allowlisted text collation not confined to neutral values")
 			}
 		})
 	}
@@ -335,22 +343,28 @@ func TestMixedPairPreflight(t *testing.T) {
 		t.Fatal("portable large text keys require an independent adapter")
 	}
 	for _, col := range []ColumnFact{
-		{NativeType: "datetime2", TimeScale: pointer(7)},
-		{NativeType: "nvarchar", Length: pointer(200), Collation: sqlServerTextCollation},
-		{NativeType: "varbinary", Length: pointer(4)},
+		{NativeType: "datetime2", TimeScale: pointer(8)},
+		{NativeType: "varbinary", Length: pointer(0)},
 		{NativeType: "timestamp"},
 	} {
 		if _, ok := columnTypedShape("mssql", col); ok {
 			t.Fatalf("unsupported SQL Server type admitted: %v", col)
 		}
 	}
+	// Bounded binary-collated text is admitted only as neutral text: its
+	// values are confined to the neutral alphabet, so the collation is moot.
+	if shape, ok := columnTypedShape("mssql", ColumnFact{NativeType: "nvarchar", Length: pointer(200), Collation: sqlServerTextCollation}); !ok || !shape.neutral {
+		t.Fatal("bounded binary SQL Server text not admitted as neutral text")
+	}
 	for _, col := range []ColumnFact{
 		{NativeType: "datetime(6)", TimeScale: pointer(3)},
-		{NativeType: "timestamp(6)", TimeScale: pointer(6)},
-		{NativeType: "longtext", Collation: "utf8mb4_general_ci"},
+		{NativeType: "timestamp(6)", TimeScale: pointer(7)},
 	} {
 		if _, ok := columnTypedShape("mysql", col); ok {
 			t.Fatalf("unsupported MySQL type admitted: %v", col)
 		}
+	}
+	if shape, ok := columnTypedShape("mysql", ColumnFact{NativeType: "longtext", Collation: "utf8mb4_general_ci"}); !ok || !shape.neutral {
+		t.Fatal("non-binary MySQL longtext is not neutral text")
 	}
 }

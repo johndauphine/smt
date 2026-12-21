@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
+	"github.com/johndauphine/smt/internal/ddl/gaps"
 	pgddl "github.com/johndauphine/smt/internal/ddl/postgres"
 	"github.com/johndauphine/smt/internal/driver"
 	exprir "github.com/johndauphine/smt/internal/expr"
@@ -75,7 +77,39 @@ import (
 // default, and truncate operations, including explicit session-affinity
 // batches for destructive MySQL and SQLite paths.
 // "21": opt-in SQL Server to PostgreSQL fidelity constraints; legacy SQL is unchanged.
-const RendererVersion = "21"
+// "22": SQL Server targets write a RESTRICT foreign-key action as NO ACTION,
+// which SQL Server accepts and enforces the same way; SQL Server to SQL
+// Server runs keep NONCLUSTERED primary keys and CLUSTERED indexes. A
+// signed tinyint from a non-SQL Server source (e.g. MySQL) renders as
+// SMALLINT on SQL Server.
+// "23": preserve SQL Server tinyint values 128 through 255 on MySQL.
+// MySQL hybrid scratch programs render constraints inline.
+// "24": preserve offsets on foreign clocks for datetimeoffset. Hybrid
+// scratch programs also retain native legacy types and identity options.
+// "25": same-engine hybrid programs preserve collations for text checks.
+// "26": checked cross-engine hybrid insert projections.
+const RendererVersion = "26"
+
+// ScratchCheckCollation returns only declarations whose comparison rules
+// the hybrid scratch adapter can preserve. Never interpolate catalog SQL.
+func ScratchCheckCollation(engine, name string) (string, bool) {
+	switch engine {
+	case "mssql":
+		switch name {
+		case "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CI_AS", "Latin1_General_100_BIN2", "Latin1_General_100_CI_AS", "Latin1_General_100_CS_AS":
+			return " COLLATE " + name, true
+		}
+	case "mysql":
+		switch name {
+		case "utf8mb4_0900_ai_ci", "utf8mb4_0900_as_cs", "utf8mb4_0900_as_ci", "utf8mb4_0900_bin", "utf8mb4_bin", "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_unicode_520_ci":
+			return " CHARACTER SET utf8mb4 COLLATE " + name, true
+		}
+	case "postgres":
+		// Both scratch sides use the attested database default.
+		return "", name == "other:default"
+	}
+	return "", false
+}
 
 // ClickHouseNullableCompositeError reports a nullable composite that ClickHouse
 // cannot represent as Nullable(T). Rewriting it to Array(Nullable(T)) would
@@ -104,6 +138,12 @@ type Renderer struct {
 	schema            string
 	unknownTypePolicy string
 	source            string // canonical source dialect; empty = unknown (cross-dialect mappings only)
+	strict            bool   // see WithStrictExpressions
+	// sites selects gap mode (see WithGaps); gapTable names the source table
+	// being rendered, so column-level gaps get a stable ID.
+	sharedProjection bool
+	sites            *gaps.Sites
+	gapTable         string
 }
 
 func NewRenderer(target, schema, unknownTypePolicy string) (Renderer, error) {
@@ -134,6 +174,120 @@ func (r Renderer) WithSource(source string) Renderer {
 	return r
 }
 
+// WithStrictExpressions returns a copy that refuses, instead of passing to
+// the legacy string-rewrite pipeline, any DEFAULT or CHECK expression the
+// expression IR cannot render. It also refuses computed columns, filtered
+// indexes, expression index keys and the AI fix-suggestion override fields,
+// which have no IR path. Accepted input renders byte-identically to the
+// default renderer, so RendererVersion is unaffected. The experimental
+// deterministic verification path uses it so that catalog text never
+// reaches DDL without being parsed into a closed expression tree.
+// CreateTableWithFidelity accepts only the legacy profile in strict mode.
+func (r Renderer) WithStrictExpressions() Renderer {
+	r.strict = true
+	return r
+}
+
+// WithGaps returns a copy in gap mode (phase 2 of the hybrid AI migration
+// plan), on the postgres, mssql and mysql targets. Gap mode implies strict
+// mode. Where strict mode would refuse a site that only a legacy rewrite
+// could translate, gap mode records a gap in sites instead and renders the
+// site as its fill, or as a placeholder when sites holds none:
+//
+//   - a DEFAULT outside the expression IR: DEFAULT (fill)
+//   - a CHECK outside the expression IR: CHECK (fill)
+//   - every computed column, keeping the source's storage class
+//   - every filtered index on postgres and mssql: WHERE (fill)
+//   - a plain column whose source type has no mapping, under the fail
+//     unknown-type policy: the fill is the column type
+//
+// The wrappers are fixed SMT bytes, and fills are never rewritten. Sites
+// that strict mode refuses for other reasons (override fields, expression
+// index keys, MySQL filtered indexes, MySQL ON UPDATE expressions) still
+// fail. A render with no gaps is byte-identical to strict mode, so
+// RendererVersion is unaffected. Gaps arise only in table, index and check
+// renders; standalone column entry points need a table context (see
+// WithGapTable).
+func (r Renderer) WithGaps(sites *gaps.Sites) Renderer {
+	r.strict = true
+	r.sites = sites
+	return r
+}
+
+// WithGapTable returns a copy whose column-level gaps belong to table. Table
+// renders set it themselves; callers rendering a lone column definition in
+// gap mode set it first.
+func (r Renderer) WithGapTable(table string) Renderer {
+	r.gapTable = table
+	return r
+}
+
+// gap resolves an untranslatable site in gap mode: it fills in the gap's
+// dialects, records it, and returns the fill or placeholder to place inside
+// the site's fixed wrapper.
+func (r Renderer) gap(g gaps.Gap) (string, error) {
+	if strings.TrimSpace(g.Table) == "" {
+		return "", fmt.Errorf("%s gap at %s has no table context; gap mode resolves sites only within a table, index or check render", g.Kind, g.Site())
+	}
+	g.Source = r.source
+	g.Target = r.target
+	text, err := r.sites.Resolve(g)
+	if err != nil {
+		return "", err
+	}
+	logging.Debug("deterministic %s renderer: %s gap at %s.%s", r.target, g.Kind, g.Table, g.Site())
+	return text, nil
+}
+
+// gapTarget reports whether this file's renderer resolves gaps itself: gap
+// mode on an mssql or mysql target. The postgres target supports gaps too,
+// but its renderer (internal/ddl/postgres) resolves them through
+// pgOptions. sqlite and clickhouse ignore sites and behave as in strict
+// mode.
+func (r Renderer) gapTarget() bool {
+	return r.sites != nil && (r.target == "mssql" || r.target == "mysql")
+}
+
+// scoped opens a gap scope for one render (see gaps.Sites.Begin). The
+// returned finish commits the scope if the render succeeded, so a failed
+// render records no gaps. Without sites it is a no-op.
+func (r Renderer) scoped() (Renderer, func(error) error) {
+	if r.sites == nil {
+		return r, func(err error) error { return err }
+	}
+	scope := r.sites.Begin()
+	r.sites = scope
+	return r, func(err error) error {
+		if err != nil {
+			return err
+		}
+		return scope.Commit()
+	}
+}
+
+// pgOptions carries this renderer's settings to the PostgreSQL renderer's
+// strict entry points.
+func (r Renderer) pgOptions() pgddl.Options {
+	return pgddl.Options{UnknownTypePolicy: r.unknownTypePolicy, SourceDialect: r.source, StrictExpressions: r.strict,
+		Sites: r.sites, Table: r.gapTable}
+}
+
+// errStrict reports an expression form that strict mode refuses. It wraps
+// exprir.ErrUnsupported so callers can classify it.
+func errStrict(what string) error {
+	return fmt.Errorf("strict expression mode refuses %s: %w", what, exprir.ErrUnsupported)
+}
+
+// PrimaryKeyName is the name CreateTableDDL gives a table's inline primary
+// key on this target. Callers that need the emitted name use this instead
+// of recomputing it.
+func (r Renderer) PrimaryKeyName(t *driver.Table) string {
+	if r.target == "postgres" {
+		return pgddl.PrimaryKeyName(t.Name)
+	}
+	return r.normalize("pk_" + t.Name)
+}
+
 func (r Renderer) CreateSchemaDDL() (string, error) {
 	schema := strings.TrimSpace(r.schema)
 	if schema == "" {
@@ -158,7 +312,19 @@ func (r Renderer) CreateSchemaDDL() (string, error) {
 }
 
 func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, error) {
+	r, finish := r.scoped()
+	sql, types, err := r.createTableDDL(t)
+	if err = finish(err); err != nil {
+		return "", nil, err
+	}
+	return sql, types, nil
+}
+
+func (r Renderer) createTableDDL(t *driver.Table) (string, map[string]string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderCreateTableWithOptions(t, r.schema, r.pgOptions())
+		}
 		return pgddl.RenderCreateTableDDLWithSource(t, r.schema, false, r.unknownTypePolicy, r.source)
 	}
 	if r.target == "clickhouse" {
@@ -167,6 +333,7 @@ func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, er
 		}
 	}
 
+	r.gapTable = t.Name
 	tableName := r.normalize(t.Name)
 	columnTypes := make(map[string]string, len(t.Columns))
 	lines := make([]string, 0, len(t.Columns)+1)
@@ -205,8 +372,14 @@ func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, er
 			// warning while this core renderer keeps the valid type/table syntax.
 			lines = append(lines, fmt.Sprintf("    PRIMARY KEY (%s)", strings.Join(cols, ", ")))
 		} else {
-			lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
-				r.quote(r.normalize("pk_"+t.Name)), strings.Join(cols, ", ")))
+			// A NONCLUSTERED primary key is kept only SQL Server to SQL
+			// Server; other sources have no such storage choice to carry.
+			storage := ""
+			if r.target == "mssql" && r.source == "mssql" && t.PrimaryKeyNonClustered {
+				storage = "NONCLUSTERED "
+			}
+			lines = append(lines, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY %s(%s)",
+				r.quote(r.PrimaryKeyName(t)), storage, strings.Join(cols, ", ")))
 		}
 	}
 
@@ -215,7 +388,7 @@ func (r Renderer) CreateTableDDL(t *driver.Table) (string, map[string]string, er
 	b.WriteString(strings.Join(lines, ",\n"))
 	b.WriteString("\n)")
 	if r.target == "mysql" {
-		b.WriteString(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+		b.WriteString(mysqlTableSuffix)
 	}
 	if r.target == "clickhouse" {
 		b.WriteString(" ENGINE = MergeTree ORDER BY ")
@@ -253,7 +426,21 @@ func (r Renderer) sqliteInlineIdentity(t *driver.Table) int {
 }
 
 func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.Column) (string, string, error) {
+	r, finish := r.scoped()
+	def, typ, err := r.columnDefinition(col, tableColumns...)
+	if err = finish(err); err != nil {
+		return "", "", err
+	}
+	return def, typ, nil
+}
+
+func (r Renderer) columnDefinition(col driver.Column, tableColumns ...[]driver.Column) (string, string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			// One render yields both, so a type gap's fill or placeholder
+			// is the returned type too.
+			return pgddl.RenderColumnWithOptions(col, firstColumns(tableColumns), r.pgOptions())
+		}
 		def, err := pgddl.RenderColumnDefinitionWithSource(col, firstColumns(tableColumns), r.unknownTypePolicy, r.source)
 		if err != nil {
 			return "", "", err
@@ -263,13 +450,29 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 	}
 
 	colName := r.normalize(col.Name)
+	contextColumns := firstColumns(tableColumns)
 	colType, err := r.ColumnType(col)
+	if err != nil && r.gapTarget() && errors.Is(err, canonical.ErrUnknownType) {
+		colType, err = r.typeGap(col, err)
+	}
 	if err != nil {
 		return "", "", err
 	}
 
+	if col.IsComputed && r.gapTarget() && col.Generation != nil {
+		def, err := col.Generation.Definition(r.target, r.quote(colName), colType, col.ComputedPersisted, col.IsNullable, func(n string) string { return r.quote(r.normalize(n)) })
+		return def, colType, err
+	}
+	if col.IsComputed && r.gapTarget() {
+		if strings.TrimSpace(col.ComputedExpression) == "" {
+			return "", "", fmt.Errorf("computed column %s has no expression", col.Name)
+		}
+		return r.computedGap(col, colName, colType, contextColumns)
+	}
 	if col.IsComputed {
-		contextColumns := firstColumns(tableColumns)
+		if r.strict {
+			return "", "", errStrict("computed column " + col.Name)
+		}
 		expr, err := r.computedExpression(col.ComputedExpression, col, colType, contextColumns)
 		if err != nil {
 			return "", "", fmt.Errorf("mapping computed column %s: %w", col.Name, err)
@@ -304,11 +507,25 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 	b.WriteString(r.quote(colName))
 	b.WriteString(" ")
 	b.WriteString(colType)
+	if r.gapTarget() && col.CheckCollation != "" {
+		clause, ok := ScratchCheckCollation(r.target, col.CheckCollation)
+		if !ok || r.source != r.target && !r.sharedProjection {
+			return "", "", fmt.Errorf("cannot preserve check collation on %q", colName)
+		}
+		b.WriteString(clause)
+	}
 	if col.IsIdentity {
 		switch r.target {
 		case "mssql":
-			b.WriteString(" IDENTITY(1,1)")
+			if id := col.IdentityOptions; id != nil {
+				fmt.Fprintf(&b, " IDENTITY(%d,%d)", id.Start, id.Increment)
+			} else {
+				b.WriteString(" IDENTITY(1,1)")
+			}
 		case "mysql":
+			if id := col.IdentityOptions; id != nil && (id.Start != 1 || id.Increment != 1) {
+				return "", "", fmt.Errorf("MySQL requires a unit identity seed and increment")
+			}
 			b.WriteString(" AUTO_INCREMENT")
 		}
 	}
@@ -320,6 +537,17 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 	}
 	if driver.ColumnHasDefault(col) && !col.IsIdentity {
 		def, err := r.ColumnDefault(col)
+		if err != nil && r.gapTarget() && errors.Is(err, exprir.ErrUnsupported) &&
+			strings.TrimSpace(col.DefaultExpressionOverride) == "" {
+			// Gap mode: the fill is one value expression, always placed
+			// inside SMT's own parentheses (MySQL's expression-default form
+			// too), with no target post-processing.
+			var fill string
+			fill, err = r.gap(gaps.Gap{Kind: gaps.Default, Table: r.gapTable, Column: col.Name,
+				SourceExpr: col.DefaultExpression, Columns: gaps.Involving(col, col.DefaultExpression, contextColumns),
+				Reason: err.Error()})
+			def = "(" + fill + ")"
+		}
 		if err != nil {
 			return "", "", err
 		}
@@ -332,6 +560,11 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 		updateCol := col
 		updateCol.DefaultExpression = col.OnUpdateExpression
 		def, err := r.ColumnDefault(updateCol)
+		if err != nil && r.strict && errors.Is(err, exprir.ErrUnsupported) {
+			// Strict and gap mode name the clause; ON UPDATE is never a
+			// gap. The default renderer's error text is unchanged.
+			err = errStrict("ON UPDATE of " + col.Name + " outside the expression IR")
+		}
 		if err != nil {
 			return "", "", err
 		}
@@ -341,6 +574,46 @@ func (r Renderer) ColumnDefinition(col driver.Column, tableColumns ...[]driver.C
 		}
 	}
 	return b.String(), colType, nil
+}
+
+// typeGap resolves a column whose source type has no mapping on this
+// target. Only a plain column can take a type gap: an identity, computed or
+// defaulted column's other clauses depend on knowing the type, so those
+// keep the unknown-type error.
+func (r Renderer) typeGap(col driver.Column, cause error) (string, error) {
+	if col.IsIdentity || col.IsComputed || driver.ColumnHasDefault(col) {
+		return "", fmt.Errorf("%w; a type gap needs a plain column, and %s is an identity, computed or defaulted column", cause, col.Name)
+	}
+	return r.gap(gaps.Gap{Kind: gaps.Type, Table: r.gapTable, Column: col.Name,
+		SourceExpr: gaps.SourceType(col), Columns: []gaps.ColumnRef{gaps.Ref(col)}, Reason: cause.Error()})
+}
+
+// computedGap renders a computed column in gap mode. A computed column has
+// no IR path, so it is always a gap. The fill is one value expression; the
+// storage class comes from the source column, never from the fill.
+func (r Renderer) computedGap(col driver.Column, colName, colType string, table []driver.Column) (string, string, error) {
+	fill, err := r.gap(gaps.Gap{Kind: gaps.Computed, Table: r.gapTable, Column: col.Name,
+		SourceExpr: col.ComputedExpression, Columns: gaps.Involving(col, col.ComputedExpression, table),
+		Reason: "computed columns have no expression-IR translation"})
+	if err != nil {
+		return "", "", err
+	}
+	nullability := ""
+	if !col.IsNullable {
+		nullability = " NOT NULL"
+	}
+	if r.target == "mssql" {
+		persisted := ""
+		if col.ComputedPersisted {
+			persisted = " PERSISTED"
+		}
+		return fmt.Sprintf("%s AS (%s)%s%s", r.quote(colName), fill, persisted, nullability), colType, nil
+	}
+	storage := "VIRTUAL"
+	if col.ComputedPersisted {
+		storage = "STORED"
+	}
+	return fmt.Sprintf("%s %s GENERATED ALWAYS AS (%s) %s%s", r.quote(colName), colType, fill, storage, nullability), colType, nil
 }
 
 func (r Renderer) ColumnType(col driver.Column) (string, error) {
@@ -371,7 +644,15 @@ func (r Renderer) ColumnType(col driver.Column) (string, error) {
 // an error, never a silent passthrough.
 func (r Renderer) ColumnDefault(col driver.Column) (string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderColumnDefaultWithOptions(col, r.pgOptions())
+		}
 		return pgddl.RenderColumnDefaultDDLWithSource(col, r.unknownTypePolicy, r.source)
+	}
+	// This target ignores the PostgreSQL-only override splice point; strict
+	// mode refuses it instead, so every target holds the same contract.
+	if r.strict && strings.TrimSpace(col.DefaultExpressionOverride) != "" {
+		return "", errStrict("a verbatim default override on " + col.Name)
 	}
 	raw := strings.TrimSpace(col.DefaultExpression)
 	if raw == "" {
@@ -388,6 +669,9 @@ func (r Renderer) ColumnDefault(col driver.Column) (string, error) {
 	if err != nil {
 		if !errors.Is(err, exprir.ErrUnsupported) {
 			return "", err
+		}
+		if r.strict {
+			return "", errStrict("default of " + col.Name + " outside the expression IR")
 		}
 		out, err = r.legacyDefault(raw)
 		if err != nil {
@@ -427,11 +711,12 @@ func (r Renderer) crossDialect() bool {
 // context resolved through the same lexical helpers the legacy path used.
 func (r Renderer) exprOpts(kind string, col driver.Column, tableCols []driver.Column) exprir.Opts {
 	o := exprir.Opts{
-		Target:     r.target,
-		Source:     r.source,
-		Kind:       kind,
-		Col:        r.exprColInfo(col),
-		QuoteIdent: func(name string) string { return r.quote(r.normalize(name)) },
+		Target:           r.target,
+		Source:           r.source,
+		Kind:             kind,
+		Col:              r.exprColInfo(col),
+		SharedProjection: r.sharedProjection,
+		QuoteIdent:       func(name string) string { return r.quote(r.normalize(name)) },
 	}
 	if len(tableCols) > 0 {
 		o.Columns = make(map[string]exprir.ColInfo, len(tableCols))
@@ -517,8 +802,26 @@ func (r Renderer) mysqlRequiresExpressionDefault(col driver.Column) bool {
 }
 
 func (r Renderer) CreateIndexDDL(t *driver.Table, idx *driver.Index) (string, error) {
+	r, finish := r.scoped()
+	sql, err := r.createIndexDDL(t, idx)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
+}
+
+func (r Renderer) createIndexDDL(t *driver.Table, idx *driver.Index) (string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderCreateIndexWithOptions(t, idx, r.schema, r.pgOptions())
+		}
 		return pgddl.RenderCreateIndexDDLWithSource(t, idx, r.schema, r.source)
+	}
+	// In gap mode an mssql index filter is a gap. MySQL has no filtered
+	// indexes, so there strict mode's refusal stands.
+	filterGap := r.gapTarget() && r.target == "mssql" && strings.TrimSpace(idx.Filter) != ""
+	if r.strict && (slices.Contains(idx.ColumnExpressions, true) || strings.TrimSpace(idx.Filter) != "" && !filterGap) {
+		return "", errStrict("filtered or expression index " + idx.Name)
 	}
 	if len(idx.Columns) == 0 {
 		return "", fmt.Errorf("index %s has no columns", idx.Name)
@@ -536,6 +839,11 @@ func (r Renderer) CreateIndexDDL(t *driver.Table, idx *driver.Index) (string, er
 	if idx.IsUnique {
 		b.WriteString("UNIQUE ")
 	}
+	// The clustered index is the table's physical order on SQL Server; keep
+	// it SQL Server to SQL Server, where the source made that choice.
+	if r.target == "mssql" && r.source == "mssql" && idx.IsClustered {
+		b.WriteString("CLUSTERED ")
+	}
 	fmt.Fprintf(&b, "INDEX %s ON %s (%s)", r.quote(r.normalize(idx.Name)), r.qualify(r.normalize(t.Name)), strings.Join(cols, ", "))
 	if len(idx.IncludeCols) > 0 && r.target == "mssql" {
 		includeCols := make([]string, len(idx.IncludeCols))
@@ -544,7 +852,16 @@ func (r Renderer) CreateIndexDDL(t *driver.Table, idx *driver.Index) (string, er
 		}
 		fmt.Fprintf(&b, " INCLUDE (%s)", strings.Join(includeCols, ", "))
 	}
-	if filter := strings.TrimSpace(idx.Filter); filter != "" {
+	if filterGap {
+		// The fill is one boolean expression inside SMT's parentheses.
+		fill, err := r.gap(gaps.Gap{Kind: gaps.IndexFilter, Table: t.Name, Object: idx.Name,
+			SourceExpr: idx.Filter, Columns: gaps.Mentioned(idx.Filter, t.Columns),
+			Reason: "index filters have no expression-IR translation"})
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(" WHERE (" + fill + ")")
+	} else if filter := strings.TrimSpace(idx.Filter); filter != "" {
 		if r.target == "mysql" {
 			return "", fmt.Errorf("filtered indexes are not supported on mysql target: %s", idx.Name)
 		}
@@ -647,11 +964,11 @@ func (r Renderer) CreateForeignKeyDDL(t *driver.Table, fk *driver.ForeignKey) (s
 		strings.Join(cols, ", "),
 		r.qualifyForeignKeyReference(fk.RefSchema, fk.RefTable),
 		strings.Join(refCols, ", "))
-	if action := referentialAction(fk.OnDelete); action != "" {
+	if action := r.referentialAction(fk.OnDelete); action != "" {
 		b.WriteString(" ON DELETE ")
 		b.WriteString(action)
 	}
-	if action := referentialAction(fk.OnUpdate); action != "" {
+	if action := r.referentialAction(fk.OnUpdate); action != "" {
 		b.WriteString(" ON UPDATE ")
 		b.WriteString(action)
 	}
@@ -659,8 +976,23 @@ func (r Renderer) CreateForeignKeyDDL(t *driver.Table, fk *driver.ForeignKey) (s
 }
 
 func (r Renderer) CreateCheckConstraintDDL(t *driver.Table, chk *driver.CheckConstraint) (string, error) {
+	r, finish := r.scoped()
+	sql, err := r.createCheckConstraintDDL(t, chk)
+	if err = finish(err); err != nil {
+		return "", err
+	}
+	return sql, nil
+}
+
+func (r Renderer) createCheckConstraintDDL(t *driver.Table, chk *driver.CheckConstraint) (string, error) {
 	if r.target == "postgres" {
+		if r.strict {
+			return pgddl.RenderCreateCheckConstraintWithOptions(t, chk, r.schema, r.pgOptions())
+		}
 		return pgddl.RenderCreateCheckConstraintDDLWithSource(t, chk, r.schema, r.source)
+	}
+	if r.strict && strings.TrimSpace(chk.DefinitionOverride) != "" {
+		return "", errStrict("a verbatim check override on " + chk.Name)
 	}
 	def := strings.TrimSpace(chk.Definition)
 	if def == "" {
@@ -669,7 +1001,20 @@ func (r Renderer) CreateCheckConstraintDDL(t *driver.Table, chk *driver.CheckCon
 	// Expression IR first (#175); forms outside its grammar fall back to the
 	// legacy string-rewrite pipeline with the shared cross-dialect gate.
 	expr, err := exprir.Render(exprir.ParseCheck(def, r.source), r.exprOpts("check", driver.Column{}, t.Columns))
-	if err != nil && errors.Is(err, exprir.ErrUnsupported) {
+	if err != nil && errors.Is(err, exprir.ErrUnsupported) && r.gapTarget() {
+		// Gap mode: the fill is one boolean expression inside SMT's own
+		// parentheses, with no outer-parenthesis normalisation.
+		fill, gapErr := r.gap(gaps.Gap{Kind: gaps.Check, Table: t.Name, Object: chk.Name,
+			SourceExpr: chk.Definition, Columns: gaps.Mentioned(def, t.Columns), Reason: err.Error()})
+		if gapErr != nil {
+			return "", gapErr
+		}
+		return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s)",
+			r.qualify(r.normalize(t.Name)), r.quote(r.normalize(chk.Name)), fill), nil
+	}
+	if err != nil && errors.Is(err, exprir.ErrUnsupported) && r.strict {
+		err = errStrict("check " + chk.Name + " outside the expression IR")
+	} else if err != nil && errors.Is(err, exprir.ErrUnsupported) {
 		expr, err = r.Expression(def, t.Columns)
 		if err == nil && r.crossDialect() {
 			err = exprir.RejectUnknownFunctions(expr, r.target)
@@ -919,6 +1264,14 @@ func (r Renderer) SetColumnDefaultDDL(tableName string, col driver.Column) (stri
 }
 
 func (r Renderer) mssqlColumnType(col driver.Column, dt string) (string, error) {
+	// The hybrid source copy and same-engine target must agree on
+	// legacy storage and rounding. Keep normal plan mapping unchanged.
+	if r.gapTarget() && r.source == "mssql" {
+		switch dt {
+		case "datetime", "smalldatetime", "money", "smallmoney", "text", "ntext", "image":
+			return strings.ToUpper(dt), nil
+		}
+	}
 	return r.canonicalColumnType(col, dt, "mssql")
 }
 
@@ -998,6 +1351,9 @@ func (r Renderer) validateClickHousePrimaryKey(t *driver.Table) error {
 func (r Renderer) canonicalColumnType(col driver.Column, dt, target string) (string, error) {
 	ct := canonical.ToCanonical(dt, driver.MetaOf(col), r.source)
 	typ, warnings, err := canonical.FromCanonicalWithWarnings(ct, target, canonical.RenderOpts{IsIdentity: col.IsIdentity})
+	if err == nil {
+		typ = driver.SQLServerTinyIntDDL(ct, r.source, target, typ)
+	}
 	switch {
 	case errors.Is(err, canonical.ErrUnknownType):
 		return r.unknownType(dt)
@@ -1096,7 +1452,7 @@ func (r Renderer) unknownType(dt string) (string, error) {
 	case "text_fallback":
 		return r.unknownTypeFallback(), nil
 	default:
-		return "", fmt.Errorf("unsupported source type %q", dt)
+		return "", gaps.NewUnknownTypeError(dt, canonical.ErrUnknownType)
 	}
 }
 
@@ -1115,7 +1471,17 @@ func (r Renderer) unknownTypeFallback() string {
 	}
 }
 
+// WithSharedProjection enables the bounded cross-engine projections only
+// on a hybrid scratch renderer. Name binding follows the same convention.
+func (r Renderer) WithSharedProjection() Renderer {
+	r.sharedProjection = r.sites != nil && r.source != r.target
+	return r
+}
+
 func (r Renderer) normalize(name string) string {
+	if r.sharedProjection && r.target == "mysql" {
+		return driver.FoldMySQLIdentifier(name)
+	}
 	return driver.NormalizeIdentifier(r.target, name)
 }
 
@@ -1209,11 +1575,20 @@ func boolLiteral(target string, value bool) string {
 	}
 }
 
-func referentialAction(rule string) string {
+// referentialAction renders a foreign-key action for the target. SQL Server
+// has no RESTRICT keyword: its NO ACTION already refuses the change when a
+// referencing row exists, which is what RESTRICT means on MySQL and
+// PostgreSQL, so RESTRICT is written as NO ACTION there.
+func (r Renderer) referentialAction(rule string) string {
 	switch strings.ToUpper(strings.TrimSpace(rule)) {
 	case "":
 		return ""
-	case "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT":
+	case "RESTRICT":
+		if r.target == "mssql" {
+			return "NO ACTION"
+		}
+		return "RESTRICT"
+	case "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT":
 		return strings.ToUpper(strings.TrimSpace(rule))
 	default:
 		return ""

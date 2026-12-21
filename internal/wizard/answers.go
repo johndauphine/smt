@@ -208,7 +208,7 @@ func RenderYAML(a *Answers) ([]byte, error) {
 
 	// --- schema_generation ---
 	b.WriteString("schema_generation:\n")
-	b.WriteString("  # mode: auto  # deterministic unless AI migration is explicitly configured\n")
+	b.WriteString("  # mode: auto  # hybrid with ai_migration, deterministic otherwise\n")
 	fmt.Fprintf(&b, "  unknown_type_policy: %s\n", a.UnknownTypePolicy)
 	b.WriteString("\n")
 

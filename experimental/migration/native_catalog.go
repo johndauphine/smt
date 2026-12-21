@@ -168,7 +168,7 @@ func (n NativeCatalog) readColumns(ctx context.Context, query, schema, name stri
 		var cycle bool
 		if err := rows.Scan(&c.Name, &c.Ordinal, &c.NativeType, &c.Length, &c.Precision, &c.Scale, &c.TimeScale,
 			&c.Nullable, &c.Unsigned, &def, &c.Collation, &c.Computed, &c.StoredComputed,
-			&mode, &seed, &increment, &minValue, &maxValue, &cache, &cycle); err != nil {
+			&mode, &seed, &increment, &minValue, &maxValue, &cache, &cycle, &c.OnUpdateClock); err != nil {
 			return nil, err
 		}
 		c.Default, c.HasDefault = def.String, def.Valid

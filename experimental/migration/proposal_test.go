@@ -3,6 +3,7 @@ package migration
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -123,7 +124,7 @@ func TestProposalOmittedRequiredColumn(t *testing.T) {
 	}}
 	cases := []Case{{ID: "setup", Steps: []Action{parent, child, parent}}}
 	want := TestFeedback{Issue: "missing_required_column_in_setup", CasePosition: 1, Step: 2, Table: "stop", Column: "stopno", Operation: Insert}
-	if got := reviewProposal(cases, c, ops); got != want {
+	if got := reviewProposal(cases, c, ops); !reflect.DeepEqual(got, want) {
 		t.Fatalf("setup omission was not identified: %+v", got)
 	}
 	// A final omission can be an intentional rejection. Keep it, but
@@ -155,7 +156,7 @@ func TestNativeCorrectionsHaveSafeActionableDetails(t *testing.T) {
 	}
 	changed := cloneCatalog(c)
 	changed.Tables[0].ColumnFacts[1].Nullable = true
-	build, err := compareScratchCatalog(c, changed, names, false)
+	build, err := compareScratchCatalog(c, changed, names, false, nil)
 	if err != nil || build.Fidelity != FidelityDifference || !strings.Contains(build.Detail, "isactive") || !strings.Contains(build.Detail, "nullable expected false, observed true") {
 		t.Fatalf("unhelpful readback %+v %v", build, err)
 	}

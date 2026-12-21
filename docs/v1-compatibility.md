@@ -96,6 +96,21 @@ source schema is the new intended baseline.
 Renderer version 21 introduces the opt-in fidelity path. Existing legacy SQL is
 preserved; the version distinguishes binaries that understand the new policy.
 
+Version 22 preserves SQL Server key storage and widens signed tiny integers
+on SQL Server. Version 23 preserves SQL Server `tinyint` on MySQL as
+`TINYINT UNSIGNED`. It also changes MySQL hybrid scratch program layout.
+Regenerate renderer-bound evidence with the new binary before relying on it.
+
+Version 24 preserves offsets on foreign clocks rendered for SQL Server
+`datetimeoffset`. It also retains native legacy types and identity options
+in hybrid scratch programs. Version 25 preserves text check collations in
+same-engine hybrid programs.
+
+Version 26 adds cross-engine projections to hybrid scratch verification
+for [insert and connected write scopes](experimental-ai-feature-matrix.md#shared-insert-domain).
+These projections leave production DDL and the persisted v1 schema unchanged.
+Regenerate renderer-bound evidence after upgrading to a new renderer version.
+
 ## Experimental migration evidence
 
 The experimental AI workflow keeps a separate, versioned bundle. Its selection,

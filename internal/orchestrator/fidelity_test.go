@@ -169,3 +169,40 @@ func TestFidelityReservedNamesDoNotDuplicateSideObjects(t *testing.T) {
 		t.Fatalf("duplicate source fingerprint metadata: %+v", snapshot[0])
 	}
 }
+
+// cascadeReader is a source whose film table references language twice with
+// ON UPDATE CASCADE, the Sakila shape SQL Server refuses.
+type cascadeReader struct{ driver.Reader }
+
+func (cascadeReader) LoadForeignKeys(_ context.Context, table *driver.Table) error {
+	if table.Name == "film" {
+		for _, name := range []string{"fk_film_language", "fk_film_language_original"} {
+			table.ForeignKeys = append(table.ForeignKeys, driver.ForeignKey{Name: name, Columns: []string{"language_id"},
+				RefTable: "language", RefColumns: []string{"language_id"}, OnDelete: "NO ACTION", OnUpdate: "CASCADE"})
+		}
+	}
+	return nil
+}
+
+// TestLegacyCreateRefusesSQLServerCascadePaths pins that the legacy profile,
+// which loads foreign keys only in the FK phase, still refuses multiple
+// cascade paths on a SQL Server target before returning any statement.
+func TestLegacyCreateRefusesSQLServerCascadePaths(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Migration.CreateForeignKeys = true
+	r, err := ddl.NewRenderer("mssql", "dbo", "fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr := createDDLRenderer{sourceType: "mysql", targetType: "mssql", targetSchema: "dbo", ddlRenderer: r.WithSource("mysql"), fidelityProfile: fidelity.Legacy}
+	column := []driver.Column{{Name: "language_id", DataType: "int"}}
+	o := &Orchestrator{config: cfg, source: cascadeReader{}, state: fakeState{},
+		tables: []driver.Table{{Name: "language", Columns: column}, {Name: "film", Columns: column}}}
+	statements, err := o.renderCreateForeignKeyStatements(context.Background(), "test", cr)
+	if err == nil || !strings.Contains(err.Error(), "multiple cascade paths") {
+		t.Fatalf("err = %v, want a multiple cascade paths refusal", err)
+	}
+	if statements != nil {
+		t.Fatalf("refusal returned statements: %#v", statements)
+	}
+}

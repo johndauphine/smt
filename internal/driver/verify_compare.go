@@ -166,7 +166,26 @@ func renderedCanonicalType(col Column, sourceDialect, targetDialect string) (str
 	if err != nil {
 		return "", false
 	}
-	return typ, true
+	return SQLServerTinyIntDDL(ct, sourceDialect, targetDialect, typ), true
+}
+
+// SQLServerTinyIntDDL preserves the full source range when crossing SQL
+// Server's unsigned-only tinyint boundary. Rendering and drift comparison
+// use this same adjustment without changing the public canonical mapping.
+func SQLServerTinyIntDDL(ct canonical.CanonicalType, sourceDialect, targetDialect, rendered string) string {
+	if ct.Kind != canonical.TinyInt {
+		return rendered
+	}
+	source := strings.ToLower(Canonicalize(strings.TrimSpace(sourceDialect)))
+	target := strings.ToLower(Canonicalize(strings.TrimSpace(targetDialect)))
+	switch {
+	case source == "mssql" && target == "mysql":
+		return "TINYINT UNSIGNED"
+	case target == "mssql" && !ct.Unsigned && source != "" && source != "mssql":
+		return "SMALLINT"
+	default:
+		return rendered
+	}
 }
 
 func normalizeRenderedType(s string) string {

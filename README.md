@@ -56,9 +56,9 @@ help and [docs/cli.md](docs/cli.md) for the v1.6 CLI surface contract.
 |---------|--------------|
 | `smt init` | build a `config.yaml` with a guided wizard (`--non-interactive` + per-field flags for scripting; `--print` to stdout) |
 | `smt create` | generate `schema.sql` by default, or rehearse a translation when AI migration is configured |
-| `smt create --source-ddl FILE` | use a source SQL file for experimental AI rehearsal in isolated databases |
+| `smt create --generation ai --source-ddl FILE` | use a source SQL file for experimental AI rehearsal in isolated databases |
 | `smt create --apply` | execute the deterministic plan against the configured target |
-| `smt create --draft-only` | check an experimental AI proposal without executing it |
+| `smt create --generation ai --draft-only` | check a whole-script AI proposal without executing it |
 | `smt ai report` | inspect saved AI migration evidence offline |
 | `smt ai replay` | repeat a saved experiment in fresh scratch databases without model calls |
 | `smt drift` | report read-only drift between the source-derived schema and the live target |
@@ -97,18 +97,30 @@ APIs. See [the CLI fidelity contract](docs/cli.md#opt-in-fidelity-profiles),
 
 ## Experimental AI migration
 
-An explicit `ai_migration` block lets ordinary `smt create` select an
-independent translator and test author. Read metadata from a live source
-or supply a schema file with [`--source-ddl`](docs/experimental-ai-migration.md#use-a-source-sql-file).
+With an `ai_migration` block, ordinary `smt create` now selects
+[experimental hybrid generation](docs/experimental-ai-migration.md#hybrid-generation).
+It reads a live catalog and asks the translator only for missing expressions.
+Use `--generation ai` for whole scripts, drafts and
+[`--source-ddl`](docs/experimental-ai-migration.md#use-a-source-sql-file).
 SMT freezes synthetic tests before translation, compares actual source and
 target behavior in administrator-designated scratch labs, and requests
 bounded corrections when a candidate fails verification. The reviewed SQL,
 scoped verdict, and offline replay evidence go into a private run directory.
-This mode has no deployment operation. The compiled CLI passed all nine
+Neither AI mode can deploy. In whole-script mode the CLI passed all nine
 ordered directions on a [15-table ocean survey](docs/live-acceptance.md#ordinary-cli-survey-acceptance)
 using live metadata and independently generated tests. See the
 [feature matrix](docs/experimental-ai-feature-matrix.md#ordinary-cli-survey-schema)
 for tested versions, coverage and limits.
+
+The hybrid CLI verified [all nine full CRM directions](docs/experimental-ai-feature-matrix.md#full-crm-hybrid-admission)
+unattended with inserts, direct updates and child-first deletes on every
+table. The [cross-engine limits](docs/experimental-ai-feature-matrix.md#shared-write-domain)
+apply to those results. To request that scope, set
+`ai_migration.required_operations` to `[insert, update, delete]`.
+The default remains insert-only.
+
+The deprecated `--apply-suggested` flag is for manual preview only and
+cannot be combined with `--apply`.
 
 The separately gated [15-table CRM benchmark](docs/live-acceptance.md#full-15-table-crm-acceptance)
 runs all nine directions with `make test-ai-crm` after lab provisioning.

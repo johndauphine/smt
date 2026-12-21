@@ -26,6 +26,32 @@ type Diff struct {
 	Unsupported   []UnsupportedChange `json:"unsupported,omitempty"`
 }
 
+// CheckAddedCascadePaths checks the graph at the point sync adds foreign
+// keys. The delta alone omits unchanged tables and keys. The caller passes
+// the complete managed desired schema, using the same target names as d.
+// Replaced keys have already been dropped, but removed tables still exist
+// until the last phase. Never gate unrelated changes on unmanaged keys.
+func (d Diff) CheckAddedCascadePaths(target string, desired []driver.Table) error {
+	check := func() error {
+		if len(d.RemovedTables) == 0 {
+			return driver.CheckSQLServerCascadePaths(target, desired)
+		}
+		tables := append([]driver.Table(nil), desired...)
+		return driver.CheckSQLServerCascadePaths(target, append(tables, d.RemovedTables...))
+	}
+	for _, table := range d.AddedTables {
+		if len(table.ForeignKeys) > 0 {
+			return check()
+		}
+	}
+	for _, table := range d.ChangedTables {
+		if len(table.AddedForeignKeys) > 0 {
+			return check()
+		}
+	}
+	return nil
+}
+
 // TableDiff captures all per-table changes in one place.
 type TableDiff struct {
 	Schema string       `json:"schema"`

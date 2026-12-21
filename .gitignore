@@ -7,6 +7,8 @@
 *.yaml
 *.yml
 !config.yaml.example
+!labs/loopback/compose.yaml
+__pycache__/
 !.golangci.yml
 !.github/
 !.github/workflows/
