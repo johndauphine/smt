@@ -272,6 +272,13 @@ were stable on repeat. The labs used PostgreSQL 16.13, SQL Server 16.0.4250.1
 and MySQL 8.0.46. These results apply to the pinned fixtures and the scope
 below. They do not predict success rates for other schemas or runs.
 
+Those runs predate the [email checks](live-acceptance.md#full-15-table-crm-acceptance).
+A SQL Server translation accepted tabs and line feeds that the PostgreSQL
+fixture rejects. The current gate requires 24 additional rejected updates
+for each PostgreSQL source direction and checks the resulting state. This
+covers the tested inputs only. It does not prove that two predicates agree
+on every address.
+
 ### Historical assisted qualification
 
 On 17 December 2026 UTC the [full fixture gate](live-acceptance.md#full-15-table-crm-acceptance)

@@ -29,8 +29,9 @@ type crmTrial struct {
 	Issue, Detail string
 	// The bounded diagnostic sent on this call. The preceding pin identifies
 	// the exact previous script, which need not be embedded a second time.
-	Feedback string `json:",omitempty"`
-	Matched  int
+	Feedback    string `json:",omitempty"`
+	Matched     int
+	EmailChecks int
 }
 type crmDirection struct {
 	Direction   string
@@ -45,6 +46,7 @@ type crmMatrix struct {
 	Model, FrozenSHA256, InputSHA256 string
 	Directions                       []crmDirection
 	FirstPass, Passed, Matched       int
+	EmailChecks                      int
 }
 
 type crmAuto struct {
@@ -142,10 +144,7 @@ func (a *crmAuto) observeOnce(ctx context.Context, target bool, expected *crmCap
 	if err := ctx.Err(); err != nil {
 		return run, err
 	}
-	if len(run.Steps) != crmActionCount {
-		return run, fmt.Errorf("incomplete observations")
-	}
-	return run, nil
+	return run, run.complete(a.lab.cell.Source)
 }
 
 // On a valid catalog, execute twice on fresh leases. Unstable replay or
@@ -164,7 +163,7 @@ func (a *crmAuto) repeat(ctx context.Context, target bool, expected *crmCapture,
 		}
 		return run, fmt.Errorf("failed replay: %w", err)
 	}
-	if jsonDigest(run.Steps) != jsonDigest(again.Steps) {
+	if !run.stable(again) {
 		return run, fmt.Errorf("unstable replay")
 	}
 	return run, nil
@@ -177,7 +176,15 @@ func crmCorrection(a Attempt, target string) *Correction {
 	if len(detail) > 512 || detail == "" {
 		return nil
 	}
-	if target == "mssql" {
+	if a.Issue == "email_check_difference" {
+		detail += ". Preserve both chk_emp_email and chk_cust_email. Require exactly one @ with nonempty text before it and nonempty parts separated by a dot after it. Exclude space, tab, LF, vertical tab, form feed and CR anywhere."
+		switch target {
+		case "mssql":
+			detail += " Use LIKE for the shape and exclude a second @ and spaces. Use CHARINDEX with NCHAR(9) through NCHAR(13) for controls. Avoid CHAR and literal controls."
+		case "mysql":
+			detail += " Use REGEXP_LIKE with [^@[:space:]] and [.] to avoid backslash escapes."
+		}
+	} else if target == "mssql" {
 		switch {
 		case a.Stage == StagePolicy:
 			detail += ". Use only the admitted SQL Server grammar. For JSON use ISJSON, JSON_VALUE and JSON_PATH_EXISTS with simple array indexes 0 through 6. No JSON_QUERY or REPLACE. Only Latin1_General_100_BIN2 is allowed for explicit collation."
@@ -212,6 +219,7 @@ func (a *crmAuto) assess(ctx context.Context, source crmRunEvidence, script stri
 	attempt.Stage = StageBehavior
 	n, diffs := crmCompare(source.Steps, dst.Steps)
 	trial.Matched = n
+	trial.EmailChecks = len(dst.EmailChecks)
 	if n != crmActionCount {
 		attempt.Issue = "behavior_difference"
 		attempt.Build.Detail = "Stored state or outcome differs"
@@ -341,10 +349,11 @@ func crmSummary(model, frozen string, pins map[string]crmPin, pairs []*crmAuto) 
 		}
 		if r.Stop == "suite_matched" && len(r.Attempts) > 0 {
 			trial := r.Attempts[len(r.Attempts)-1]
-			if trial.Matched == crmActionCount && trial.Stage == StageBehavior && trial.Issue == "" {
+			if trial.Matched == crmActionCount && trial.EmailChecks == len(crmEmailProbes(p.lab.cell.Source)) && trial.Stage == StageBehavior && trial.Issue == "" {
 				selected[r.Direction] = crmInput{r.Suite, trial.Pin}
 				summary.Passed++
 				summary.Matched += trial.Matched
+				summary.EmailChecks += trial.EmailChecks
 				if len(r.AuthorCalls) == 1 && len(r.Attempts) == 1 {
 					summary.FirstPass++
 				}
@@ -451,7 +460,7 @@ func TestAutonomousFullCRM(t *testing.T) {
 		summary.InputSHA256 = fullSave(t, filepath.Join(dir, "input.json"), selected)
 	}
 	h := fullSave(t, filepath.Join(dir, "matrix.json"), summary)
-	t.Logf("Autonomous CRM first=%d passed=%d/9 matched=%d/540 matrix=%s input=%s", summary.FirstPass, summary.Passed, summary.Matched, h, summary.InputSHA256)
+	t.Logf("Autonomous CRM first=%d passed=%d/9 matched=%d/540 email_checks=%d matrix=%s input=%s", summary.FirstPass, summary.Passed, summary.Matched, summary.EmailChecks, h, summary.InputSHA256)
 	for _, r := range summary.Directions {
 		if _, ok := selected[r.Direction]; !ok {
 			t.Errorf("%s: %s (%d attempts)", r.Direction, r.Stop, len(r.Attempts))

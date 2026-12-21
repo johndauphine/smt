@@ -81,7 +81,15 @@ func crmFakeRun() crmRunEvidence {
 	for i := range steps {
 		steps[i] = crmStep{Table: "companies", Phase: i / 15, Affected: 1, State: crmState{"companies": {"name": "private-row"}}}
 	}
-	return crmRunEvidence{Steps: steps}
+	run := crmRunEvidence{Capture: crmCapture{Engine: "postgres"}, Steps: steps}
+	prior := steps[crmLastPositiveUpdate].State
+	prior["employees"] = map[string]any{"email": "employee@example.com"}
+	prior["customers"] = map[string]any{"email": "customer@example.com"}
+	for _, p := range crmEmailProbes("postgres") {
+		run.EmailChecks = append(run.EmailChecks, crmStep{Table: p.table, Op: Update, Phase: 1,
+			Probe: p.label, Rejection: "check:" + p.constraint, Code: "postgres 23514", State: prior})
+	}
+	return run
 }
 
 func TestFullCRMAutomaticCorrection(t *testing.T) {
@@ -350,5 +358,105 @@ func TestFullCRMAutomaticRoleMismatch(t *testing.T) {
 	m.replies = []string{proposal}
 	if a.freeze(t.Context(), catalog) == nil || a.result.Suite.Digest != "" || len(m.requests) != 1 {
 		t.Fatal("conflicting response role accepted or retried")
+	}
+}
+
+func TestFullCRMAutomaticEmailCorrection(t *testing.T) {
+	a, m, script := crmScriptedPair(t)
+	proposal, catalog := crmScriptedProposal(a.lab.plan.spec)
+	if err := a.record("catalog", catalog); err != nil {
+		t.Fatal(err)
+	}
+	m.replies = []string{proposal, script, script + " "}
+	if err := a.freeze(t.Context(), catalog); err != nil {
+		t.Fatal(err)
+	}
+	frozen := a.result.Suite
+	a.observe = func(_ context.Context, l crmLab, target bool, _ *crmCapture) (crmRunEvidence, error) {
+		run := crmFakeRun()
+		if !target {
+			return run, nil
+		}
+		run.Capture.Engine = "mssql"
+		for i := range run.EmailChecks {
+			run.EmailChecks[i].Code = "mssql 547"
+		}
+		if l.plan.script == script {
+			// Simulate the old space-only CHECK and an actual readback.
+			tab := &run.EmailChecks[1]
+			tab.Rejection, tab.Code, tab.Affected = "", "", 1
+			tab.State = crmState{"employees": {"email": "a\tb@example.com"}}
+		}
+		return run, nil
+	}
+	if err := a.qualify(t.Context(), catalog); err != nil {
+		t.Fatal(err)
+	}
+	if a.result.Suite != frozen || len(m.requests) != 3 || m.requests[0].Role != TestAuthor ||
+		m.requests[1].Role != Translator || m.requests[2].Role != Translator || m.requests[1].Correction != nil {
+		t.Fatal("expected a single frozen suite and two translations")
+	}
+	f := m.requests[2].Correction
+	if f == nil || f.Issue != "email_check_difference" || f.Stage != StageBehavior || f.PreviousScript != script ||
+		!strings.Contains(f.Detail, "horizontal tab") || !strings.Contains(f.Detail, "chk_cust_email") ||
+		!strings.Contains(f.Detail, "NCHAR(13)") || strings.Contains(f.Detail, "example.com") || strings.Contains(f.Detail, "private-row") {
+		t.Fatal("missing or unsafe email diagnostic")
+	}
+	pins := map[string]crmPin{a.result.Direction: frozen}
+	r, _ := crmSummary("fixture", "", pins, []*crmAuto{a})
+	if r.FirstPass != 0 || r.Passed != 1 || r.EmailChecks != 24 || a.result.Evidence["target-01"] == "" || a.result.Evidence["target-02-repeat"] == "" {
+		t.Fatal("failed to preserve and correct the weak translation")
+	}
+	a.result.Attempts[1].EmailChecks--
+	if r, _ := crmSummary("fixture", "", pins, []*crmAuto{a}); r.Passed != 0 {
+		t.Fatal("accepted a partial set of email checks")
+	}
+}
+
+func TestFullCRMAutomaticEmailEvidence(t *testing.T) {
+	if len(crmEmailProbes("mysql")) != 0 || len(crmEmailProbes("mssql")) != 0 {
+		t.Fatal("invented email constraints on a source without them")
+	}
+	run := crmFakeRun()
+	if err := run.complete("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*crmRunEvidence){
+		func(r *crmRunEvidence) { r.EmailChecks = nil },
+		func(r *crmRunEvidence) { r.EmailChecks = r.EmailChecks[:23] },
+		func(r *crmRunEvidence) { r.EmailChecks[2] = r.EmailChecks[1] },
+		func(r *crmRunEvidence) { r.EmailChecks[13].Rejection = "check:chk_emp_email" },
+		func(r *crmRunEvidence) { r.EmailChecks[13].Code = "postgres 23502" },
+		func(r *crmRunEvidence) { r.EmailChecks[13].Affected = 1 },
+		func(r *crmRunEvidence) { r.EmailChecks[13].State = crmState{"customers": {"email": "changed"}} },
+	} {
+		other := crmFakeRun()
+		mutate(&other)
+		var finding *crmFinding
+		if err := other.complete("postgres"); err == nil || errors.As(err, &finding) || run.stable(other) {
+			t.Fatal("accepted or retried uncertain email evidence", err)
+		}
+	}
+}
+
+func TestFullCRMAutomaticEmailAttribution(t *testing.T) {
+	const name = "chk_emp_email"
+	table := Table{Name: "employees", Objects: []CatalogObject{{Kind: CheckObject, Name: name}}}
+	for _, tc := range []struct {
+		engine string
+		r      nativeRejection
+		want   bool
+	}{
+		{"postgres", nativeRejection{category: RejectCheck, object: name, detail: "employees"}, true},
+		{"postgres", nativeRejection{category: RejectCheck, object: name, detail: "customers"}, false},
+		{"mysql", nativeRejection{category: RejectCheck, detail: "Check constraint 'chk_emp_email' is violated."}, true},
+		{"mysql", nativeRejection{category: RejectCheck, detail: "Check constraint 'chk_cust_email' is violated."}, false},
+		{"mssql", nativeRejection{constraintOnly: true, detail: "conflicted with the CHECK constraint \"chk_emp_email\"."}, true},
+		{"mssql", nativeRejection{constraintOnly: true, detail: "conflicted with the FOREIGN KEY constraint \"chk_emp_email\"."}, false},
+		{"mssql", nativeRejection{constraintOnly: true, detail: "conflicted with the CHECK constraint \"chk_cust_email\"."}, false},
+	} {
+		if crmNamedCheck(tc.engine, table, name, tc.r) != tc.want {
+			t.Errorf("unexpected attribution for %s %s", tc.engine, tc.r.detail)
+		}
 	}
 }

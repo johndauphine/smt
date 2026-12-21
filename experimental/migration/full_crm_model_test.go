@@ -89,6 +89,9 @@ func crmModelRequest(cell QualificationCell, fixture string, role Role) ModelReq
 		req.RequiredActions = []Operation{Insert, Update, Delete}
 	} else {
 		req.Instructions = fullTranslate + fullDialect[cell.Target]
+		if cell.Source == "postgres" && cell.Target == "mssql" {
+			req.Instructions += " Preserve both named email predicates, including the whitespace exclusions and single @. For control characters the grammar admits CHARINDEX and NCHAR(9) through NCHAR(13). Do not use CHAR() or raw control characters."
+		}
 		if cell.Source == "mysql" && cell.Target == "postgres" {
 			req.Instructions = strings.NewReplacer("standalone indexes, ", "", "No SQL statements other than the 15 creates.", "After the 15 tables, reproduce all 15 standalone nonunique KEY idx_ definitions as CREATE INDEX statements, one per KEY in original order, retaining exact names, table and column names. Use the plain form CREATE INDEX name ON table (column) with double quoted identifiers and a final semicolon. No additional statements or options.").Replace(req.Instructions)
 		}
